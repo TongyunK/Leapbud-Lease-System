@@ -1,7 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Plus, Search, Download, Upload, Delete, Rank } from '@element-plus/icons-vue'
+import {
+  Plus,
+  Search,
+  Download,
+  Upload,
+  Delete,
+  Rank,
+  ChatDotRound,
+  ArrowDown,
+  Bell,
+  WarningFilled,
+  Tickets,
+} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
 import {
@@ -13,6 +25,7 @@ import {
   fetchInvoiceSourceCounts,
   importInvoicesApi,
   previewInvoiceCodeApi,
+  sendInvoiceWhatsappApi,
   updateInvoiceApi,
 } from '@/api/invoices'
 import type { InvoiceWritePayload, InvoiceListQuery, InvoiceSourceCounts } from '@/api/invoices'
@@ -67,6 +80,8 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
+import { formatInvoiceRemark } from '@/utils/invoiceRemark'
 import { EMPTY_FILTER_VALUE, packFilterValues } from '@/utils/columnFilter'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import { ACTION_COL_ICON, measureActionColWidth } from '@/composables/useActionColWidth'
@@ -111,6 +126,7 @@ const {
   textColW,
   codeColW,
   statusColW,
+  plainLabelsColW,
   datetimeColWidth,
   auditUserColWidth,
   tableLayoutKey,
@@ -119,18 +135,147 @@ const {
 const invoiceActionColWidth = computed(() => {
   void locale.value
   // 按实际主列按钮测宽（与合约表同一套 CELL_PAD_RIGHT），勿再 Math.max 无关文案
-  const labels = [ACTION_COL_ICON, t('invoice.printInvoice'), t('invoice.resendInvoice')]
+  const labels = [ACTION_COL_ICON, t('invoice.printInvoice')]
+  if (perms.send) labels.push(t('invoice.resendInvoice'))
   if (perms.update) labels.push(t('common.edit'))
   if (perms.delete) labels.push(t('common.delete'))
   return measureActionColWidth(labels)
 })
 
 const printingInvoiceId = ref<string | null>(null)
+const sendingWhatsappId = ref<string | null>(null)
 const previewingDraft = ref(false)
 
-/** 占位：后续接入 WhatsApp／Email 手动重发 */
-function onResendInvoice(_row: InvoiceRecord) {
-  ElMessage.info(t('invoice.resendInvoiceSoon'))
+function invoiceApiErrorMessage(e: unknown, fallback: string) {
+  return extractApiErrorMessage(e, fallback)
+}
+
+const WA_TEST_CAT_MONTHLY = 'monthly_invoice'
+const WA_TEST_CAT_REMINDER = 'payment_reminder'
+const WA_TEST_CAT_LATE_FEE = 'overdue_handling_fee'
+
+type WhatsappTestCategory =
+  | typeof WA_TEST_CAT_MONTHLY
+  | typeof WA_TEST_CAT_REMINDER
+  | typeof WA_TEST_CAT_LATE_FEE
+
+function whatsappTestSceneLabel(categoryCode: WhatsappTestCategory) {
+  if (categoryCode === WA_TEST_CAT_REMINDER) return t('invoice.whatsappTestReminder')
+  if (categoryCode === WA_TEST_CAT_LATE_FEE) return t('invoice.whatsappTestLateFee')
+  return t('invoice.whatsappTestMonthly')
+}
+
+async function onResendInvoice(row: InvoiceRecord) {
+  if (!perms.send || !row?.id || sendingWhatsappId.value) return
+  if (row.status === '已取消') {
+    await ElMessageBox.alert(t('invoice.resendInvoiceCancelledBlocked'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      t('invoice.resendInvoiceConfirm', {
+        code: row.invoiceCode || row.id,
+        customer: row.customerName || '—',
+      }),
+      t('common.tip'),
+      {
+        type: 'info',
+        confirmButtonText: t('invoice.resendInvoice'),
+        cancelButtonText: t('common.cancel'),
+      },
+    )
+  } catch {
+    return
+  }
+  sendingWhatsappId.value = row.id
+  try {
+    const { data } = await sendInvoiceWhatsappApi(row.id)
+    await ElMessageBox.alert(
+      t('invoice.resendInvoiceSuccess', { to: data.to || '—' }),
+      t('common.tip'),
+      { type: 'success', confirmButtonText: t('common.confirm') },
+    )
+  } catch (e) {
+    await ElMessageBox.alert(
+      invoiceApiErrorMessage(e, t('invoice.resendInvoiceFailed')),
+      t('common.tip'),
+      { type: 'error', confirmButtonText: t('common.confirm') },
+    )
+  } finally {
+    sendingWhatsappId.value = null
+  }
+}
+
+/** 页头测发：勾选恰好一张发票，再选「最后缴费日／逾期／周期」模板 */
+async function onWhatsappTestCommand(command: string) {
+  if (!perms.whatsappTest || sendingWhatsappId.value) return
+  const categoryCode = command as WhatsappTestCategory
+  if (
+    categoryCode !== WA_TEST_CAT_MONTHLY &&
+    categoryCode !== WA_TEST_CAT_REMINDER &&
+    categoryCode !== WA_TEST_CAT_LATE_FEE
+  ) {
+    return
+  }
+  if (selectedRows.value.length !== 1) {
+    await ElMessageBox.alert(t('invoice.whatsappTestNeedOne'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  const row = selectedRows.value[0]
+  if (!row?.id) {
+    await ElMessageBox.alert(t('invoice.whatsappTestNeedOne'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  if (row.status === '已取消') {
+    await ElMessageBox.alert(t('invoice.resendInvoiceCancelledBlocked'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  const scene = whatsappTestSceneLabel(categoryCode)
+  try {
+    await ElMessageBox.confirm(
+      t('invoice.whatsappTestConfirm', {
+        scene,
+        code: row.invoiceCode || row.id,
+        customer: row.customerName || '—',
+      }),
+      t('common.tip'),
+      {
+        type: 'info',
+        confirmButtonText: t('invoice.whatsappTestSend'),
+        cancelButtonText: t('common.cancel'),
+      },
+    )
+  } catch {
+    return
+  }
+  sendingWhatsappId.value = row.id
+  try {
+    const { data } = await sendInvoiceWhatsappApi(row.id, { categoryCode })
+    await ElMessageBox.alert(
+      t('invoice.whatsappTestSuccess', {
+        to: data.to || '—',
+        scene: whatsappTestSceneLabel((data.categoryCode as WhatsappTestCategory) || categoryCode),
+      }),
+      t('common.tip'),
+      { type: 'success', confirmButtonText: t('common.confirm') },
+    )
+  } catch (e) {
+    await ElMessageBox.alert(
+      invoiceApiErrorMessage(e, t('invoice.whatsappTestFailed')),
+      t('common.tip'),
+      { type: 'error', confirmButtonText: t('common.confirm') },
+    )
+  } finally {
+    sendingWhatsappId.value = null
+  }
 }
 
 async function onPrintInvoice(row: InvoiceRecord) {
@@ -331,6 +476,7 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
@@ -398,13 +544,16 @@ const statusFilterOptions = computed(() =>
   })),
 )
 
-/** 类型列宽：按当前语言全部类型文案测宽（勿用 textColW name 下限过宽） */
+/**
+ * 类型列宽：按当前语言合约常见类型文案自适应（中/英各自测宽，互不影响）。
+ * 不含短租长文案，避免整列被撑太宽；短租靠 show-overflow-tooltip。
+ */
 const invoiceTypeWidthLabels = computed(() => [
-  t('invoice.types.meetingRoomShort'),
   t('invoice.types.deposit'),
   t('invoice.types.others'),
   t('invoice.types.chargingPeriod'),
   t('invoice.types.electricity'),
+  t('invoice.types.fine'),
 ])
 
 const billingKindFilterOptions = computed(() => [
@@ -2177,6 +2326,55 @@ async function onImportFile(ev: Event) {
           :placeholder="t('invoice.searchPlaceholder')"
         />
         <ClearTableFiltersButton :count="invoiceConditionCount" @clear="onClearInvoiceFilters" />
+        <el-dropdown
+          v-if="perms.whatsappTest"
+          trigger="click"
+          placement="bottom-end"
+          popper-class="invoice-wa-test-popper"
+          :disabled="!!sendingWhatsappId"
+          @command="onWhatsappTestCommand"
+        >
+          <el-button
+            v-admin-glow="perms.codes.whatsappTest"
+            class="invoice-wa-test-btn"
+            :loading="!!sendingWhatsappId"
+          >
+            <el-icon class="invoice-wa-test-btn__icon"><ChatDotRound /></el-icon>
+            <span class="invoice-wa-test-btn__label">{{ t('invoice.whatsappTestSend') }}</span>
+            <el-icon class="invoice-wa-test-btn__caret"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :command="WA_TEST_CAT_REMINDER" class="invoice-wa-test-item">
+                <span class="invoice-wa-test-item__icon invoice-wa-test-item__icon--reminder">
+                  <el-icon><Bell /></el-icon>
+                </span>
+                <span class="invoice-wa-test-item__text">
+                  <span class="invoice-wa-test-item__title">{{ t('invoice.whatsappTestReminder') }}</span>
+                  <span class="invoice-wa-test-item__hint">{{ t('invoice.whatsappTestReminderHint') }}</span>
+                </span>
+              </el-dropdown-item>
+              <el-dropdown-item :command="WA_TEST_CAT_LATE_FEE" class="invoice-wa-test-item">
+                <span class="invoice-wa-test-item__icon invoice-wa-test-item__icon--late">
+                  <el-icon><WarningFilled /></el-icon>
+                </span>
+                <span class="invoice-wa-test-item__text">
+                  <span class="invoice-wa-test-item__title">{{ t('invoice.whatsappTestLateFee') }}</span>
+                  <span class="invoice-wa-test-item__hint">{{ t('invoice.whatsappTestLateFeeHint') }}</span>
+                </span>
+              </el-dropdown-item>
+              <el-dropdown-item :command="WA_TEST_CAT_MONTHLY" class="invoice-wa-test-item">
+                <span class="invoice-wa-test-item__icon invoice-wa-test-item__icon--monthly">
+                  <el-icon><Tickets /></el-icon>
+                </span>
+                <span class="invoice-wa-test-item__text">
+                  <span class="invoice-wa-test-item__title">{{ t('invoice.whatsappTestMonthly') }}</span>
+                  <span class="invoice-wa-test-item__hint">{{ t('invoice.whatsappTestMonthlyHint') }}</span>
+                </span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button
           v-if="perms.create"
           v-admin-glow="perms.codes.create"
@@ -2408,10 +2606,11 @@ async function onImportFile(ev: Event) {
           </el-table-column>
           <el-table-column
             :min-width="
-              statusColW(t('invoice.fields.invoiceType'), invoiceTypeWidthLabels, {
+              plainLabelsColW(t('invoice.fields.invoiceType'), invoiceTypeWidthLabels, {
                 interactive: true,
               })
             "
+            show-overflow-tooltip
           >
             <template #header>
               <TableColumnHeader
@@ -2532,7 +2731,7 @@ async function onImportFile(ev: Event) {
             :min-width="textColW(t('invoice.fields.remark'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ row.remark || '—' }}</template>
+            <template #default="{ row }">{{ formatInvoiceRemark(row.remark, t) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="statusColW(t('invoice.fields.source'), [t('invoice.source.contract'), t('invoice.source.short_term')])"
@@ -2704,9 +2903,11 @@ async function onImportFile(ev: Event) {
                   {{ t('invoice.printInvoice') }}
                 </button>
                 <button
+                  v-if="perms.send"
+                  v-admin-glow="perms.codes.send"
                   type="button"
                   class="action-pill action-pill--info"
-                  :title="t('invoice.resendInvoiceSoon')"
+                  :disabled="sendingWhatsappId === row.id || row.status === '已取消'"
                   @click.stop="onResendInvoice(row)"
                 >
                   {{ t('invoice.resendInvoice') }}
@@ -3863,5 +4064,182 @@ async function onImportFile(ev: Event) {
 
 .room-io-file {
   display: none;
+}
+
+.invoice-wa-test-btn {
+  --wa-green: #1fa855;
+  --wa-green-dark: #188c46;
+  height: 32px;
+  padding: 0 12px 0 10px !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--wa-green) !important;
+  background: var(--wa-green) !important;
+  color: #fff !important;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 1px 2px rgba(31, 168, 85, 0.22);
+}
+
+.invoice-wa-test-btn:hover,
+.invoice-wa-test-btn:focus {
+  border-color: var(--wa-green-dark) !important;
+  background: var(--wa-green-dark) !important;
+  color: #fff !important;
+}
+
+.invoice-wa-test-btn.is-disabled,
+.invoice-wa-test-btn.is-loading {
+  opacity: 0.72;
+}
+
+/*
+ * 超管独占描边：全局 .lb-admin-only-glow 是品牌浅绿，叠在 WhatsApp 绿底上看不见。
+ * 这里改用白描边 + 外圈微光，保证对比度。
+ */
+.invoice-wa-test-btn.lb-admin-only-glow,
+.invoice-wa-test-btn.lb-admin-only-glow:hover,
+.invoice-wa-test-btn.lb-admin-only-glow:focus {
+  box-shadow:
+    0 0 0 1.5px rgba(255, 255, 255, 0.95),
+    0 0 0 3px rgba(255, 255, 255, 0.55),
+    0 0 12px 2px rgba(255, 255, 255, 0.35) !important;
+  animation: invoice-wa-test-admin-glow-pulse 2.6s ease-in-out infinite;
+}
+
+@keyframes invoice-wa-test-admin-glow-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1.5px rgba(255, 255, 255, 0.88),
+      0 0 0 3px rgba(255, 255, 255, 0.42),
+      0 0 10px 2px rgba(255, 255, 255, 0.28);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1.5px #fff,
+      0 0 0 3.5px rgba(255, 255, 255, 0.7),
+      0 0 16px 3px rgba(255, 255, 255, 0.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .invoice-wa-test-btn.lb-admin-only-glow {
+    animation: none;
+  }
+}
+
+.invoice-wa-test-btn__icon {
+  margin-right: 6px;
+  font-size: 16px;
+}
+
+.invoice-wa-test-btn__label {
+  line-height: 1;
+}
+
+.invoice-wa-test-btn__caret {
+  margin-left: 6px;
+  font-size: 12px;
+  opacity: 0.9;
+}
+</style>
+
+<style>
+/* teleported 下拉：与测发按钮配套 */
+.invoice-wa-test-popper.el-popper {
+  border-radius: 12px !important;
+  border: 1px solid color-mix(in srgb, #1fa855 16%, #e6e6e6) !important;
+  box-shadow: 0 10px 28px rgba(18, 52, 36, 0.12) !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.invoice-wa-test-popper .el-dropdown-menu {
+  padding: 6px !important;
+  border: none !important;
+  background: #fff !important;
+}
+
+.invoice-wa-test-popper .el-dropdown-menu__item.invoice-wa-test-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 248px;
+  height: auto !important;
+  padding: 12px 14px !important;
+  margin: 2px 0;
+  border-radius: 8px;
+  line-height: 1.35;
+}
+
+.invoice-wa-test-popper .el-dropdown-menu__item.invoice-wa-test-item:not(.is-disabled):hover {
+  background: color-mix(in srgb, #1fa855 8%, #fff) !important;
+  color: inherit !important;
+}
+
+.invoice-wa-test-item__icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.invoice-wa-test-item__icon .el-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  height: 1em;
+  margin: 0;
+  font-size: inherit;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.invoice-wa-test-item__icon .el-icon svg {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+
+.invoice-wa-test-item__icon--reminder {
+  color: #3d7ea6;
+  background: color-mix(in srgb, #3d7ea6 14%, #fff);
+}
+
+.invoice-wa-test-item__icon--late {
+  color: #c45c2a;
+  background: color-mix(in srgb, #c45c2a 14%, #fff);
+}
+
+.invoice-wa-test-item__icon--monthly {
+  color: #1fa855;
+  background: color-mix(in srgb, #1fa855 14%, #fff);
+}
+
+.invoice-wa-test-item__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.invoice-wa-test-item__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1f2d27;
+}
+
+.invoice-wa-test-item__hint {
+  font-size: 13px;
+  color: #5f6f67;
+  white-space: nowrap;
 }
 </style>

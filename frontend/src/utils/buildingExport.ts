@@ -70,6 +70,10 @@ const HEADER_ALIASES: Record<BuildingIoFieldKey, string[]> = {
     'WhatsApp template',
   ],
   whatsappAutoSendEnabled: [
+    '啟用通知',
+    '启用通知',
+    'Enable notifications',
+    'Notifications',
     '自動發送WhatsApp',
     '自动发送WhatsApp',
     'Auto-send WhatsApp',

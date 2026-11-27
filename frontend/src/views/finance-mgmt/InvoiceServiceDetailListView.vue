@@ -40,6 +40,7 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatInvoiceRemark } from '@/utils/invoiceRemark'
 import { packFilterValues } from '@/utils/columnFilter'
 import { ACTION_COL_ICON, useActionColWidth } from '@/composables/useActionColWidth'
 import { useTableColWidth } from '@/composables/useTableColWidth'
@@ -724,7 +725,7 @@ async function onImportFile(ev: Event) {
             :min-width="textColW(t('invoiceServiceDetail.fields.description'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ row.description || '—' }}</template>
+            <template #default="{ row }">{{ formatInvoiceRemark(row.description, t) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('invoiceServiceDetail.fields.quantity'), { interactive: true, contentMin: 72 })"

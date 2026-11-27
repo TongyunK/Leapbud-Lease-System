@@ -188,6 +188,31 @@ export function useTableColWidth() {
     return Math.max(headerW, contentW)
   }
 
+  /**
+   * 纯文本枚举列（如发票类型）：按**当前语言**表头 + 选项文案取最大自适应；
+   * 中/英各自测宽（切换语言随 tableLayoutKey 重算），不加 StatusBadge 边距。
+   */
+  function plainLabelsColW(
+    headerLabel: string,
+    contentLabels: string[],
+    opts: { interactive?: boolean } = {},
+  ): number {
+    void locale.value
+    const interactive = opts.interactive !== false
+    const headerW = measureTableColWidth(headerLabel, { interactive })
+    const labels = contentLabels.map((s) => String(s || '').trim()).filter(Boolean)
+    const contentW = labels.length
+      ? Math.max(
+          ...labels.map((s) =>
+            Math.ceil(
+              estimateTextWidth(s, resolveCodeBodyFont()) + HEADER_CELL_PAD + WIDTH_SLACK,
+            ),
+          ),
+        )
+      : 0
+    return Math.max(headerW, contentW)
+  }
+
   /** 时间戳列：完整 `YYYY-MM-DD HH:mm:ss` 与表头文案取较大值 */
   const datetimeColWidth = computed(() => {
     void locale.value
@@ -210,5 +235,14 @@ export function useTableColWidth() {
   /** 挂到 el-table :key，切换语言时强制重算列布局 */
   const tableLayoutKey = computed(() => locale.value)
 
-  return { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, tableLayoutKey }
+  return {
+    colW,
+    textColW,
+    codeColW,
+    statusColW,
+    plainLabelsColW,
+    datetimeColWidth,
+    auditUserColWidth,
+    tableLayoutKey,
+  }
 }

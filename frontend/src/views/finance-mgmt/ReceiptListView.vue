@@ -15,6 +15,7 @@ import {
   importReceiptsApi,
   fetchReceiptAttachmentBlob,
   previewReceiptCodeApi,
+  sendReceiptWhatsappApi,
   updateReceiptApi,
   uploadReceiptAttachmentsApi,
 } from '@/api/receipts'
@@ -87,20 +88,62 @@ const perms = useResourcePermissions('receipts')
 const receiptActionColWidth = computed(() => {
   void locale.value
   // 按实际主列按钮测宽（与合约表同一套 CELL_PAD_RIGHT）
-  const labels = [ACTION_COL_ICON, t('receipt.printReceipt'), t('receipt.sendReceipt')]
-  if (perms.update) labels.push(t('common.edit'))
+  const labels = [ACTION_COL_ICON, t('receipt.printReceipt')]
+  if (perms.update) {
+    labels.push(t('receipt.sendReceipt'), t('common.edit'))
+  }
   if (perms.delete) labels.push(t('common.delete'))
   return measureActionColWidth(labels)
 })
 
 const printingReceiptId = ref<string | null>(null)
+const sendingWhatsappId = ref<string | null>(null)
 
-/** 占位：后续接入 WhatsApp／Email 发送 */
-async function onSendReceipt(_row: ReceiptRecord) {
-  await ElMessageBox.alert(t('receipt.sendReceiptSoon'), t('receipt.sendReceipt'), {
-    type: 'info',
-    confirmButtonText: t('common.confirm'),
-  })
+function receiptApiErrorMessage(e: unknown, fallback: string) {
+  const ax = e as { response?: { data?: { message?: string | string[] } }; message?: string }
+  const raw = ax?.response?.data?.message
+  if (Array.isArray(raw) && raw[0]) return String(raw[0])
+  if (typeof raw === 'string' && raw.trim()) return raw
+  if (e instanceof Error && e.message) return e.message
+  if (typeof ax?.message === 'string' && ax.message.trim()) return ax.message
+  return fallback
+}
+
+async function onSendReceipt(row: ReceiptRecord) {
+  if (!row?.id || sendingWhatsappId.value) return
+  try {
+    await ElMessageBox.confirm(
+      t('receipt.sendReceiptConfirm', {
+        code: row.receiptCode || row.id,
+        customer: row.customerName || '—',
+      }),
+      t('common.tip'),
+      {
+        type: 'info',
+        confirmButtonText: t('receipt.sendReceipt'),
+        cancelButtonText: t('common.cancel'),
+      },
+    )
+  } catch {
+    return
+  }
+  sendingWhatsappId.value = row.id
+  try {
+    const { data } = await sendReceiptWhatsappApi(row.id)
+    await ElMessageBox.alert(
+      t('receipt.sendReceiptSuccess', { to: data.to || '—' }),
+      t('common.tip'),
+      { type: 'success', confirmButtonText: t('common.confirm') },
+    )
+  } catch (e) {
+    await ElMessageBox.alert(
+      receiptApiErrorMessage(e, t('receipt.sendReceiptFailed')),
+      t('common.tip'),
+      { type: 'error', confirmButtonText: t('common.confirm') },
+    )
+  } finally {
+    sendingWhatsappId.value = null
+  }
 }
 
 async function onPrintReceipt(row: ReceiptRecord) {
@@ -2142,9 +2185,11 @@ async function onImportFile(ev: Event) {
                   {{ t('receipt.printReceipt') }}
                 </button>
                 <button
+                  v-if="perms.update"
+                  v-admin-glow="perms.codes.update"
                   type="button"
                   class="action-pill action-pill--info"
-                  :title="t('receipt.sendReceiptSoon')"
+                  :disabled="sendingWhatsappId === row.id"
                   @click.stop="onSendReceipt(row)"
                 >
                   {{ t('receipt.sendReceipt') }}

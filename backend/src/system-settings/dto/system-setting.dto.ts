@@ -12,6 +12,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator'
+import { ApiPropertyOptional } from '@nestjs/swagger'
 
 export class UpdateMailSmtpDto {
   /** SMTP 主机，如 mail.wisesystemtech.com */
@@ -48,6 +49,123 @@ export class UpdateMailSmtpDto {
   @IsString()
   @MaxLength(120)
   fromName?: string
+}
+
+export class UpdateWhatsappAutoNotifyDto {
+  @ApiPropertyOptional({ description: '系统：收据确认' })
+  @IsOptional()
+  @IsBoolean()
+  receiptConfirmEnabled?: boolean
+
+  @ApiPropertyOptional({ description: '系统：周期缴费发票（开票首发 + 临期非末日）' })
+  @IsOptional()
+  @IsBoolean()
+  monthlyInvoiceEnabled?: boolean
+
+  @ApiPropertyOptional({ description: '系统：最后缴费日（收款期限当天）' })
+  @IsOptional()
+  @IsBoolean()
+  paymentReminderEnabled?: boolean
+
+  @ApiPropertyOptional({ description: '系统：超时手续费 WhatsApp 通知' })
+  @IsOptional()
+  @IsBoolean()
+  lateFeeNotifyEnabled?: boolean
+
+  @ApiPropertyOptional({
+    description: '开票提前天数 1–90（发送任务维护；同步写入 rent_invoice_lead_days，供自动开票使用）',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(90)
+  monthlyLeadDays?: number
+
+  @ApiPropertyOptional({
+    description: '收款期限前几天起每日催缴（含收款日）；末日发最后缴费日，其余发周期缴费发票',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  reminderDaysBeforeDue?: number
+
+  @ApiPropertyOptional({
+    description: '收款期限过后每隔 n 日开罰金／通知（从逾期第 1 天起；1–90）',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(90)
+  lateFeeIntervalDays?: number
+
+  @ApiPropertyOptional({ description: '罰金基数（金额 = 迟交天数 × 基数）' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  lateFeeBaseAmount?: number
+}
+
+export class UpdateWhatsappApiDto {
+  /**
+   * YCloud／网关发送接口完整 URL，
+   * 如 https://api.ycloud.com/v2/whatsapp/messages/sendDirectly。
+   * 留空则恢复默认官方地址；若仍填旧 Base 会自动补全路径。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  ycloudApiUrl?: string
+
+  /**
+   * WhatsApp API 密钥／Access Token。
+   * 留空或 ******** 表示不修改已保存密钥。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  apiToken?: string
+
+  /**
+   * Webhook 回调完整 HTTPS 网址或路径（可从 Meta／网关复制）。
+   * 留空则恢复默认路径 /api/whatsapp/webhook。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  webhookCallbackUrl?: string
+
+  /**
+   * Webhook Verify Token（与 Meta 后台一致）。
+   * 留空或 ******** 表示不修改。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  webhookVerifyToken?: string
+
+  /**
+   * Meta App Secret（校验 Webhook 签名）。
+   * 留空或 ******** 表示不修改。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  webhookAppSecret?: string
+
+  /**
+   * 公网文件根（无尾斜杠），如 https://erp.example.com。
+   * 用于 WhatsApp 附件归档 URL；空字符串表示清空（可回退环境变量）。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  publicFileBaseUrl?: string
 }
 
 export class UpdateBrandingDto {
@@ -110,6 +228,12 @@ export class UpdateSystemSettingsDto {
   @ValidateNested()
   @Type(() => UpdateBrandingDto)
   branding?: UpdateBrandingDto
+
+  /** 可选：一并保存 WhatsApp API 密钥 */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => UpdateWhatsappApiDto)
+  whatsappApi?: UpdateWhatsappApiDto
 }
 
 export class UpdateContractExpiringSoonDto {

@@ -15,6 +15,8 @@ import {
   UpdateContractExpiringSoonDto,
   UpdateMailSmtpDto,
   UpdateSystemSettingsDto,
+  UpdateWhatsappApiDto,
+  UpdateWhatsappAutoNotifyDto,
 } from './dto/system-setting.dto'
 
 @ApiTags('system-settings')
@@ -84,5 +86,30 @@ export class SystemSettingsController {
   @ApiOkResponse({ description: 'Update branding settings' })
   updateBranding(@Body() dto: UpdateBrandingDto, @CurrentUser() user: JwtPayload) {
     return this.service.updateBranding(dto, actorUserId(user))
+  }
+
+  /** WhatsApp 接入：API 密钥 + Webhook（Verify Token／App Secret） */
+  @Put('whatsapp-api')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @RequirePermissions('systemSettings:update')
+  @ApiOkResponse({ description: 'Update WhatsApp API token and webhook credentials' })
+  updateWhatsappApi(@Body() dto: UpdateWhatsappApiDto, @CurrentUser() user: JwtPayload) {
+    return this.service.updateWhatsappApi(dto, actorUserId(user))
+  }
+
+  /** WhatsApp 自动通知：场景开关 + 提醒／罰金参数 */
+  @Put('whatsapp-auto-notify')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @RequirePermissions('systemSettings:update')
+  @ApiOkResponse({ description: 'Update WhatsApp auto-notify switches and parameters' })
+  updateWhatsappAutoNotify(
+    @Body() dto: UpdateWhatsappAutoNotifyDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.updateWhatsappAutoNotify(dto, actorUserId(user))
   }
 }

@@ -12,6 +12,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import { invoiceBillingKindTone, invoiceStatusTone } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
 import { formatInvoiceChangeLog } from '@/utils/invoiceChangeLog'
+import { formatInvoiceRemark } from '@/utils/invoiceRemark'
 import { previewInvoicePdfApi, prefetchInvoicePdfApi } from '@/api/document-templates'
 
 const visible = defineModel<boolean>({ default: false })
@@ -261,7 +262,7 @@ async function onPrintInvoice() {
           </div>
           <div class="detail-span-2">
             <dt>{{ t('invoice.fields.remark') }}</dt>
-            <dd>{{ dash(record.remark || record.notes) }}</dd>
+            <dd>{{ dash(formatInvoiceRemark(record.remark || record.notes, t)) }}</dd>
           </div>
           <div v-if="formattedChangeLog" class="detail-span-2">
             <dt>{{ t('invoice.fields.changeLog') }}</dt>
@@ -278,7 +279,7 @@ async function onPrintInvoice() {
             :key="fee.id || i"
             class="fee-list__item"
           >
-            <strong>{{ fee.description || '—' }}</strong>
+            <strong>{{ formatInvoiceRemark(fee.description, t) || '—' }}</strong>
             <span>× {{ fee.quantity }}</span>
             <span>{{ money(fee.unitAmount) }}</span>
             <span>{{ money(fee.subtotal ?? (Number(fee.quantity) || 0) * (Number(fee.unitAmount) || 0)) }}</span>

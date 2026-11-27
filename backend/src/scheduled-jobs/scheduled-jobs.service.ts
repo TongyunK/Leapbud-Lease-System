@@ -1,19 +1,38 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
   OnModuleInit,
 } from '@nestjs/common'
+import { Prisma } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { auditActorLabel, auditUserSelect, type AuditUserRef } from '../common/audit'
 import {
   HANDLER_RENT_INVOICE_DUE,
+  HANDLER_WHATSAPP_PAYMENT_REMINDER,
+  HANDLER_WHATSAPP_FINAL_DUE,
+  HANDLER_WHATSAPP_LATE_FEE,
+  HANDLER_WHATSAPP_RECEIPT_CONFIRM,
   SCHEDULED_JOB_HANDLER_META,
   type ScheduledJobHandler,
   type ScheduledJobHandlerResult,
 } from './scheduled-job.handlers'
-import { UpdateScheduledJobDto } from './dto/scheduled-job.dto'
+import {
+  encodeScheduledJobResultMessage,
+  type ScheduledJobResultPart,
+} from './scheduled-job-result-message'
+import { UpdateScheduledJobDto, type ScheduledJobTaskParamsDto } from './dto/scheduled-job.dto'
+import {
+  hasChannel,
+  isSendEnabled,
+  mergeTaskParamsForHandler,
+  resolveTaskParamsForHandler,
+  resolveWhatsappCategoryCode,
+  type ScheduledJobTaskParams,
+  type ScheduledJobTaskParamsFallback,
+} from './scheduled-job-task-params'
 import {
   formatHkDateTime,
   matchesScheduleNow,
@@ -21,6 +40,8 @@ import {
   parseRunTime,
 } from './schedule-time'
 import { InvoiceAutoService } from '../invoices/invoice-auto.service'
+import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
+import { SystemSettingsService } from '../system-settings/system-settings.service'
 
 @Injectable()
 export class ScheduledJobsService implements OnModuleInit {
@@ -32,15 +53,157 @@ export class ScheduledJobsService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly invoiceAuto: InvoiceAutoService,
+    private readonly whatsappAutoNotify: WhatsappAutoNotifyService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
 
   onModuleInit() {
-    this.handlers.set(HANDLER_RENT_INVOICE_DUE, async () => {
-      const { created, blockedSigning } = await this.invoiceAuto.runDueRentInvoices()
+    this.handlers.set(HANDLER_RENT_INVOICE_DUE, async (ctx) => {
+      const leadDays = ctx.taskParams.rentInvoiceLeadDays ?? 7
+      const sendWa = isSendEnabled(ctx.taskParams) && hasChannel(ctx.taskParams, 'whatsapp')
+      this.logSkippedChannels(ctx.taskParams, 'rent_invoice_due')
+
+      const { created, blockedSigning, invoiceIds } = await this.invoiceAuto.runDueRentInvoices(
+        undefined,
+        { leadDays },
+      )
+      let waSent = 0
+      let waFailed = 0
+      const waErrors: string[] = []
+      if (sendWa) {
+        const categoryCode = resolveWhatsappCategoryCode(
+          HANDLER_RENT_INVOICE_DUE,
+          ctx.taskParams,
+        )
+        for (const id of invoiceIds || []) {
+          const r = await this.whatsappAutoNotify.notifyMonthlyInvoice(id, { categoryCode })
+          if ('ok' in r && r.ok) waSent += 1
+          else if ('ok' in r && r.ok === false) {
+            waFailed += 1
+            const reason = String(r.error || 'unknown').trim() || 'unknown'
+            if (waErrors.length < 8) waErrors.push(`${id}: ${reason}`)
+          }
+        }
+      }
+      const parts: ScheduledJobResultPart[] = [
+        { k: 'rentCreated', n: created },
+        { k: 'rentBlockedSigning', n: blockedSigning },
+        { k: 'monthlyWa', n: waSent },
+      ]
+      if (waFailed > 0) {
+        parts.push({ k: 'waFailed', n: waFailed })
+        if (waErrors.length) parts.push({ k: 'failReasons', text: waErrors.join('; ') })
+      }
       return {
-        message: `開立 ${created} 張租金發票；簽約中攔截 ${blockedSigning}`,
+        message: encodeScheduledJobResultMessage(parts),
+        failed: waFailed > 0,
       }
     })
+
+    this.handlers.set(HANDLER_WHATSAPP_PAYMENT_REMINDER, async (ctx) => {
+      const sendWa = isSendEnabled(ctx.taskParams) && hasChannel(ctx.taskParams, 'whatsapp')
+      this.logSkippedChannels(ctx.taskParams, 'whatsapp_payment_reminder')
+      const { reminders, failed, errors } =
+        await this.whatsappAutoNotify.runBeforeDuePaymentReminders(undefined, {
+          reminderDaysBeforeDue: ctx.taskParams.reminderDaysBeforeDue,
+          sendWhatsapp: sendWa,
+          categoryCode: resolveWhatsappCategoryCode(
+            HANDLER_WHATSAPP_PAYMENT_REMINDER,
+            ctx.taskParams,
+          ),
+        })
+      const parts: ScheduledJobResultPart[] = [{ k: 'paymentReminders', n: reminders }]
+      if (failed > 0) {
+        parts.push({ k: 'failed', n: failed })
+        if (errors.length) parts.push({ k: 'failReasons', text: errors.join('; ') })
+      }
+      return {
+        message: encodeScheduledJobResultMessage(parts),
+        failed: failed > 0,
+      }
+    })
+
+    this.handlers.set(HANDLER_WHATSAPP_FINAL_DUE, async (ctx) => {
+      const sendWa = isSendEnabled(ctx.taskParams) && hasChannel(ctx.taskParams, 'whatsapp')
+      this.logSkippedChannels(ctx.taskParams, 'whatsapp_final_due')
+      const { reminders, failed, errors } =
+        await this.whatsappAutoNotify.runFinalDuePaymentReminders(undefined, {
+          sendWhatsapp: sendWa,
+          categoryCode: resolveWhatsappCategoryCode(HANDLER_WHATSAPP_FINAL_DUE, ctx.taskParams),
+        })
+      const parts: ScheduledJobResultPart[] = [{ k: 'finalDueReminders', n: reminders }]
+      if (failed > 0) {
+        parts.push({ k: 'failed', n: failed })
+        if (errors.length) parts.push({ k: 'failReasons', text: errors.join('; ') })
+      }
+      return {
+        message: encodeScheduledJobResultMessage(parts),
+        failed: failed > 0,
+      }
+    })
+
+    this.handlers.set(HANDLER_WHATSAPP_RECEIPT_CONFIRM, async () => {
+      return {
+        message: encodeScheduledJobResultMessage([
+          { k: 'eventOnly', text: '收據確認由收款事件觸發，手動運行不發送' },
+        ]),
+      }
+    })
+
+    this.handlers.set(HANDLER_WHATSAPP_LATE_FEE, async (ctx) => {
+      const notify = isSendEnabled(ctx.taskParams)
+      const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
+      this.logSkippedChannels(ctx.taskParams, 'whatsapp_late_fee')
+      const { lateFees, lateFeeWa, failed, errors } =
+        await this.whatsappAutoNotify.runDailyLateFees(undefined, {
+          lateFeeIntervalDays: ctx.taskParams.lateFeeIntervalDays,
+          lateFeeBaseAmount: ctx.taskParams.lateFeeBaseAmount,
+          lateFeeNotifyEnabled: notify,
+          sendWhatsapp: sendWa,
+          categoryCode: resolveWhatsappCategoryCode(HANDLER_WHATSAPP_LATE_FEE, ctx.taskParams),
+        })
+      const parts: ScheduledJobResultPart[] = [
+        { k: 'lateFeeInvoices', n: lateFees },
+        { k: 'lateFeeWa', n: lateFeeWa },
+      ]
+      if (failed > 0) {
+        parts.push({ k: 'failed', n: failed })
+        if (errors.length) parts.push({ k: 'failReasons', text: errors.join('; ') })
+      }
+      return {
+        message: encodeScheduledJobResultMessage(parts),
+        failed: failed > 0,
+      }
+    })
+  }
+
+  private logSkippedChannels(params: ScheduledJobTaskParams, jobCode: string) {
+    if (!isSendEnabled(params)) {
+      this.logger.log(`Scheduled job ${jobCode}: sendEnabled=false, skip all channels`)
+      return
+    }
+    const channels = params.channels || []
+    for (const ch of channels) {
+      if (ch === 'whatsapp') continue
+      this.logger.log(`Scheduled job ${jobCode}: channel=${ch} not implemented, skipped`)
+    }
+  }
+
+  /** 从异常中提取可读失败原因（优先 Nest HttpException.message） */
+  private formatJobError(e: unknown): string {
+    if (e instanceof HttpException) {
+      const res = e.getResponse()
+      if (typeof res === 'string' && res.trim()) return res.trim()
+      if (res && typeof res === 'object') {
+        const msg = (res as { message?: string | string[] }).message
+        if (Array.isArray(msg) && msg.length) return msg.map(String).join('；')
+        if (typeof msg === 'string' && msg.trim()) return msg.trim()
+      }
+      const plain = e.message?.trim()
+      if (plain) return plain
+    }
+    if (e instanceof Error && e.message.trim()) return e.message.trim()
+    return String(e || '未知错误')
   }
 
   listHandlers() {
@@ -48,32 +211,91 @@ export class ScheduledJobsService implements OnModuleInit {
       key,
       label: meta.labelZh,
       description: meta.descriptionZh,
+      scheduleKind: meta.scheduleKind,
+      whatsappCategoryCode: meta.whatsappCategoryCode || '',
+      whatsappCategoryLabel: meta.whatsappCategoryLabel || '',
     }))
   }
 
-  private toDto(row: {
-    id: string
-    code: string
-    name: string
-    handlerKey: string
-    enabled: boolean
-    scheduleKind: string
-    recurrence: string
-    runTime: string
-    recurrenceConfig: string
-    onceAt: Date | null
-    lastRunAt: Date | null
-    lastRunStatus: string
-    lastRunMessage: string
-    nextRunAt: Date | null
-    sortOrder: number
-    remark: string
-    createdAt: Date
-    updatedAt: Date
-    createdByUser?: AuditUserRef | null
-    updatedByUser?: AuditUserRef | null
-  }) {
+  private async loadFallbackParams(): Promise<ScheduledJobTaskParamsFallback> {
+    const [leadDays, wa] = await Promise.all([
+      this.systemSettings.getRentInvoiceLeadDays(),
+      this.systemSettings.getWhatsappAutoNotify(),
+    ])
+    return {
+      rentInvoiceLeadDays: leadDays,
+      reminderDaysBeforeDue: wa.reminderDaysBeforeDue,
+      lateFeeIntervalDays: wa.lateFeeIntervalDays,
+      lateFeeBaseAmount: wa.lateFeeBaseAmount,
+      lateFeeNotifyEnabled: wa.lateFeeNotifyEnabled,
+    }
+  }
+
+  private resolveRowTaskParams(
+    handlerKey: string,
+    raw: unknown,
+    fallback: ScheduledJobTaskParamsFallback,
+  ): ScheduledJobTaskParams {
+    return resolveTaskParamsForHandler(handlerKey, raw, fallback)
+  }
+
+  private async loadCategoryLabelMap(): Promise<Map<string, string>> {
+    const rows = await this.prisma.whatsappTemplateCategory.findMany({
+      where: { active: true },
+      select: { code: true, label: true },
+      orderBy: { sortOrder: 'asc' },
+    })
+    return new Map(rows.map((r) => [r.code, r.label]))
+  }
+
+  private async assertWhatsappCategoryCode(code: string | undefined | null) {
+    const c = String(code || '')
+      .trim()
+      .toLowerCase()
+    if (!c) return
+    const row = await this.prisma.whatsappTemplateCategory.findFirst({
+      where: { code: c, active: true },
+      select: { id: true },
+    })
+    if (!row) {
+      throw new BadRequestException(`WhatsApp 模板分類「${c}」不存在或未啟用`)
+    }
+  }
+
+  private toDto(
+    row: {
+      id: string
+      code: string
+      name: string
+      handlerKey: string
+      enabled: boolean
+      scheduleKind: string
+      recurrence: string
+      runTime: string
+      recurrenceConfig: string
+      onceAt: Date | null
+      lastRunAt: Date | null
+      lastRunStatus: string
+      lastRunMessage: string
+      nextRunAt: Date | null
+      sortOrder: number
+      remark: string
+      taskParams?: unknown
+      createdAt: Date
+      updatedAt: Date
+      createdByUser?: AuditUserRef | null
+      updatedByUser?: AuditUserRef | null
+    },
+    taskParams: ScheduledJobTaskParams,
+    categoryLabels?: Map<string, string>,
+  ) {
     const meta = SCHEDULED_JOB_HANDLER_META[row.handlerKey]
+    const categoryCode =
+      resolveWhatsappCategoryCode(row.handlerKey, taskParams) || meta?.whatsappCategoryCode || ''
+    const categoryLabel =
+      (categoryLabels && categoryCode ? categoryLabels.get(categoryCode) : '') ||
+      (categoryCode === meta?.whatsappCategoryCode ? meta?.whatsappCategoryLabel || '' : '') ||
+      categoryCode
     return {
       id: row.id,
       code: row.code,
@@ -81,6 +303,8 @@ export class ScheduledJobsService implements OnModuleInit {
       handlerKey: row.handlerKey,
       handlerLabel: meta?.labelZh || row.handlerKey,
       handlerDescription: meta?.descriptionZh || '',
+      whatsappCategoryCode: categoryCode,
+      whatsappCategoryLabel: categoryLabel,
       enabled: row.enabled,
       scheduleKind: row.scheduleKind,
       recurrence: row.recurrence,
@@ -95,11 +319,64 @@ export class ScheduledJobsService implements OnModuleInit {
       nextRunAtDisplay: formatHkDateTime(row.nextRunAt),
       sortOrder: row.sortOrder,
       remark: row.remark,
+      taskParams,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       createdBy: auditActorLabel(row.createdByUser),
       updatedBy: auditActorLabel(row.updatedByUser),
     }
+  }
+
+  /** 写入任务 JSON，并同步旧系统设置键（兼容其它读取路径） */
+  private async applyTaskParams(
+    handlerKey: string,
+    existingRaw: unknown,
+    patch: ScheduledJobTaskParamsDto,
+    actorId?: string | null,
+  ): Promise<Prisma.InputJsonValue> {
+    const merged = mergeTaskParamsForHandler(handlerKey, existingRaw, patch)
+    try {
+      if (handlerKey === HANDLER_RENT_INVOICE_DUE && patch.rentInvoiceLeadDays != null) {
+        await this.systemSettings.updateRentInvoiceLeadDays(patch.rentInvoiceLeadDays, actorId)
+        await this.systemSettings.updateWhatsappAutoNotify(
+          { monthlyLeadDays: patch.rentInvoiceLeadDays },
+          actorId,
+        )
+      }
+      if (
+        handlerKey === HANDLER_WHATSAPP_PAYMENT_REMINDER &&
+        patch.reminderDaysBeforeDue != null
+      ) {
+        await this.systemSettings.updateWhatsappAutoNotify(
+          { reminderDaysBeforeDue: patch.reminderDaysBeforeDue },
+          actorId,
+        )
+      }
+      if (handlerKey === HANDLER_WHATSAPP_LATE_FEE) {
+        const dto: {
+          lateFeeIntervalDays?: number
+          lateFeeBaseAmount?: number
+          lateFeeNotifyEnabled?: boolean
+        } = {}
+        if (patch.lateFeeIntervalDays != null) dto.lateFeeIntervalDays = patch.lateFeeIntervalDays
+        if (patch.lateFeeBaseAmount != null) dto.lateFeeBaseAmount = patch.lateFeeBaseAmount
+        const notify =
+          patch.sendEnabled != null
+            ? patch.sendEnabled
+            : patch.lateFeeNotifyEnabled != null
+              ? patch.lateFeeNotifyEnabled
+              : undefined
+        if (notify != null) dto.lateFeeNotifyEnabled = notify
+        if (Object.keys(dto).length) {
+          await this.systemSettings.updateWhatsappAutoNotify(dto, actorId)
+        }
+      }
+    } catch (e) {
+      this.logger.warn(
+        `Sync system settings from job taskParams failed: ${e instanceof Error ? e.message : String(e)}`,
+      )
+    }
+    return merged as Prisma.InputJsonValue
   }
 
   async ensureNextRunTimes() {
@@ -128,15 +405,25 @@ export class ScheduledJobsService implements OnModuleInit {
   async findAll(scheduleKind?: string) {
     await this.ensureNextRunTimes()
     const kind = (scheduleKind || '').trim()
-    const rows = await this.prisma.scheduledJob.findMany({
-      where: kind ? { scheduleKind: kind } : undefined,
-      include: {
-        createdByUser: { select: auditUserSelect },
-        updatedByUser: { select: auditUserSelect },
-      },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    })
-    return rows.map((r) => this.toDto(r))
+    const [rows, fallback, categoryLabels] = await Promise.all([
+      this.prisma.scheduledJob.findMany({
+        where: kind ? { scheduleKind: kind } : undefined,
+        include: {
+          createdByUser: { select: auditUserSelect },
+          updatedByUser: { select: auditUserSelect },
+        },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      }),
+      this.loadFallbackParams(),
+      this.loadCategoryLabelMap(),
+    ])
+    return rows.map((r) =>
+      this.toDto(
+        r,
+        this.resolveRowTaskParams(r.handlerKey, r.taskParams, fallback),
+        categoryLabels,
+      ),
+    )
   }
 
   async findOne(id: string) {
@@ -148,7 +435,15 @@ export class ScheduledJobsService implements OnModuleInit {
       },
     })
     if (!row) throw new NotFoundException(`Scheduled job ${id} not found`)
-    return this.toDto(row)
+    const [fallback, categoryLabels] = await Promise.all([
+      this.loadFallbackParams(),
+      this.loadCategoryLabelMap(),
+    ])
+    return this.toDto(
+      row,
+      this.resolveRowTaskParams(row.handlerKey, row.taskParams, fallback),
+      categoryLabels,
+    )
   }
 
   async update(id: string, dto: UpdateScheduledJobDto, actorId?: string | null) {
@@ -159,13 +454,26 @@ export class ScheduledJobsService implements OnModuleInit {
       parseRunTime(dto.runTime)
     }
 
+    let nextTaskParams: Prisma.InputJsonValue | undefined
+    if (dto.taskParams) {
+      await this.assertWhatsappCategoryCode(dto.taskParams.whatsappCategoryCode)
+      nextTaskParams = await this.applyTaskParams(
+        existing.handlerKey,
+        existing.taskParams,
+        dto.taskParams,
+        actorId,
+      )
+    }
+
+    const isEvent = existing.scheduleKind === 'event'
     const runTime = dto.runTime ?? existing.runTime
     const recurrence = dto.recurrence ?? existing.recurrence
     const recurrenceConfig =
       dto.recurrenceConfig !== undefined ? dto.recurrenceConfig : existing.recurrenceConfig
     const enabled = dto.enabled ?? existing.enabled
-    const nextRunAt =
-      existing.scheduleKind === 'recurring' && enabled
+    const nextRunAt = isEvent
+      ? null
+      : existing.scheduleKind === 'recurring' && enabled
         ? nextRecurringRunAt(recurrence, runTime, recurrenceConfig)
         : enabled
           ? existing.nextRunAt
@@ -176,11 +484,17 @@ export class ScheduledJobsService implements OnModuleInit {
       data: {
         name: dto.name?.trim() || undefined,
         enabled: dto.enabled,
-        recurrence: dto.recurrence,
-        runTime: dto.runTime,
-        recurrenceConfig: dto.recurrenceConfig,
+        // 事件任务不改周期／时刻
+        ...(isEvent
+          ? {}
+          : {
+              recurrence: dto.recurrence,
+              runTime: dto.runTime,
+              recurrenceConfig: dto.recurrenceConfig,
+            }),
         remark: dto.remark,
         nextRunAt,
+        ...(nextTaskParams !== undefined ? { taskParams: nextTaskParams } : {}),
         updatedById: actorId || null,
       },
       include: {
@@ -188,7 +502,15 @@ export class ScheduledJobsService implements OnModuleInit {
         updatedByUser: { select: auditUserSelect },
       },
     })
-    return this.toDto(row)
+    const [fallback, categoryLabels] = await Promise.all([
+      this.loadFallbackParams(),
+      this.loadCategoryLabelMap(),
+    ])
+    return this.toDto(
+      row,
+      this.resolveRowTaskParams(row.handlerKey, row.taskParams, fallback),
+      categoryLabels,
+    )
   }
 
   async setEnabled(id: string, enabled: boolean, actorId?: string | null) {
@@ -220,10 +542,17 @@ export class ScheduledJobsService implements OnModuleInit {
     const job = await this.prisma.scheduledJob.findUnique({ where: { id } })
     if (!job) throw new NotFoundException(`Scheduled job ${id} not found`)
 
+    if (job.scheduleKind === 'event' && trigger === 'manual') {
+      throw new BadRequestException('事件觸發任務不可手動運行，請由業務事件自動觸發')
+    }
+
     const handler = this.handlers.get(job.handlerKey)
     if (!handler) {
       throw new BadRequestException(`No handler registered for ${job.handlerKey}`)
     }
+
+    const fallback = await this.loadFallbackParams()
+    const taskParams = this.resolveRowTaskParams(job.handlerKey, job.taskParams, fallback)
 
     const startedAt = new Date()
     const log = await this.prisma.scheduledJobLog.create({
@@ -239,11 +568,18 @@ export class ScheduledJobsService implements OnModuleInit {
     let status = 'success'
     let message = ''
     try {
-      const result: ScheduledJobHandlerResult = await handler()
+      const result: ScheduledJobHandlerResult = await handler({
+        jobId: job.id,
+        taskParams,
+      })
       message = (result.message || 'OK').slice(0, 2000)
+      if (result.failed) {
+        status = 'failed'
+        if (!message || message === 'OK') message = '執行失敗（未返回原因）'
+      }
     } catch (e) {
       status = 'failed'
-      message = (e instanceof Error ? e.message : String(e)).slice(0, 2000)
+      message = this.formatJobError(e).slice(0, 2000)
       this.logger.error(`Job ${job.code} failed: ${message}`)
     }
 

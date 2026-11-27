@@ -152,4 +152,9 @@ export const NUMBERING_DEFAULTS: Record<NumberingBizKey, NumberingRuleDefaults> 
     startValue: 1,
     resetCycle: NumberingResetCycle.daily,
   },
+  [NumberingBizKey.whatsappSend]: {
+    format: 'WAS%YY%MM%DD%04d',
+    startValue: 1,
+    resetCycle: NumberingResetCycle.daily,
+  },
 };

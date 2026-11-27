@@ -298,6 +298,16 @@ const router = createRouter({
             subtitleKey: 'scheduledJob.subtitle',
           },
         },
+        {
+          path: 'system/whatsapp-send-logs',
+          name: 'whatsappSendLogs',
+          component: () => import('@/views/system/WhatsappSendLogListView.vue'),
+          meta: {
+            requiresAuth: true,
+            titleKey: 'menu.whatsappSendLogs',
+            subtitleKey: 'whatsappSendLog.subtitle',
+          },
+        },
         // 旧路径兼容跳转
         { path: 'system/room-configs', redirect: { name: 'roomConfigs' } },
         { path: 'system/room-types', redirect: { name: 'roomTypes' } },

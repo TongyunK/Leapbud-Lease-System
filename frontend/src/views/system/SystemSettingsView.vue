@@ -3,17 +3,21 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import {
-  Ticket,
   Message,
   Brush,
   Lock,
-  ChatDotRound,
+  DocumentCopy,
   QuestionFilled,
   RefreshRight,
   Plus,
 } from '@element-plus/icons-vue'
+import WhatsappIcon from '@/components/icons/WhatsappIcon.vue'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
-import { fetchSystemSettings, updateSystemSettingsApi } from '@/api/system-settings'
+import {
+  fetchSystemSettings,
+  updateSystemSettingsApi,
+  updateWhatsappApiApi,
+} from '@/api/system-settings'
 import { uploadAttachmentApi } from '@/api/uploads'
 import AttachmentImageViewer from '@/components/AttachmentImageViewer.vue'
 import WhatsappSettingsPanel from '@/components/WhatsappSettingsPanel.vue'
@@ -21,12 +25,14 @@ import { useBrandingStore, DEFAULT_BRANDING } from '@/stores/branding'
 import { isHexColor } from '@/utils/brandTheme'
 import { probeImageHasTransparency } from '@/utils/logoFrame'
 import { formatDateTime } from '@/utils/format'
-import type { BrandingConfig, MailSmtpConfig } from '@/types/system-setting'
+import type { BrandingConfig, MailSmtpConfig, WhatsappApiConfig } from '@/types/system-setting'
 
-type SettingsSectionId = 'branding' | 'billing' | 'mail' | 'login' | 'whatsapp'
+type SettingsSectionId = 'branding' | 'mail' | 'login' | 'whatsapp'
+type WhatsappMainTab = 'connect' | 'numbers' | 'categories' | 'templates'
 
 const PASSWORD_MASK = '********'
 const DEFAULT_LOGO = '/leapbud_logo.png'
+const DEFAULT_WA_CALLBACK_PATH = '/api/whatsapp/webhook'
 
 const { t } = useI18n()
 const perms = useResourcePermissions('systemSettings')
@@ -34,8 +40,11 @@ const brandingStore = useBrandingStore()
 
 const loading = ref(false)
 const saving = ref(false)
+const savingWhatsappConnect = ref(false)
 const uploadingLogo = ref(false)
 const dirty = ref(false)
+const whatsappConnectDirty = ref(false)
+const whatsappMainTab = ref<WhatsappMainTab>('connect')
 const activeSection = ref<SettingsSectionId>('branding')
 const logoInputRef = ref<HTMLInputElement | null>(null)
 const logoPreviewVisible = ref(false)
@@ -57,6 +66,20 @@ const defaultMail = (): MailSmtpConfig => ({
 
 const defaultBranding = (): BrandingConfig => ({ ...DEFAULT_BRANDING })
 
+const DEFAULT_YCLOUD_API_URL = 'https://api.ycloud.com/v2/whatsapp/messages/sendDirectly'
+
+const defaultWhatsappApi = (): WhatsappApiConfig => ({
+  ycloudApiUrl: DEFAULT_YCLOUD_API_URL,
+  apiToken: '',
+  hasApiToken: false,
+  webhookCallbackUrl: DEFAULT_WA_CALLBACK_PATH,
+  webhookVerifyToken: '',
+  hasWebhookVerifyToken: false,
+  webhookAppSecret: '',
+  hasWebhookAppSecret: false,
+  publicFileBaseUrl: '',
+})
+
 const form = reactive({
   rentInvoiceLeadDays: 7,
   loginMaxFailedAttempts: 5,
@@ -64,6 +87,7 @@ const form = reactive({
   loginCaptchaEnabled: false,
   mailSmtp: defaultMail(),
   branding: defaultBranding(),
+  whatsappApi: defaultWhatsappApi(),
 })
 
 const snapshot = reactive({
@@ -73,6 +97,7 @@ const snapshot = reactive({
   loginCaptchaEnabled: false,
   mailSmtp: defaultMail(),
   branding: defaultBranding(),
+  whatsappApi: defaultWhatsappApi(),
 })
 
 const sections = computed(() => [
@@ -80,33 +105,42 @@ const sections = computed(() => [
     id: 'branding' as const,
     icon: Brush,
     title: t('systemSettings.sections.branding'),
-    desc: t('systemSettings.sections.brandingNavDesc'),
-  },
-  {
-    id: 'billing' as const,
-    icon: Ticket,
-    title: t('systemSettings.sections.billing'),
-    desc: t('systemSettings.sections.billingNavDesc'),
   },
   {
     id: 'mail' as const,
     icon: Message,
     title: t('systemSettings.sections.mail'),
-    desc: t('systemSettings.sections.mailNavDesc'),
   },
   {
     id: 'login' as const,
     icon: Lock,
     title: t('systemSettings.sections.login'),
-    desc: t('systemSettings.sections.loginNavDesc'),
   },
   {
     id: 'whatsapp' as const,
-    icon: ChatDotRound,
+    icon: WhatsappIcon,
     title: t('systemSettings.sections.whatsapp'),
-    desc: t('systemSettings.sections.whatsappNavDesc'),
   },
 ])
+
+const whatsappConnectTabActive = computed(
+  () => activeSection.value === 'whatsapp' && whatsappMainTab.value === 'connect',
+)
+const showSettingsFooter = computed(
+  () => activeSection.value !== 'whatsapp' || whatsappConnectTabActive.value,
+)
+const footerDirty = computed(() => {
+  if (whatsappConnectTabActive.value) return whatsappConnectDirty.value
+  return dirty.value
+})
+const footerSaving = computed(() => {
+  if (whatsappConnectTabActive.value) return savingWhatsappConnect.value
+  return saving.value
+})
+
+function onWhatsappTabChange(tab: WhatsappMainTab) {
+  whatsappMainTab.value = tab
+}
 
 const logoPreviewUrl = computed(
   () => form.branding.logoUrl || DEFAULT_LOGO,
@@ -186,6 +220,33 @@ function applyBranding(src: BrandingConfig | null | undefined): BrandingConfig {
   }
 }
 
+function applyWhatsappApi(src: WhatsappApiConfig | null | undefined): WhatsappApiConfig {
+  const base = src || defaultWhatsappApi()
+  return {
+    ycloudApiUrl:
+      String(base.ycloudApiUrl || '').trim().replace(/\/+$/, '') || DEFAULT_YCLOUD_API_URL,
+    apiToken: String(base.apiToken || ''),
+    hasApiToken: !!base.hasApiToken,
+    webhookCallbackUrl: String(base.webhookCallbackUrl || DEFAULT_WA_CALLBACK_PATH),
+    webhookVerifyToken: String(base.webhookVerifyToken || ''),
+    hasWebhookVerifyToken: !!base.hasWebhookVerifyToken,
+    webhookAppSecret: String(base.webhookAppSecret || ''),
+    hasWebhookAppSecret: !!base.hasWebhookAppSecret,
+    publicFileBaseUrl: String(base.publicFileBaseUrl || '').trim().replace(/\/+$/, ''),
+  }
+}
+
+function whatsappConnectEqual(a: WhatsappApiConfig, b: WhatsappApiConfig) {
+  return (
+    String(a.ycloudApiUrl || '') === String(b.ycloudApiUrl || '') &&
+    String(a.apiToken || '') === String(b.apiToken || '') &&
+    String(a.webhookCallbackUrl || '') === String(b.webhookCallbackUrl || '') &&
+    String(a.webhookVerifyToken || '') === String(b.webhookVerifyToken || '') &&
+    String(a.webhookAppSecret || '') === String(b.webhookAppSecret || '') &&
+    String(a.publicFileBaseUrl || '') === String(b.publicFileBaseUrl || '')
+  )
+}
+
 function applySnapshot() {
   snapshot.rentInvoiceLeadDays = Math.trunc(Number(form.rentInvoiceLeadDays)) || 7
   snapshot.loginMaxFailedAttempts = Math.trunc(Number(form.loginMaxFailedAttempts)) || 5
@@ -193,7 +254,19 @@ function applySnapshot() {
   snapshot.loginCaptchaEnabled = !!form.loginCaptchaEnabled
   snapshot.mailSmtp = { ...form.mailSmtp }
   snapshot.branding = { ...form.branding }
+  snapshot.whatsappApi = { ...form.whatsappApi }
   dirty.value = false
+  whatsappConnectDirty.value = false
+}
+
+function markWhatsappConnectDirty() {
+  whatsappConnectDirty.value = !whatsappConnectEqual(form.whatsappApi, snapshot.whatsappApi)
+}
+
+function secretPayload(value: string | undefined): string | undefined {
+  const token = String(value || '')
+  if (!token.trim() || token === PASSWORD_MASK) return undefined
+  return token
 }
 
 function selectSection(id: SettingsSectionId) {
@@ -219,6 +292,7 @@ async function load() {
     form.loginCaptchaEnabled = !!data.loginCaptchaEnabled
     form.mailSmtp = applyMail(data.mailSmtp || defaultMail())
     form.branding = applyBranding(data.branding)
+    form.whatsappApi = applyWhatsappApi(data.whatsappApi)
     meta.updatedAt = data.updatedAt
     meta.updatedBy = data.updatedBy
     brandingStore.patchFromSettings(form.branding)
@@ -240,6 +314,80 @@ function resetForm() {
   form.mailSmtp = { ...snapshot.mailSmtp }
   form.branding = { ...snapshot.branding }
   dirty.value = false
+}
+
+function resetWhatsappConnectForm() {
+  form.whatsappApi = { ...snapshot.whatsappApi }
+  whatsappConnectDirty.value = false
+}
+
+function resetFooterForm() {
+  if (whatsappConnectTabActive.value) {
+    resetWhatsappConnectForm()
+    return
+  }
+  resetForm()
+}
+
+async function saveWhatsappConnect() {
+  if (!perms.update) return
+  savingWhatsappConnect.value = true
+  try {
+    const { data } = await updateWhatsappApiApi({
+      ycloudApiUrl:
+        String(form.whatsappApi.ycloudApiUrl || '').trim().replace(/\/+$/, '') ||
+        DEFAULT_YCLOUD_API_URL,
+      apiToken: secretPayload(form.whatsappApi.apiToken),
+      webhookCallbackUrl: String(form.whatsappApi.webhookCallbackUrl || '').trim(),
+      webhookVerifyToken: secretPayload(form.whatsappApi.webhookVerifyToken),
+      webhookAppSecret: secretPayload(form.whatsappApi.webhookAppSecret),
+      publicFileBaseUrl: String(form.whatsappApi.publicFileBaseUrl || '').trim().replace(/\/+$/, ''),
+    })
+    form.whatsappApi = applyWhatsappApi(data.whatsappApi)
+    meta.updatedAt = data.updatedAt
+    meta.updatedBy = data.updatedBy
+    snapshot.whatsappApi = { ...form.whatsappApi }
+    whatsappConnectDirty.value = false
+    await ElMessageBox.alert(t('systemSettings.saved'), t('common.tip'), { type: 'success' })
+  } catch (e: unknown) {
+    await ElMessageBox.alert(apiErrorMessage(e, t('systemSettings.saveFailed')), t('common.tip'), {
+      type: 'error',
+    })
+  } finally {
+    savingWhatsappConnect.value = false
+  }
+}
+
+function generateWebhookVerifyToken() {
+  if (!perms.update) return
+  const bytes = new Uint8Array(24)
+  crypto.getRandomValues(bytes)
+  form.whatsappApi.webhookVerifyToken = Array.from(bytes, (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('')
+  markWhatsappConnectDirty()
+}
+
+async function copyWebhookCallbackUrl() {
+  const url = String(form.whatsappApi.webhookCallbackUrl || '').trim() || DEFAULT_WA_CALLBACK_PATH
+  try {
+    await navigator.clipboard.writeText(url)
+    await ElMessageBox.alert(t('systemSettings.whatsappCallbackCopied'), t('common.tip'), {
+      type: 'success',
+    })
+  } catch {
+    await ElMessageBox.alert(t('systemSettings.whatsappCallbackCopyFailed'), t('common.tip'), {
+      type: 'error',
+    })
+  }
+}
+
+async function saveFooter() {
+  if (whatsappConnectTabActive.value) {
+    await saveWhatsappConnect()
+    return
+  }
+  await save()
 }
 
 function openLogoPicker() {
@@ -358,9 +506,10 @@ async function save() {
     form.loginCaptchaEnabled = !!data.loginCaptchaEnabled
     form.mailSmtp = applyMail(data.mailSmtp || defaultMail())
     form.branding = applyBranding(data.branding)
+    form.whatsappApi = applyWhatsappApi(data.whatsappApi)
+    brandingStore.patchFromSettings(form.branding)
     meta.updatedAt = data.updatedAt
     meta.updatedBy = data.updatedBy
-    brandingStore.patchFromSettings(form.branding)
     applySnapshot()
     await ElMessageBox.alert(t('systemSettings.saved'), t('common.tip'), { type: 'success' })
   } catch (e: unknown) {
@@ -394,7 +543,6 @@ onMounted(() => {
         </span>
         <span class="system-settings__nav-text">
           <span class="system-settings__nav-label">{{ sec.title }}</span>
-          <span class="system-settings__nav-desc">{{ sec.desc }}</span>
         </span>
       </button>
     </aside>
@@ -540,58 +688,6 @@ onMounted(() => {
                     maxlength="120"
                     @input="markDirty"
                   />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section v-else-if="activeSection === 'billing'" class="settings-card">
-            <header class="settings-card__head">
-              <div class="settings-card__icon" aria-hidden="true">
-                <el-icon :size="19"><Ticket /></el-icon>
-              </div>
-              <div class="settings-card__head-text">
-                <h3 class="settings-card__title">
-                  <span>{{ t('systemSettings.sections.billing') }}</span>
-                  <el-tooltip
-                    :content="t('systemSettings.sections.billingDesc')"
-                    placement="top"
-                    :fallback-placements="['top', 'left', 'right']"
-                  >
-                    <el-icon class="settings-tip" :size="15"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </h3>
-              </div>
-            </header>
-
-            <div class="settings-card__body">
-              <div class="field-block field-block--inline">
-                <div class="field-block__copy">
-                  <label class="field-block__label" for="ss-lead-days">
-                    <span>{{ t('systemSettings.fields.rentInvoiceLeadDays') }}</span>
-                    <el-tooltip
-                      :content="t('systemSettings.hints.rentInvoiceLeadDays')"
-                      placement="top"
-                      :fallback-placements="['top', 'left', 'right']"
-                    >
-                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                  </label>
-                </div>
-                <div class="field-block__control field-block__control--compact">
-                  <el-input-number
-                    id="ss-lead-days"
-                    v-model="form.rentInvoiceLeadDays"
-                    class="settings-num"
-                    size="large"
-                    :min="1"
-                    :max="90"
-                    :step="1"
-                    :disabled="!perms.update"
-                    controls-position="right"
-                    @change="markDirty"
-                  />
-                  <span class="field-block__unit">{{ t('systemSettings.unit.days') }}</span>
                 </div>
               </div>
             </div>
@@ -851,7 +947,7 @@ onMounted(() => {
           <section v-else-if="activeSection === 'whatsapp'" class="settings-card">
             <header class="settings-card__head">
               <div class="settings-card__icon" aria-hidden="true">
-                <el-icon :size="19"><ChatDotRound /></el-icon>
+                <el-icon :size="19"><WhatsappIcon /></el-icon>
               </div>
               <div class="settings-card__head-text">
                 <h3 class="settings-card__title">
@@ -867,13 +963,185 @@ onMounted(() => {
               </div>
             </header>
             <div class="settings-card__body settings-card__body--fill">
-              <WhatsappSettingsPanel />
+              <WhatsappSettingsPanel @tab-change="onWhatsappTabChange">
+                <template #connect>
+                  <div class="wa-connect-block">
+                    <h4 class="wa-connect-block__title">{{ t('systemSettings.whatsappConnect.apiGroup') }}</h4>
+                    <div class="field-grid field-grid--single">
+                      <div class="field-block">
+                        <label class="field-block__label" for="ss-wa-ycloud-api-url">
+                          <span>{{ t('systemSettings.fields.whatsappYcloudApiUrl') }}</span>
+                          <el-tooltip
+                            :content="t('systemSettings.hints.whatsappYcloudApiUrl')"
+                            placement="top"
+                            :fallback-placements="['top', 'left', 'right']"
+                          >
+                            <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </label>
+                        <el-input
+                          id="ss-wa-ycloud-api-url"
+                          v-model="form.whatsappApi.ycloudApiUrl"
+                          :disabled="!perms.update"
+                          maxlength="500"
+                          clearable
+                          :placeholder="t('systemSettings.whatsappYcloudApiUrlPlaceholder')"
+                          @input="markWhatsappConnectDirty"
+                        />
+                      </div>
+                      <div class="field-block">
+                        <label class="field-block__label" for="ss-wa-api-token">
+                          <span>{{ t('systemSettings.fields.whatsappApiToken') }}</span>
+                          <el-tooltip
+                            :content="t('systemSettings.hints.whatsappApiToken')"
+                            placement="top"
+                            :fallback-placements="['top', 'left', 'right']"
+                          >
+                            <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </label>
+                        <el-input
+                          id="ss-wa-api-token"
+                          v-model="form.whatsappApi.apiToken"
+                          type="password"
+                          show-password
+                          :disabled="!perms.update"
+                          maxlength="2000"
+                          :placeholder="
+                            form.whatsappApi.hasApiToken
+                              ? t('systemSettings.whatsappApiTokenKeep')
+                              : t('systemSettings.whatsappApiTokenPlaceholder')
+                          "
+                          @input="markWhatsappConnectDirty"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="wa-connect-block">
+                    <h4 class="wa-connect-block__title">{{ t('systemSettings.whatsappConnect.webhookGroup') }}</h4>
+                    <div class="field-grid field-grid--single">
+                      <div class="field-block">
+                        <label class="field-block__label" for="ss-wa-webhook-callback">
+                          <span>{{ t('systemSettings.fields.whatsappWebhookCallback') }}</span>
+                          <el-tooltip
+                            :content="t('systemSettings.hints.whatsappWebhookCallback')"
+                            placement="top"
+                            :fallback-placements="['top', 'left', 'right']"
+                          >
+                            <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </label>
+                        <div class="wa-callback-row">
+                          <el-input
+                            id="ss-wa-webhook-callback"
+                            v-model="form.whatsappApi.webhookCallbackUrl"
+                            :disabled="!perms.update"
+                            maxlength="500"
+                            :placeholder="t('systemSettings.whatsappWebhookCallbackPlaceholder')"
+                            @input="markWhatsappConnectDirty"
+                          />
+                          <el-button @click="copyWebhookCallbackUrl">
+                            <el-icon class="el-icon--left"><DocumentCopy /></el-icon>
+                            {{ t('common.copy') }}
+                          </el-button>
+                        </div>
+                      </div>
+
+                      <div class="field-block">
+                        <label class="field-block__label" for="ss-wa-public-file-base">
+                          <span>{{ t('systemSettings.fields.whatsappPublicFileBaseUrl') }}</span>
+                          <el-tooltip
+                            :content="t('systemSettings.hints.whatsappPublicFileBaseUrl')"
+                            placement="top"
+                            :fallback-placements="['top', 'left', 'right']"
+                          >
+                            <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </label>
+                        <el-input
+                          id="ss-wa-public-file-base"
+                          v-model="form.whatsappApi.publicFileBaseUrl"
+                          :disabled="!perms.update"
+                          maxlength="500"
+                          clearable
+                          :placeholder="t('systemSettings.whatsappPublicFileBaseUrlPlaceholder')"
+                          @input="markWhatsappConnectDirty"
+                        />
+                      </div>
+
+                      <div class="field-block">
+                        <label class="field-block__label" for="ss-wa-webhook-verify">
+                          <span>{{ t('systemSettings.fields.whatsappWebhookVerifyToken') }}</span>
+                          <el-tooltip
+                            :content="t('systemSettings.hints.whatsappWebhookVerifyToken')"
+                            placement="top"
+                            :fallback-placements="['top', 'left', 'right']"
+                          >
+                            <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </label>
+                        <div class="wa-callback-row">
+                          <el-input
+                            id="ss-wa-webhook-verify"
+                            v-model="form.whatsappApi.webhookVerifyToken"
+                            type="password"
+                            show-password
+                            :disabled="!perms.update"
+                            maxlength="500"
+                            :placeholder="
+                              form.whatsappApi.hasWebhookVerifyToken
+                                ? t('systemSettings.whatsappSecretKeep')
+                                : t('systemSettings.whatsappWebhookVerifyTokenPlaceholder')
+                            "
+                            @input="markWhatsappConnectDirty"
+                          />
+                          <el-button
+                            v-if="perms.update"
+                            :disabled="!perms.update"
+                            @click="generateWebhookVerifyToken"
+                          >
+                            {{ t('systemSettings.whatsappConnect.generateVerifyToken') }}
+                          </el-button>
+                        </div>
+                      </div>
+
+                      <div class="field-block">
+                        <label class="field-block__label" for="ss-wa-webhook-secret">
+                          <span>{{ t('systemSettings.fields.whatsappWebhookAppSecret') }}</span>
+                          <el-tooltip
+                            :content="t('systemSettings.hints.whatsappWebhookAppSecret')"
+                            placement="top"
+                            :fallback-placements="['top', 'left', 'right']"
+                          >
+                            <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                          </el-tooltip>
+                        </label>
+                        <el-input
+                          id="ss-wa-webhook-secret"
+                          v-model="form.whatsappApi.webhookAppSecret"
+                          type="password"
+                          show-password
+                          :disabled="!perms.update"
+                          maxlength="500"
+                          :placeholder="
+                            form.whatsappApi.hasWebhookAppSecret
+                              ? t('systemSettings.whatsappSecretKeep')
+                              : t('systemSettings.whatsappWebhookAppSecretPlaceholder')
+                          "
+                          @input="markWhatsappConnectDirty"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </WhatsappSettingsPanel>
             </div>
           </section>
         </el-form>
       </div>
 
-      <footer v-if="activeSection !== 'whatsapp'" class="system-settings__footer">
+      <footer v-if="showSettingsFooter" class="system-settings__footer">
         <div class="system-settings__meta">
           <template v-if="meta.updatedAt">
             {{
@@ -883,10 +1151,10 @@ onMounted(() => {
               })
             }}
           </template>
-          <span v-if="dirty" class="system-settings__dirty">{{ t('systemSettings.unsaved') }}</span>
+          <span v-if="footerDirty" class="system-settings__dirty">{{ t('systemSettings.unsaved') }}</span>
         </div>
         <div v-if="perms.update" class="system-settings__actions">
-          <el-button :disabled="!dirty || saving" @click="resetForm">
+          <el-button :disabled="!footerDirty || footerSaving" @click="resetFooterForm">
             <el-icon class="el-icon--left"><RefreshRight /></el-icon>
             {{ t('systemSettings.reset') }}
           </el-button>
@@ -894,9 +1162,9 @@ onMounted(() => {
             v-admin-glow="perms.codes.update"
             type="primary"
             class="lb-btn-primary"
-            :loading="saving"
-            :disabled="!dirty"
-            @click="save"
+            :loading="footerSaving"
+            :disabled="!footerDirty"
+            @click="saveFooter"
           >
             {{ t('common.save') }}
           </el-button>
@@ -920,7 +1188,7 @@ onMounted(() => {
   --ss-label: 0.95rem;
   --ss-muted: 0.88rem;
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 196px minmax(0, 1fr);
   gap: 18px;
   align-items: stretch;
   width: 100%;
@@ -1163,12 +1431,14 @@ onMounted(() => {
 .settings-card__body {
   flex: 1 1 auto;
   min-height: 0;
+  overflow: auto;
   padding: 16px 18px 18px;
 }
 
 .settings-card__body--fill {
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   /* WhatsApp 等满高面板：收紧标题栏与内容（Tab）间距；用完整 padding 避免被媒体查询简写冲掉 */
   padding: 8px 18px 18px;
 }
@@ -1178,11 +1448,51 @@ onMounted(() => {
   min-height: 0;
 }
 
+.wa-connect-block + .wa-connect-block {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 10%, #e8e8e8);
+}
+
+.wa-connect-block__title {
+  margin: 0 0 12px;
+  font-size: var(--ss-label);
+  font-weight: 700;
+  color: var(--lb-ink, #1a1a1a);
+}
+
+.wa-callback-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wa-callback-row > :deep(.el-input) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wa-callback-row > .el-button {
+  flex: 0 0 auto;
+}
+
+.field-hint {
+  margin: 8px 0 0;
+  font-size: var(--ss-muted);
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
 /* 小屏（笔记本宽度）：一行两列；大屏（≥1440）：单列通栏 */
 .field-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px 14px;
+}
+
+.field-grid--single {
+  grid-template-columns: 1fr;
 }
 
 @media (min-width: 1440px) {

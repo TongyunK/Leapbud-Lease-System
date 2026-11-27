@@ -1,21 +1,23 @@
 <script setup lang="ts">
-import { useResourcePermissions } from '@/composables/useResourcePermissions'
-const perms = useResourcePermissions('scheduledJobs')
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Clock, EditPen, QuestionFilled, Search, Timer } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
 import {
   fetchScheduledJobLogs,
   fetchScheduledJobs,
   runScheduledJobApi,
   updateScheduledJobApi,
 } from '@/api/scheduled-jobs'
+import { fetchWhatsappTemplateCategories } from '@/api/whatsapp-template-categories'
 import type {
   ScheduledJobLogRecord,
   ScheduledJobRecord,
   ScheduledJobRecurrence,
+  ScheduledJobTaskParams,
 } from '@/types/scheduled-job'
+import type { WhatsappTemplateCategory } from '@/types/whatsapp'
+import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useIsMobile } from '@/composables/useMediaQuery'
 import { useClientPagination } from '@/composables/useClientPagination'
 import { useTableSortFilter } from '@/composables/useTableSortFilter'
@@ -26,6 +28,7 @@ import RefreshListButton from '@/components/RefreshListButton.vue'
 import { measureActionColWidth } from '@/composables/useActionColWidth'
 import { useTableColWidth } from '@/composables/useTableColWidth'
 import { formatDateTime } from '@/utils/format'
+import { formatScheduledJobResultChips } from '@/utils/scheduledJobResultMessage'
 import {
   MONTH_DAY_VALUES,
   RECURRENCE_OPTIONS,
@@ -40,7 +43,33 @@ import {
   type ScheduledJobRecurrenceConfig,
 } from '@/utils/scheduledJobRecurrence'
 
+const HANDLER_RENT_INVOICE_DUE = 'rent_invoice_due'
+const HANDLER_WHATSAPP_PAYMENT_REMINDER = 'whatsapp_payment_reminder'
+const HANDLER_WHATSAPP_FINAL_DUE = 'whatsapp_final_due'
+const HANDLER_WHATSAPP_LATE_FEE = 'whatsapp_late_fee'
+const HANDLER_WHATSAPP_RECEIPT_CONFIRM = 'whatsapp_receipt_confirm'
+
+const CHANNEL_OPTIONS = [
+  { value: 'whatsapp' as const, enabled: true },
+  { value: 'email' as const, enabled: false },
+  { value: 'sms' as const, enabled: false },
+]
+
+function emptyTaskParams(): ScheduledJobTaskParams {
+  return {
+    rentInvoiceLeadDays: 7,
+    reminderDaysBeforeDue: 2,
+    lateFeeIntervalDays: 3,
+    lateFeeBaseAmount: 100,
+    lateFeeNotifyEnabled: true,
+    sendEnabled: true,
+    channels: ['whatsapp'],
+    whatsappCategoryCode: '',
+  }
+}
+
 const { t, locale } = useI18n()
+const perms = useResourcePermissions('scheduledJobs')
 const isMobile = useIsMobile()
 const { colW, textColW, codeColW, statusColW, datetimeColWidth, tableLayoutKey } =
   useTableColWidth()
@@ -56,7 +85,54 @@ const logsVisible = ref(false)
 const editing = ref<ScheduledJobRecord | null>(null)
 const logsLoading = ref(false)
 const logs = ref<ScheduledJobLogRecord[]>([])
+const logsJobId = ref('')
 const logsJobName = ref('')
+const logsTableRef = ref<{ doLayout?: () => void } | null>(null)
+const logsLayoutTick = ref(0)
+let logsScrollRo: ResizeObserver | null = null
+let logsFsMo: MutationObserver | null = null
+
+function doLogsTableLayout() {
+  void nextTick(() => {
+    logsTableRef.value?.doLayout?.()
+  })
+}
+
+/** 全屏切换时 remount，保证高度重算；普通刷新只 doLayout */
+function remountLogsTable() {
+  logsLayoutTick.value += 1
+  doLogsTableLayout()
+}
+
+function bindLogsAdaptiveLayout() {
+  unbindLogsAdaptiveLayout()
+  const dialog = document.querySelector('.scheduled-job-logs-dialog') as HTMLElement | null
+  const scrollEl = dialog?.querySelector('.job-logs__scroll') as HTMLElement | null
+  if (scrollEl && typeof ResizeObserver !== 'undefined') {
+    logsScrollRo = new ResizeObserver(() => {
+      doLogsTableLayout()
+    })
+    logsScrollRo.observe(scrollEl)
+  }
+  if (dialog && typeof MutationObserver !== 'undefined') {
+    let prevFs = dialog.classList.contains('lb-dialog--content-fs')
+    logsFsMo = new MutationObserver(() => {
+      const nextFs = dialog.classList.contains('lb-dialog--content-fs')
+      if (nextFs === prevFs) return
+      prevFs = nextFs
+      remountLogsTable()
+    })
+    logsFsMo.observe(dialog, { attributes: true, attributeFilter: ['class'] })
+  }
+  doLogsTableLayout()
+}
+
+function unbindLogsAdaptiveLayout() {
+  logsScrollRo?.disconnect()
+  logsScrollRo = null
+  logsFsMo?.disconnect()
+  logsFsMo = null
+}
 
 const form = reactive({
   name: '',
@@ -69,7 +145,184 @@ const form = reactive({
   weekOrdinal: 1 as number,
   monthWeekday: 1 as number,
   yearlyMmDd: '01-01',
+  taskParams: emptyTaskParams(),
 })
+
+const editingHandlerKey = computed(() => editing.value?.handlerKey || '')
+const isEventJobEditing = computed(() => editing.value?.scheduleKind === 'event')
+const showRentTaskParams = computed(() => editingHandlerKey.value === HANDLER_RENT_INVOICE_DUE)
+const showReminderTaskParams = computed(
+  () => editingHandlerKey.value === HANDLER_WHATSAPP_PAYMENT_REMINDER,
+)
+const showLateFeeTaskParams = computed(() => editingHandlerKey.value === HANDLER_WHATSAPP_LATE_FEE)
+const showSendChannelsEditor = computed(() =>
+  [
+    HANDLER_RENT_INVOICE_DUE,
+    HANDLER_WHATSAPP_PAYMENT_REMINDER,
+    HANDLER_WHATSAPP_FINAL_DUE,
+    HANDLER_WHATSAPP_LATE_FEE,
+    HANDLER_WHATSAPP_RECEIPT_CONFIRM,
+  ].includes(editingHandlerKey.value),
+)
+const showTaskParamsEditor = computed(
+  () =>
+    showRentTaskParams.value ||
+    showReminderTaskParams.value ||
+    showLateFeeTaskParams.value ||
+    showSendChannelsEditor.value,
+)
+const waCategoryOptions = ref<WhatsappTemplateCategory[]>([])
+const waCategoryLoading = ref(false)
+
+const editingWhatsappCategoryCode = computed({
+  get: () => form.taskParams.whatsappCategoryCode || '',
+  set: (v: string) => {
+    form.taskParams.whatsappCategoryCode = v || ''
+  },
+})
+
+async function loadWaCategories() {
+  waCategoryLoading.value = true
+  try {
+    const { data } = await fetchWhatsappTemplateCategories({ activeOnly: true })
+    const list = Array.isArray(data) ? data : []
+    const code = String(form.taskParams.whatsappCategoryCode || '').trim()
+    if (code && !list.some((c) => c.code === code)) {
+      list.unshift({
+        id: `sticky_${code}`,
+        code,
+        label: editing.value?.whatsappCategoryLabel || code,
+        badgeTone: 'neutral',
+        languageCode: '',
+        paramRecipe: { body: [] },
+        remark: '',
+        sortOrder: -1,
+        active: true,
+        templateCount: 0,
+        createdBy: '',
+        createdAt: '',
+        updatedBy: '',
+        updatedAt: '',
+      })
+    }
+    waCategoryOptions.value = list
+  } catch {
+    waCategoryOptions.value = []
+  } finally {
+    waCategoryLoading.value = false
+  }
+}
+
+function channelLabels(channels?: string[] | null): string {
+  const list = Array.isArray(channels) && channels.length ? channels : ['whatsapp']
+  return list
+    .map((c) => t(`scheduledJob.channels.${c}`))
+    .filter(Boolean)
+    .join(' / ')
+}
+
+function resolveSendEnabled(p?: ScheduledJobTaskParams | null): boolean {
+  if (!p) return true
+  if (p.sendEnabled != null) return !!p.sendEnabled
+  if (p.lateFeeNotifyEnabled != null) return !!p.lateFeeNotifyEnabled
+  return true
+}
+
+function channelSummaryWithCategory(row: ScheduledJobRecord, channelsLabel: string): string {
+  const cat = row.whatsappCategoryLabel || row.whatsappCategoryCode
+  if (!cat) return channelsLabel
+  const list = Array.isArray(row.taskParams?.channels) ? row.taskParams!.channels! : ['whatsapp']
+  if (!list.includes('whatsapp')) return channelsLabel
+  return channelsLabel.replace(
+    t('scheduledJob.channels.whatsapp'),
+    `${t('scheduledJob.channels.whatsapp')}（${cat}）`,
+  )
+}
+
+function taskParamsSummary(row: ScheduledJobRecord): string {
+  const p = row.taskParams
+  const sendOn = resolveSendEnabled(p)
+  const chRaw = sendOn ? channelLabels(p?.channels) : t('scheduledJob.sendOff')
+  const ch = sendOn ? channelSummaryWithCategory(row, chRaw) : chRaw
+  if (row.handlerKey === HANDLER_RENT_INVOICE_DUE) {
+    return t('scheduledJob.paramsSummaryLead', {
+      n: p?.rentInvoiceLeadDays ?? '—',
+      channels: ch,
+    })
+  }
+  if (row.handlerKey === HANDLER_WHATSAPP_PAYMENT_REMINDER) {
+    return t('scheduledJob.paramsSummaryReminder', {
+      n: p?.reminderDaysBeforeDue ?? '—',
+      channels: ch,
+    })
+  }
+  if (row.handlerKey === HANDLER_WHATSAPP_LATE_FEE) {
+    return t('scheduledJob.paramsSummaryLateFee', {
+      interval: p?.lateFeeIntervalDays ?? '—',
+      base: p?.lateFeeBaseAmount ?? '—',
+      notify: sendOn ? t('common.yes') : t('common.no'),
+      channels: ch,
+    })
+  }
+  if (
+    row.handlerKey === HANDLER_WHATSAPP_FINAL_DUE ||
+    row.handlerKey === HANDLER_WHATSAPP_RECEIPT_CONFIRM
+  ) {
+    return t('scheduledJob.paramsSummaryChannels', { channels: ch })
+  }
+  return t('scheduledJob.paramsSummaryNone')
+}
+
+function hydrateTaskParams(row: ScheduledJobRecord) {
+  const base = emptyTaskParams()
+  const src = row.taskParams || {}
+  Object.assign(form.taskParams, base, src, {
+    sendEnabled: resolveSendEnabled(src),
+    channels:
+      Array.isArray(src.channels) && src.channels.length
+        ? [...src.channels]
+        : [...(base.channels || ['whatsapp'])],
+    whatsappCategoryCode:
+      String(src.whatsappCategoryCode || row.whatsappCategoryCode || '').trim() || '',
+  })
+}
+
+function buildTaskParamsPayload(): ScheduledJobTaskParams {
+  const channels =
+    Array.isArray(form.taskParams.channels) && form.taskParams.channels.length
+      ? [...form.taskParams.channels]
+      : ['whatsapp']
+  const sendEnabled = form.taskParams.sendEnabled !== false
+  const whatsappCategoryCode =
+    String(form.taskParams.whatsappCategoryCode || '').trim() || undefined
+  if (showRentTaskParams.value) {
+    return {
+      rentInvoiceLeadDays: Number(form.taskParams.rentInvoiceLeadDays) || 7,
+      sendEnabled,
+      channels,
+      whatsappCategoryCode,
+    }
+  }
+  if (showReminderTaskParams.value) {
+    return {
+      reminderDaysBeforeDue: Number(form.taskParams.reminderDaysBeforeDue) || 2,
+      sendEnabled,
+      channels,
+      whatsappCategoryCode,
+    }
+  }
+  if (showLateFeeTaskParams.value) {
+    return {
+      lateFeeIntervalDays: Number(form.taskParams.lateFeeIntervalDays) || 3,
+      lateFeeBaseAmount: Number(form.taskParams.lateFeeBaseAmount) || 0,
+      lateFeeNotifyEnabled: sendEnabled,
+      sendEnabled,
+      channels,
+      whatsappCategoryCode,
+    }
+  }
+  return { sendEnabled, channels, whatsappCategoryCode }
+}
 
 function weekdayLabel(d: number) {
   return t(`scheduledJob.weekdays.${d}`)
@@ -105,6 +358,9 @@ function cycleDetail(recurrence: string, rawCfg: string): string {
 }
 
 function cycleLabel(row: ScheduledJobRecord) {
+  if (row.scheduleKind === 'event') {
+    return t('scheduledJob.cycleEvent')
+  }
   if (row.scheduleKind === 'once') {
     return row.onceAt ? formatDateTime(row.onceAt) : '—'
   }
@@ -116,11 +372,8 @@ function cycleLabel(row: ScheduledJobRecord) {
   return detail ? `${base}（${detail}）` : base
 }
 
-function lastRunTone(status: string): 'success' | 'danger' | 'info' | 'warning' {
-  if (status === 'success') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'running') return 'warning'
-  return 'info'
+function isEventJob(row: ScheduledJobRecord) {
+  return row.scheduleKind === 'event'
 }
 
 /** 操作列：运行 + 编辑并排；勿过窄导致换行堆叠 */
@@ -150,9 +403,13 @@ const cycleColWidth = computed(
     ),
 )
 
-/** 执行功能：弹性列；说明两行截断 + tooltip，避免 long 下限撑太宽 */
+/** 执行功能：仅标题；说明悬停 tooltip，不占表行高度 */
 const handlerColWidth = computed(() =>
   colW(t('scheduledJob.fields.handler'), { interactive: true, contentMin: 168 }),
+)
+
+const taskParamsColWidth = computed(() =>
+  textColW(t('scheduledJob.fields.taskParams'), { interactive: false, kind: 'long' }),
 )
 
 const logsColWidth = computed(() => colW(t('scheduledJob.fields.logs'), { contentMin: 56 }))
@@ -221,8 +478,11 @@ const { page, pageSize, pageSizes, paged, total, rowIndex, resetPage } =
 
 watch([filters, dateRanges, sortKey, sortOrder, keyword], () => resetPage(), { deep: true })
 
-const dialogWidth = computed(() => (isMobile.value ? '96%' : '640px'))
-const logsDialogWidth = computed(() => (isMobile.value ? '96%' : '720px'))
+const dialogWidth = computed(() => {
+  if (isMobile.value) return '96%'
+  return showTaskParamsEditor.value ? '720px' : '640px'
+})
+const logsDialogWidth = computed(() => (isMobile.value ? '96%' : '860px'))
 
 /** 年历仅取月日；用固定年份驱动 date-picker */
 const yearlyPickerValue = computed({
@@ -283,7 +543,11 @@ async function toggleEnabled(row: ScheduledJobRecord) {
   try {
     await updateScheduledJobApi(row.id, { enabled: next })
     row.enabled = next
-    ElMessage.success(next ? t('scheduledJob.enabledOn') : t('scheduledJob.enabledOff'))
+    await ElMessageBox.alert(
+      next ? t('scheduledJob.enabledOn') : t('scheduledJob.enabledOff'),
+      t('common.tip'),
+      { type: 'success', confirmButtonText: t('common.confirm') },
+    )
     await loadList()
   } catch {
     /* interceptor */
@@ -295,11 +559,14 @@ async function toggleEnabled(row: ScheduledJobRecord) {
 }
 
 async function onRun(row: ScheduledJobRecord) {
-  if (!perms.update || runningIds.value.has(row.id)) return
+  if (!perms.update || runningIds.value.has(row.id) || isEventJob(row)) return
   runningIds.value = new Set(runningIds.value).add(row.id)
   try {
     await runScheduledJobApi(row.id)
-    ElMessage.success(t('scheduledJob.runDone'))
+    await ElMessageBox.alert(t('scheduledJob.runDone'), t('common.tip'), {
+      type: 'success',
+      confirmButtonText: t('common.confirm'),
+    })
     await loadList()
   } catch {
     /* interceptor */
@@ -321,41 +588,69 @@ function openEdit(row: ScheduledJobRecord) {
   const parsed = parseRecurrenceConfig(row.recurrenceConfig)
   const merged = { ...defaultRecurrenceConfig(recurrence), ...parsed }
   applyConfigToForm(merged)
+  hydrateTaskParams(row)
   formVisible.value = true
+  void loadWaCategories()
 }
 
 async function saveForm() {
-  if (!editing.value) return
+  if (!editing.value || !perms.update) return
   if (!form.name.trim()) {
-    ElMessage.warning(t('scheduledJob.nameRequired'))
+    await ElMessageBox.alert(t('scheduledJob.nameRequired'), t('common.tip'), { type: 'warning' })
     return
   }
-  if (!/^\d{1,2}:\d{2}$/.test(form.runTime.trim())) {
-    ElMessage.warning(t('scheduledJob.runTimeRequired'))
+  if (
+    showSendChannelsEditor.value &&
+    form.taskParams.sendEnabled !== false &&
+    (form.taskParams.channels || []).includes('whatsapp') &&
+    !String(form.taskParams.whatsappCategoryCode || '').trim()
+  ) {
+    await ElMessageBox.alert(t('scheduledJob.whatsappCategoryRequired'), t('common.tip'), {
+      type: 'warning',
+    })
     return
   }
-  const cfg = currentFormConfig()
-  const invalid = validateRecurrenceConfig(form.recurrence, cfg)
-  if (invalid === 'weekly') {
-    ElMessage.warning(t('scheduledJob.weeklyRequired'))
-    return
-  }
-  if (invalid === 'monthly_days') {
-    ElMessage.warning(t('scheduledJob.monthDaysRequired'))
-    return
-  }
-  if (invalid === 'yearly') {
-    ElMessage.warning(t('scheduledJob.yearlyRequired'))
-    return
+  const eventJob = isEventJobEditing.value
+  if (!eventJob) {
+    if (!/^\d{1,2}:\d{2}$/.test(form.runTime.trim())) {
+      await ElMessageBox.alert(t('scheduledJob.runTimeRequired'), t('common.tip'), {
+        type: 'warning',
+      })
+      return
+    }
+    const cfg = currentFormConfig()
+    const invalid = validateRecurrenceConfig(form.recurrence, cfg)
+    if (invalid === 'weekly') {
+      await ElMessageBox.alert(t('scheduledJob.weeklyRequired'), t('common.tip'), {
+        type: 'warning',
+      })
+      return
+    }
+    if (invalid === 'monthly_days') {
+      await ElMessageBox.alert(t('scheduledJob.monthDaysRequired'), t('common.tip'), {
+        type: 'warning',
+      })
+      return
+    }
+    if (invalid === 'yearly') {
+      await ElMessageBox.alert(t('scheduledJob.yearlyRequired'), t('common.tip'), {
+        type: 'warning',
+      })
+      return
+    }
   }
   try {
-    await updateScheduledJobApi(editing.value.id, {
+    const payload: Parameters<typeof updateScheduledJobApi>[1] = {
       name: form.name.trim(),
-      runTime: form.runTime.trim(),
-      recurrence: form.recurrence,
-      recurrenceConfig: serializeRecurrenceConfig(form.recurrence, cfg),
-    })
-    ElMessage.success(t('scheduledJob.updated'))
+      taskParams: buildTaskParamsPayload(),
+    }
+    if (!eventJob) {
+      payload.runTime = form.runTime.trim()
+      payload.recurrence = form.recurrence
+      payload.recurrenceConfig = serializeRecurrenceConfig(form.recurrence, currentFormConfig())
+    }
+    await updateScheduledJobApi(editing.value.id, payload)
+    await ElMessageBox.alert(t('scheduledJob.updated'), t('common.tip'), { type: 'success' })
     formVisible.value = false
     await loadList()
   } catch {
@@ -363,20 +658,48 @@ async function saveForm() {
   }
 }
 
-async function openLogs(row: ScheduledJobRecord) {
-  logsJobName.value = row.name
-  logsVisible.value = true
+async function loadLogs(jobId?: string) {
+  const id = String(jobId || logsJobId.value || '').trim()
+  if (!id) return
   logsLoading.value = true
-  logs.value = []
   try {
-    const { data } = await fetchScheduledJobLogs(row.id, 50)
-    logs.value = data
+    const { data } = await fetchScheduledJobLogs(id, 100)
+    logs.value = Array.isArray(data) ? data : []
   } catch {
     /* interceptor */
   } finally {
     logsLoading.value = false
+    await nextTick()
+    doLogsTableLayout()
   }
 }
+
+async function openLogs(row: ScheduledJobRecord) {
+  logsJobId.value = row.id
+  logsJobName.value = row.name
+  logsVisible.value = true
+  logs.value = []
+  resetLogsPage()
+  await nextTick()
+  bindLogsAdaptiveLayout()
+  await loadLogs(row.id)
+}
+
+async function refreshLogs() {
+  if (logsLoading.value) return
+  await loadLogs()
+}
+
+watch(logsVisible, (open) => {
+  if (!open) {
+    unbindLogsAdaptiveLayout()
+    logsJobId.value = ''
+  }
+})
+
+onUnmounted(() => {
+  unbindLogsAdaptiveLayout()
+})
 
 function logStatusLabel(status: string) {
   const key = `scheduledJob.logStatus.${status}`
@@ -389,6 +712,44 @@ function triggerLabel(trigger: string) {
   if (trigger === 'auto') return t('scheduledJob.trigger.auto')
   return trigger
 }
+
+const {
+  page: logsPage,
+  pageSize: logsPageSize,
+  pageSizes: logsPageSizes,
+  paged: logsPaged,
+  total: logsTotal,
+  rowIndex: logsRowIndex,
+  resetPage: resetLogsPage,
+} = useClientPagination(logs, { pageSize: 10 })
+
+const logsSuccessCount = computed(
+  () => logs.value.filter((r) => r.status === 'success').length,
+)
+const logsFailedCount = computed(
+  () => logs.value.filter((r) => r.status === 'failed').length,
+)
+
+/** 结果芯片：结构化 JSON 按当前语言渲染；旧中文纯文本仍按「；」拆分 */
+function logResultChips(message: string | null | undefined) {
+  void locale.value
+  return formatScheduledJobResultChips(message, (key, params) => t(key, params || {}))
+}
+
+/** 结果列按当前页芯片总宽估 min-width，保证一行展示并可左右滚动 */
+const logsMessageColMinWidth = computed(() => {
+  void locale.value
+  const headerMin = textColW(t('scheduledJob.logFields.message'), { kind: 'long' })
+  let contentMin = 280
+  for (const row of logsPaged.value) {
+    const chips = logResultChips(row.message)
+    if (!chips.length) continue
+    // 芯片 padding + gap 粗估
+    const w = chips.reduce((acc, c) => acc + String(c.text).length * 13 + 28, 0) + 16
+    if (w > contentMin) contentMin = w
+  }
+  return Math.min(Math.max(headerMin, contentMin), 960)
+})
 </script>
 
 <template>
@@ -528,13 +889,18 @@ function triggerLabel(trigger: string) {
                 :disabled="!row.handlerDescription"
                 :show-after="350"
               >
-                <div class="handler-cell">
-                  <div class="handler-cell__title">{{ row.handlerLabel || row.handlerKey }}</div>
-                  <div v-if="row.handlerDescription" class="handler-cell__desc">
-                    {{ row.handlerDescription }}
-                  </div>
-                </div>
+                <span class="handler-cell__title">{{ row.handlerLabel || row.handlerKey }}</span>
               </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column :min-width="taskParamsColWidth">
+            <template #header>
+              <span>{{ t('scheduledJob.fields.taskParams') }}</span>
+            </template>
+            <template #default="{ row }">
+              <span class="task-params-cell" :title="taskParamsSummary(row)">{{
+                taskParamsSummary(row)
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column
@@ -556,7 +922,11 @@ function triggerLabel(trigger: string) {
               />
             </template>
             <template #default="{ row }">
-              {{ row.nextRunAtDisplay || formatDateTime(row.nextRunAt) || '—' }}
+              {{
+                isEventJob(row)
+                  ? t('scheduledJob.nextRunEvent')
+                  : row.nextRunAtDisplay || formatDateTime(row.nextRunAt) || '—'
+              }}
             </template>
           </el-table-column>
           <el-table-column
@@ -583,7 +953,7 @@ function triggerLabel(trigger: string) {
             <template #default="{ row }">
               <div class="action-pills">
                 <button
-                  v-if="perms.update"
+                  v-if="perms.update && !isEventJob(row)"
                   v-admin-glow="perms.codes.update"
                   type="button"
                   class="action-pill action-pill--info"
@@ -643,7 +1013,30 @@ function triggerLabel(trigger: string) {
             </div>
           </el-form-item>
 
-          <el-form-item :label="t('scheduledJob.fields.runTime')" required class="job-form-grid__full">
+          <el-form-item
+            v-if="isEventJobEditing"
+            :label="t('scheduledJob.fields.cycle')"
+            class="job-form-grid__full"
+          >
+            <div class="handler-readonly" aria-readonly="true">
+              <div class="handler-readonly__icon" aria-hidden="true">
+                <el-icon :size="18"><Timer /></el-icon>
+              </div>
+              <div class="handler-readonly__body">
+                <div class="handler-readonly__title">{{ t('scheduledJob.cycleEvent') }}</div>
+                <div class="handler-readonly__desc">
+                  {{ t('scheduledJob.cycleEventHint') }}
+                </div>
+              </div>
+            </div>
+          </el-form-item>
+
+          <el-form-item
+            v-if="editing?.scheduleKind === 'once'"
+            :label="t('scheduledJob.fields.runTime')"
+            required
+            class="job-form-grid__full"
+          >
             <el-time-picker
               v-model="form.runTime"
               format="HH:mm"
@@ -657,14 +1050,14 @@ function triggerLabel(trigger: string) {
         </div>
 
         <section
-          v-if="editing?.scheduleKind !== 'once'"
+          v-if="editing?.scheduleKind !== 'once' && !isEventJobEditing"
           class="recurrence-card"
         >
           <header class="recurrence-card__head">
             <span class="recurrence-card__title">
               {{ t('scheduledJob.fields.recurrence') }}
               <el-tooltip :content="t('scheduledJob.recurrenceHint')" placement="top">
-                <el-icon class="form-label-tip" :size="14"><QuestionFilled /></el-icon>
+                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
               </el-tooltip>
             </span>
           </header>
@@ -683,11 +1076,7 @@ function triggerLabel(trigger: string) {
             </el-radio-button>
           </el-radio-group>
 
-          <div v-if="form.recurrence === 'daily'" class="recurrence-panel recurrence-panel--empty">
-            <span class="recurrence-empty">{{ t('scheduledJob.dailyHint') }}</span>
-          </div>
-
-          <div v-else-if="form.recurrence === 'weekly'" class="recurrence-panel">
+          <div v-if="form.recurrence === 'weekly'" class="recurrence-panel">
             <el-checkbox-group v-model="form.weekdays" class="weekday-checks">
               <el-checkbox
                 v-for="d in WEEKDAY_VALUES"
@@ -757,12 +1146,193 @@ function triggerLabel(trigger: string) {
             />
           </div>
 
+          <div class="recurrence-runtime">
+            <div class="recurrence-runtime__label">
+              <span class="recurrence-runtime__req">*</span>
+              {{ t('scheduledJob.fields.runTime') }}
+              <span
+                v-if="form.recurrence !== 'daily'"
+                class="recurrence-runtime__hint"
+              >{{ t('scheduledJob.recurrenceHint') }}</span>
+            </div>
+            <el-time-picker
+              v-model="form.runTime"
+              format="HH:mm"
+              value-format="HH:mm"
+              :prefix-icon="Clock"
+              :clearable="false"
+              class="job-time-picker"
+              style="width: 100%"
+            />
+          </div>
+        </section>
+
+        <section v-if="showTaskParamsEditor" class="task-params-card">
+          <div v-if="showRentTaskParams" class="task-param-row">
+            <div class="task-param-row__label">
+              <span>{{ t('scheduledJob.paramRentLeadDays') }}</span>
+              <el-tooltip :content="t('scheduledJob.paramRentLeadDaysHint')" placement="top">
+                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="task-param-row__control">
+              <el-input-number
+                v-model="form.taskParams.rentInvoiceLeadDays"
+                :min="1"
+                :max="90"
+                :step="1"
+                controls-position="right"
+                class="task-param-number"
+              />
+              <span class="task-param-row__unit">{{ t('scheduledJob.unitDays') }}</span>
+            </div>
+          </div>
+
+          <div v-if="showReminderTaskParams" class="task-param-row">
+            <div class="task-param-row__label">
+              <span>{{ t('scheduledJob.paramReminderDays') }}</span>
+              <el-tooltip :content="t('scheduledJob.paramReminderDaysHint')" placement="top">
+                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="task-param-row__control">
+              <el-input-number
+                v-model="form.taskParams.reminderDaysBeforeDue"
+                :min="1"
+                :max="30"
+                :step="1"
+                controls-position="right"
+                class="task-param-number"
+              />
+              <span class="task-param-row__unit">{{ t('scheduledJob.unitDays') }}</span>
+            </div>
+          </div>
+
+          <template v-if="showLateFeeTaskParams">
+            <div class="task-param-row">
+              <div class="task-param-row__label">
+                <span>{{ t('scheduledJob.paramLateFeeInterval') }}</span>
+                <el-tooltip :content="t('scheduledJob.paramLateFeeIntervalHint')" placement="top">
+                  <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <div class="task-param-row__control">
+                <el-input-number
+                  v-model="form.taskParams.lateFeeIntervalDays"
+                  :min="1"
+                  :max="90"
+                  :step="1"
+                  controls-position="right"
+                  class="task-param-number"
+                />
+                <span class="task-param-row__unit">{{ t('scheduledJob.unitDays') }}</span>
+              </div>
+            </div>
+            <div class="task-param-row">
+              <div class="task-param-row__label">
+                <span>{{ t('scheduledJob.paramLateFeeBase') }}</span>
+                <el-tooltip :content="t('scheduledJob.paramLateFeeBaseHint')" placement="top">
+                  <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <div class="task-param-row__control">
+                <el-input-number
+                  v-model="form.taskParams.lateFeeBaseAmount"
+                  :min="0"
+                  :step="1"
+                  controls-position="right"
+                  class="task-param-number"
+                />
+              </div>
+            </div>
+          </template>
+
+          <div class="task-param-row">
+            <div class="task-param-row__label">
+              <span>{{ t('scheduledJob.paramSendEnabled') }}</span>
+              <el-tooltip :content="t('scheduledJob.paramSendEnabledHint')" placement="top">
+                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="task-param-row__control">
+              <el-switch v-model="form.taskParams.sendEnabled" />
+            </div>
+          </div>
+
+          <div class="task-param-row">
+            <div class="task-param-row__label">
+              <span>{{ t('scheduledJob.paramChannels') }}</span>
+              <el-tooltip :content="t('scheduledJob.paramChannelsHint')" placement="top">
+                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="task-param-row__control task-param-row__control--channels">
+              <el-checkbox-group
+                v-model="form.taskParams.channels"
+                class="task-channel-group"
+                :disabled="form.taskParams.sendEnabled === false"
+              >
+                <el-checkbox
+                  v-for="opt in CHANNEL_OPTIONS"
+                  :key="opt.value"
+                  :value="opt.value"
+                  :disabled="!opt.enabled || form.taskParams.sendEnabled === false"
+                >
+                  {{ t(`scheduledJob.channels.${opt.value}`) }}
+                  <span v-if="!opt.enabled" class="task-channel-soon">
+                    {{ t('scheduledJob.channelSoon') }}
+                  </span>
+                </el-checkbox>
+              </el-checkbox-group>
+            </div>
+          </div>
+
+          <div
+            v-if="showSendChannelsEditor"
+            class="task-param-row"
+          >
+            <div class="task-param-row__label">
+              <span class="task-param-row__req">*</span>
+              <span>{{ t('scheduledJob.paramWhatsappCategory') }}</span>
+              <el-tooltip :content="t('scheduledJob.paramWhatsappCategoryHint')" placement="top">
+                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="task-param-row__control">
+              <el-select
+                v-model="editingWhatsappCategoryCode"
+                filterable
+                clearable
+                value-on-clear=""
+                :loading="waCategoryLoading"
+                :disabled="form.taskParams.sendEnabled === false"
+                class="task-category-select"
+                :placeholder="t('scheduledJob.paramWhatsappCategoryPlaceholder')"
+              >
+                <el-option
+                  v-for="cat in waCategoryOptions"
+                  :key="cat.id"
+                  :label="cat.label"
+                  :value="cat.code"
+                >
+                  <span class="task-category-option-label">{{ cat.label }}</span>
+                  <span class="task-category-option-code">{{ cat.code }}</span>
+                </el-option>
+              </el-select>
+            </div>
+          </div>
         </section>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
           <el-button @click="formVisible = false">{{ t('common.cancel') }}</el-button>
-          <el-button type="primary" class="lb-btn-primary" @click="saveForm">
+          <el-button
+            v-if="perms.update"
+            v-admin-glow="perms.codes.update"
+            type="primary"
+            class="lb-btn-primary"
+            @click="saveForm"
+          >
             {{ t('common.confirm') }}
           </el-button>
         </div>
@@ -771,53 +1341,150 @@ function triggerLabel(trigger: string) {
 
     <el-dialog
       v-model="logsVisible"
+      class="lb-dialog scheduled-job-logs-dialog"
       :title="t('scheduledJob.logsTitle', { name: logsJobName })"
       :width="logsDialogWidth"
       destroy-on-close
     >
-      <div v-loading="logsLoading" class="logs-table-wrap">
-        <el-table :data="logs" stripe border height="360" style="width: 100%">
-          <el-table-column
-            :label="t('scheduledJob.logFields.startedAt')"
-            :width="datetimeColWidth"
-            class-name="col-datetime"
-            label-class-name="col-datetime"
-          >
-            <template #default="{ row }">
-              {{ row.startedAtDisplay || formatDateTime(row.startedAt) }}
-            </template>
-          </el-table-column>
-          <el-table-column
-            :label="t('scheduledJob.logFields.trigger')"
-            :min-width="colW(t('scheduledJob.logFields.trigger'), { contentMin: 80 })"
-          >
-            <template #default="{ row }">{{ triggerLabel(row.trigger) }}</template>
-          </el-table-column>
-          <el-table-column
-            :label="t('scheduledJob.logFields.status')"
-            :min-width="
-              statusColW(t('scheduledJob.logFields.status'), [
-                t('scheduledJob.logStatus.success'),
-                t('scheduledJob.logStatus.failed'),
-                t('scheduledJob.logStatus.running'),
-              ])
-            "
-          >
-            <template #default="{ row }">
-              <el-tag size="small" effect="light" round :type="lastRunTone(row.status)">
-                {{ logStatusLabel(row.status) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column
-            :label="t('scheduledJob.logFields.message')"
-            :min-width="textColW(t('scheduledJob.logFields.message'), { kind: 'long' })"
-            show-overflow-tooltip
-          >
-            <template #default="{ row }">{{ row.message || '—' }}</template>
-          </el-table-column>
-        </el-table>
-        <el-empty v-if="!logsLoading && !logs.length" :description="t('scheduledJob.noLogs')" />
+      <div class="job-logs">
+        <div class="job-logs__toolbar">
+          <RefreshListButton :loading="logsLoading" @refresh="() => void refreshLogs()" />
+          <div v-if="logs.length" class="job-logs__summary">
+            <span class="job-logs__stat">
+              <span class="job-logs__stat-label">{{ t('scheduledJob.logsTotal') }}</span>
+              <strong>{{ logsTotal }}</strong>
+            </span>
+            <span class="job-logs__stat job-logs__stat--ok">
+              <span class="job-logs__stat-label">{{ t('scheduledJob.logStatus.success') }}</span>
+              <strong>{{ logsSuccessCount }}</strong>
+            </span>
+            <span class="job-logs__stat job-logs__stat--fail">
+              <span class="job-logs__stat-label">{{ t('scheduledJob.logStatus.failed') }}</span>
+              <strong>{{ logsFailedCount }}</strong>
+            </span>
+          </div>
+        </div>
+
+        <div
+          class="table-card job-logs__card"
+          v-loading="logsLoading"
+          element-loading-background="rgba(247, 250, 248, 0.78)"
+        >
+          <div class="table-scroll job-logs__scroll">
+            <el-table
+              ref="logsTableRef"
+              :key="`job-logs-${tableLayoutKey}-${logsLayoutTick}`"
+              :data="logsPaged"
+              row-key="id"
+              height="100%"
+              stripe
+              border
+              style="width: 100%"
+            >
+              <el-table-column type="index" :index="logsRowIndex" label="#" :width="52" />
+              <el-table-column
+                :label="t('scheduledJob.logFields.startedAt')"
+                :width="datetimeColWidth"
+                class-name="col-datetime"
+                label-class-name="col-datetime"
+              >
+                <template #default="{ row }">
+                  <div class="job-logs__time">
+                    <el-icon class="job-logs__time-icon"><Clock /></el-icon>
+                    <span>{{ row.startedAtDisplay || formatDateTime(row.startedAt) }}</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column
+                :label="t('scheduledJob.logFields.trigger')"
+                :width="
+                  statusColW(
+                    t('scheduledJob.logFields.trigger'),
+                    [t('scheduledJob.trigger.manual'), t('scheduledJob.trigger.auto')],
+                    { interactive: false },
+                  )
+                "
+                class-name="col-log-trigger"
+                label-class-name="col-log-trigger"
+              >
+                <template #default="{ row }">
+                  <span
+                    class="job-logs__trigger"
+                    :class="
+                      row.trigger === 'manual'
+                        ? 'job-logs__trigger--manual'
+                        : 'job-logs__trigger--auto'
+                    "
+                  >
+                    {{ triggerLabel(row.trigger) }}
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column
+                :label="t('scheduledJob.logFields.status')"
+                :width="
+                  statusColW(
+                    t('scheduledJob.logFields.status'),
+                    [
+                      t('scheduledJob.logStatus.success'),
+                      t('scheduledJob.logStatus.failed'),
+                      t('scheduledJob.logStatus.running'),
+                      t('scheduledJob.logStatus.skipped'),
+                    ],
+                    { interactive: false },
+                  )
+                "
+                class-name="col-log-status"
+                label-class-name="col-log-status"
+              >
+                <template #default="{ row }">
+                  <span
+                    class="job-logs__status"
+                    :class="`job-logs__status--${row.status || 'info'}`"
+                  >
+                    {{ logStatusLabel(row.status) }}
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column
+                :label="t('scheduledJob.logFields.message')"
+                :min-width="logsMessageColMinWidth"
+                class-name="col-log-message"
+                label-class-name="col-log-message"
+              >
+                <template #default="{ row }">
+                  <template
+                    v-for="chips in [logResultChips(row.message)]"
+                    :key="`${row.id}-parts`"
+                  >
+                    <div v-if="chips.length" class="job-logs__parts">
+                      <span
+                        v-for="(chip, idx) in chips"
+                        :key="`${row.id}-part-${idx}`"
+                        class="job-logs__part"
+                        :class="{ 'job-logs__part--fail': !!chip.fail }"
+                      >
+                        {{ chip.text }}
+                      </span>
+                    </div>
+                    <span v-else class="job-logs__empty-msg">—</span>
+                  </template>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <el-empty :description="t('scheduledJob.noLogs')" :image-size="72" />
+              </template>
+            </el-table>
+          </div>
+          <div class="table-pagination">
+            <TablePagination
+              v-model:page="logsPage"
+              v-model:page-size="logsPageSize"
+              :total="logsTotal"
+              :page-sizes="logsPageSizes"
+            />
+          </div>
+        </div>
       </div>
       <template #footer>
         <el-button @click="logsVisible = false">{{ t('common.close') }}</el-button>
@@ -890,18 +1557,6 @@ function triggerLabel(trigger: string) {
   line-height: 1.35;
 }
 
-.handler-cell__desc {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--el-text-color-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  cursor: default;
-}
-
 .log-link {
   padding: 0;
   border: 0;
@@ -920,6 +1575,19 @@ function triggerLabel(trigger: string) {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  font-size: 14.5px;
+}
+
+.scheduled-job-form :deep(.el-form-item__label) {
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--el-text-color-primary);
+}
+
+.scheduled-job-form :deep(.el-input__inner),
+.scheduled-job-form :deep(.el-input__wrapper) {
+  font-size: 14.5px;
 }
 
 .job-form-grid {
@@ -965,21 +1633,169 @@ function triggerLabel(trigger: string) {
 }
 
 .handler-readonly__title {
-  font-weight: 650;
-  font-size: 14px;
+  font-weight: 700;
+  font-size: 15px;
   color: var(--el-text-color-primary);
   line-height: 1.35;
 }
 
 .handler-readonly__desc {
   margin-top: 6px;
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 13.5px;
+  line-height: 1.55;
   color: var(--el-text-color-secondary);
 }
 
 .job-time-picker {
   width: 100%;
+}
+
+.task-params-cell {
+  display: inline-block;
+  max-width: 100%;
+  /* 与表格正文同字号／颜色，勿单独缩小成次要说明 */
+  font: inherit;
+  color: inherit;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.task-params-card {
+  margin-top: 14px;
+  border: 1px solid #e3ebe7;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+  overflow: hidden;
+}
+
+.task-param-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-top: 1px solid #f0f2f1;
+}
+
+.task-params-card > .task-param-row:first-of-type {
+  border-top: none;
+}
+
+.task-param-row__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--el-text-color-primary);
+  line-height: 1.4;
+}
+
+.task-param-row__control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.task-param-row__unit {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+
+.task-param-row--readonly {
+  background: color-mix(in srgb, var(--el-color-primary) 3%, #f7f8f7);
+}
+
+.task-param-row__readonly {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--el-text-color-regular);
+  line-height: 1.4;
+}
+
+.task-param-row :deep(.settings-num.el-input-number),
+.task-param-row :deep(.task-param-number.el-input-number) {
+  width: 140px;
+  font-size: 14.5px;
+}
+
+.task-param-row :deep(.settings-num .el-input__inner),
+.task-param-row :deep(.task-param-number .el-input__inner) {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.task-param-row__control--channels {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
+.task-channel-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  justify-content: flex-end;
+  font-size: 15px;
+}
+
+.task-channel-group :deep(.el-checkbox__label) {
+  font-size: 15px;
+}
+
+.task-channel-group :deep(.el-checkbox__inner) {
+  width: 16px;
+  height: 16px;
+}
+
+.task-channel-category {
+  margin-left: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--el-color-primary);
+}
+
+.task-param-row__req {
+  color: var(--el-color-danger);
+  margin-right: 2px;
+}
+
+.task-category-select {
+  width: min(300px, 100%);
+}
+
+.task-category-select :deep(.el-select__wrapper),
+.task-category-select :deep(.el-select__selected-item),
+.task-category-select :deep(.el-select__placeholder),
+.task-category-select :deep(.el-select__input) {
+  font-size: 15px;
+}
+
+.task-category-option-label {
+  font-size: 15px;
+}
+
+.task-category-option-code {
+  margin-left: 8px;
+  font-size: 14.5px;
+  color: var(--el-text-color-secondary);
+}
+
+.task-channel-soon {
+  margin-left: 2px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  font-weight: 500;
 }
 
 .recurrence-card {
@@ -1002,9 +1818,9 @@ function triggerLabel(trigger: string) {
 .recurrence-card__title {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 650;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 700;
   color: var(--el-text-color-primary);
   letter-spacing: 0.01em;
 }
@@ -1030,7 +1846,8 @@ function triggerLabel(trigger: string) {
 }
 
 .recurrence-tabs :deep(.el-radio-button__inner) {
-  padding: 9px 12px;
+  padding: 10px 14px;
+  font-size: 14px;
   font-weight: 550;
   border-color: #d7e2dc !important;
   box-shadow: none !important;
@@ -1063,6 +1880,36 @@ function triggerLabel(trigger: string) {
   padding: 14px 12px;
 }
 
+.recurrence-runtime {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid #f0f2f1;
+}
+
+.recurrence-runtime__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--el-text-color-primary);
+  line-height: 1.35;
+}
+
+.recurrence-runtime__req {
+  color: var(--el-color-danger);
+  font-weight: 700;
+}
+
+.recurrence-runtime__hint {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--el-text-color-secondary);
+}
+
 .recurrence-panel--row {
   display: flex;
   flex-wrap: wrap;
@@ -1071,15 +1918,15 @@ function triggerLabel(trigger: string) {
 
 .recurrence-panel__label {
   margin-bottom: 8px;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 550;
   color: var(--el-text-color-regular);
 }
 
 .recurrence-empty {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--el-text-color-secondary);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .recurrence-select {
@@ -1144,8 +1991,215 @@ function triggerLabel(trigger: string) {
   }
 }
 
-.logs-table-wrap {
-  min-height: 200px;
+.job-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 220px;
+  font-size: 14px;
+  color: #1f2d27;
+}
+
+.job-logs__card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: min(52vh, 480px);
+}
+
+.job-logs__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.job-logs__card :deep(td.col-log-message .cell) {
+  white-space: nowrap;
+  line-height: 1.4;
+  overflow: visible;
+}
+
+.job-logs__card :deep(th.col-log-trigger > .cell),
+.job-logs__card :deep(td.col-log-trigger > .cell),
+.job-logs__card :deep(th.col-log-status > .cell),
+.job-logs__card :deep(td.col-log-status > .cell) {
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: center;
+}
+
+.job-logs__card :deep(td.col-log-trigger > .cell),
+.job-logs__card :deep(td.col-log-status > .cell) {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.job-logs__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.job-logs__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.job-logs__stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 6%, #fff);
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 12%, #e6e6e6);
+  color: #1f2d27;
+  font-size: 14px;
+}
+
+.job-logs__stat strong {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-logs__stat-label {
+  color: #6a7a72;
+  font-size: 14px;
+}
+
+.job-logs__stat--ok {
+  background: color-mix(in srgb, #1fa855 10%, #fff);
+  border-color: color-mix(in srgb, #1fa855 22%, #e6e6e6);
+}
+
+.job-logs__stat--ok strong {
+  color: #188c46;
+}
+
+.job-logs__stat--fail {
+  background: color-mix(in srgb, #c0453c 8%, #fff);
+  border-color: color-mix(in srgb, #c0453c 20%, #e6e6e6);
+}
+
+.job-logs__stat--fail strong {
+  color: #c0453c;
+}
+
+.job-logs__time {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: #2a3a32;
+}
+
+.job-logs__time-icon {
+  color: color-mix(in srgb, var(--lb-brand, #0f4a32) 55%, #8a9a92);
+  font-size: 14px;
+}
+
+.job-logs__trigger {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.job-logs__trigger--auto {
+  color: #2f6b4f;
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 12%, #fff);
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 22%, #e6e6e6);
+}
+
+.job-logs__trigger--manual {
+  color: #3d6f95;
+  background: color-mix(in srgb, #4f7fa3 12%, #fff);
+  border: 1px solid color-mix(in srgb, #4f7fa3 24%, #e6e6e6);
+}
+
+.job-logs__status {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.job-logs__status--success {
+  color: #188c46;
+  background: color-mix(in srgb, #1fa855 14%, #fff);
+}
+
+.job-logs__status--failed {
+  color: #b33a32;
+  background: color-mix(in srgb, #c0453c 12%, #fff);
+}
+
+.job-logs__status--running {
+  color: #a66b1a;
+  background: color-mix(in srgb, #d9822b 14%, #fff);
+}
+
+.job-logs__status--skipped,
+.job-logs__status--info {
+  color: #5a6a62;
+  background: color-mix(in srgb, #8a9a92 14%, #fff);
+}
+
+.job-logs__parts {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  white-space: nowrap;
+}
+
+.job-logs__part {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 6%, #f4f6f5);
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 10%, #e6e6e6);
+  color: #24352c;
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.job-logs__part--fail {
+  color: #b33a32;
+  background: color-mix(in srgb, #c0453c 10%, #fff);
+  border-color: color-mix(in srgb, #c0453c 22%, #e6e6e6);
+}
+
+.job-logs__empty-msg {
+  color: #9aa8a0;
+}
+
+.job-logs__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 280px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--lb-brand, #0f4a32) 16%, #d8d8d8);
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 3%, #fafafa);
 }
 
 .action-pills {
@@ -1160,5 +2214,39 @@ function triggerLabel(trigger: string) {
 .action-pill:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+</style>
+
+<style>
+/* 内容区全屏：日志表格吃满弹窗剩余高度 */
+.el-dialog.scheduled-job-logs-dialog.lb-dialog--content-fs .el-dialog__body {
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+
+.el-dialog.scheduled-job-logs-dialog.lb-dialog--content-fs .job-logs {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.el-dialog.scheduled-job-logs-dialog.lb-dialog--content-fs .job-logs__card {
+  flex: 1 1 auto;
+  height: 0 !important;
+  max-height: none;
+  min-height: 200px;
+}
+
+.el-dialog.scheduled-job-logs-dialog.lb-dialog--content-fs .job-logs__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.el-dialog.scheduled-job-logs-dialog.lb-dialog--content-fs .job-logs__empty {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 </style>

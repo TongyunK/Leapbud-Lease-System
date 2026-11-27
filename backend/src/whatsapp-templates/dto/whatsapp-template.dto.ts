@@ -1,10 +1,11 @@
 import { Type } from 'class-transformer'
 import {
-  ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   MinLength,
@@ -13,12 +14,6 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 
 export class CreateWhatsappTemplateDto {
-  @ApiProperty({ description: '关联大厦 ID 列表（至少一座）', type: [String] })
-  @IsArray()
-  @ArrayMinSize(1)
-  @IsString({ each: true })
-  buildingIds!: string[]
-
   @ApiProperty({ description: '模板分类 ID' })
   @IsString()
   @MinLength(1)
@@ -33,6 +28,29 @@ export class CreateWhatsappTemplateDto {
   @IsString()
   @MinLength(1)
   templateName!: string
+
+  @ApiPropertyOptional({ example: 'zh_HK', description: '模板语言码（YCloud language.code）' })
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  languageCode?: string
+
+  @ApiPropertyOptional({
+    description: '发送模式：direct=sendDirectly；enqueue=异步入队',
+    enum: ['direct', 'enqueue'],
+  })
+  @IsOptional()
+  @IsIn(['direct', 'enqueue'])
+  sendMode?: 'direct' | 'enqueue'
+
+  @ApiPropertyOptional({
+    description: '参数配方 { body: string[], header?: { type, field } | null }',
+    type: 'object',
+    additionalProperties: true,
+  })
+  @IsOptional()
+  @IsObject()
+  paramRecipe?: Record<string, unknown>
 
   @ApiPropertyOptional({ description: '说明／备注' })
   @IsOptional()
@@ -56,13 +74,6 @@ export class CreateWhatsappTemplateDto {
 }
 
 export class UpdateWhatsappTemplateDto {
-  @ApiPropertyOptional({ description: '关联大厦 ID 列表（至少一座）', type: [String] })
-  @IsOptional()
-  @IsArray()
-  @ArrayMinSize(1)
-  @IsString({ each: true })
-  buildingIds?: string[]
-
   @ApiPropertyOptional({ description: '模板分类 ID' })
   @IsOptional()
   @IsString()
@@ -80,6 +91,29 @@ export class UpdateWhatsappTemplateDto {
   @IsString()
   @MinLength(1)
   templateName?: string
+
+  @ApiPropertyOptional({ example: 'zh_HK', description: '模板语言码（YCloud language.code）' })
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  languageCode?: string
+
+  @ApiPropertyOptional({
+    description: '发送模式：direct=sendDirectly；enqueue=异步入队',
+    enum: ['direct', 'enqueue'],
+  })
+  @IsOptional()
+  @IsIn(['direct', 'enqueue'])
+  sendMode?: 'direct' | 'enqueue'
+
+  @ApiPropertyOptional({
+    description: '参数配方 { body: string[], header?: { type, field } | null }',
+    type: 'object',
+    additionalProperties: true,
+  })
+  @IsOptional()
+  @IsObject()
+  paramRecipe?: Record<string, unknown>
 
   @ApiPropertyOptional({ description: '说明／备注' })
   @IsOptional()

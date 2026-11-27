@@ -6,6 +6,7 @@ import type {
   UpdateContractExpiringSoonPayload,
   UpdateMailSmtpPayload,
   UpdateSystemSettingsPayload,
+  UpdateWhatsappApiPayload,
 } from '@/types/system-setting'
 
 export function fetchSystemSettings() {
@@ -32,4 +33,16 @@ export function updateMailSmtpApi(payload: UpdateMailSmtpPayload) {
 
 export function updateBrandingApi(payload: UpdateBrandingPayload) {
   return request.put<SystemSettings>('/system-settings/branding', payload)
+}
+
+export function updateWhatsappApiApi(payload: UpdateWhatsappApiPayload) {
+  return request.put<SystemSettings>('/system-settings/whatsapp-api', payload, {
+    silentError: true,
+  })
+}
+
+export function updateWhatsappAutoNotifyApi(payload: import('@/types/system-setting').WhatsappAutoNotifyConfig) {
+  return request.put<SystemSettings>('/system-settings/whatsapp-auto-notify', payload, {
+    silentError: true,
+  })
 }

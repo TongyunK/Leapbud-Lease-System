@@ -14,6 +14,18 @@ import {
   LOGIN_SETTING_META,
   MAIL_SETTING_KEYS,
   MAIL_SETTING_META,
+  SETTING_WHATSAPP_API_TOKEN,
+  SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL,
+  SETTING_WHATSAPP_WEBHOOK_APP_SECRET,
+  SETTING_WHATSAPP_WEBHOOK_CALLBACK_URL,
+  SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN,
+  SETTING_WHATSAPP_YCLOUD_API_URL,
+  normalizePublicFileBaseUrl,
+  normalizeYCloudApiUrl,
+  WHATSAPP_SETTING_KEYS,
+  WHATSAPP_SETTING_META,
+  WHATSAPP_WEBHOOK_CALLBACK_PATH,
+  whatsappApiFromValueMap,
   SETTING_BRAND_LOGO,
   SETTING_BRAND_SUBTITLE,
   SETTING_BRAND_THEME_COLOR,
@@ -42,12 +54,22 @@ import {
   type ExpiringSoonUnit,
   type MailSmtpConfig,
   type MailSmtpConfigView,
+  type WhatsappApiConfig,
+  type WhatsappApiConfigView,
 } from './system-settings.constants'
+import {
+  SETTING_WHATSAPP_AUTO_NOTIFY,
+  normalizeWhatsappAutoNotifyInput,
+  parseWhatsappAutoNotifyConfig,
+  type WhatsappAutoNotifyConfig,
+} from './whatsapp-auto-notify.config'
 import {
   UpdateBrandingDto,
   UpdateContractExpiringSoonDto,
   UpdateMailSmtpDto,
   UpdateSystemSettingsDto,
+  UpdateWhatsappApiDto,
+  UpdateWhatsappAutoNotifyDto,
 } from './dto/system-setting.dto'
 
 export type SystemSettingsView = {
@@ -58,6 +80,8 @@ export type SystemSettingsView = {
   contractExpiringSoon: ContractExpiringSoonConfig
   mailSmtp: MailSmtpConfigView
   branding: BrandingConfig
+  whatsappApi: WhatsappApiConfigView
+  whatsappAutoNotify: WhatsappAutoNotifyConfig
   updatedAt: string | null
   updatedBy: string | null
 }
@@ -137,6 +161,31 @@ export class SystemSettingsService {
     return this.parseLeadDays(row?.value)
   }
 
+  /** 业务侧写入：租金开票提前天数（由 WhatsApp 发送任务维护） */
+  async updateRentInvoiceLeadDays(days: number, actorId?: string | null): Promise<number> {
+    const n = Math.trunc(Number(days))
+    if (!Number.isFinite(n) || n < 1 || n > 90) {
+      throw new BadRequestException('rentInvoiceLeadDays must be an integer between 1 and 90')
+    }
+    await this.prisma.systemSetting.upsert({
+      where: { key: SETTING_RENT_INVOICE_LEAD_DAYS },
+      create: {
+        key: SETTING_RENT_INVOICE_LEAD_DAYS,
+        value: String(n),
+        label: '租金自動開票提前天數',
+        remark: '距下一繳費週期開始日還有多少天時，自動開立該期租金發票（含當天）。預設 7。',
+        sortOrder: 10,
+        createdById: actorId || null,
+        updatedById: actorId || null,
+      },
+      update: {
+        value: String(n),
+        updatedById: actorId || null,
+      },
+    })
+    return n
+  }
+
   /** 业务侧读取：登录锁定参数 */
   async getLoginLockoutConfig(): Promise<{
     maxFailedAttempts: number
@@ -183,6 +232,91 @@ export class SystemSettingsService {
     return this.withDecryptedMailPassword(mailSmtpFromValueMap(map))
   }
 
+  private decryptStoredSecret(raw: string | null | undefined): string {
+    const stored = String(raw || '').trim()
+    if (!stored) return ''
+    try {
+      return decryptSecret(stored)
+    } catch {
+      return ''
+    }
+  }
+
+  private toWhatsappApiView(cfg: WhatsappApiConfig): WhatsappApiConfigView {
+    const apiToken = this.decryptStoredSecret(cfg.apiToken)
+    const webhookVerifyToken = this.decryptStoredSecret(cfg.webhookVerifyToken)
+    const webhookAppSecret = this.decryptStoredSecret(cfg.webhookAppSecret)
+    return {
+      ycloudApiUrl: normalizeYCloudApiUrl(cfg.ycloudApiUrl),
+      hasApiToken: Boolean(apiToken),
+      apiToken,
+      webhookCallbackUrl:
+        String(cfg.webhookCallbackUrl || '').trim() || WHATSAPP_WEBHOOK_CALLBACK_PATH,
+      hasWebhookVerifyToken: Boolean(webhookVerifyToken),
+      webhookVerifyToken,
+      hasWebhookAppSecret: Boolean(webhookAppSecret),
+      webhookAppSecret,
+      publicFileBaseUrl: normalizePublicFileBaseUrl(cfg.publicFileBaseUrl),
+    }
+  }
+
+  private keepOrEncryptSecret(incoming: string | undefined, existingStored: string): string {
+    const value = String(incoming ?? '')
+    const keep = !value.trim() || value === PASSWORD_MASK || value === '••••••••'
+    return keep ? encryptSecret(existingStored) : encryptSecret(value)
+  }
+
+  /** 业务侧读取：WhatsApp API／Webhook 凭证（已解密） */
+  async getWhatsappApi(): Promise<WhatsappApiConfig> {
+    const rows = await this.prisma.systemSetting.findMany({
+      where: { key: { in: [...WHATSAPP_SETTING_KEYS] } },
+      select: { key: true, value: true },
+    })
+    const map: Record<string, string> = {}
+    for (const r of rows) map[r.key] = r.value
+    const cfg = whatsappApiFromValueMap(map)
+    return {
+      ycloudApiUrl: normalizeYCloudApiUrl(cfg.ycloudApiUrl),
+      apiToken: this.decryptStoredSecret(cfg.apiToken),
+      webhookCallbackUrl:
+        String(cfg.webhookCallbackUrl || '').trim() || WHATSAPP_WEBHOOK_CALLBACK_PATH,
+      webhookVerifyToken: this.decryptStoredSecret(cfg.webhookVerifyToken),
+      webhookAppSecret: this.decryptStoredSecret(cfg.webhookAppSecret),
+      publicFileBaseUrl: normalizePublicFileBaseUrl(cfg.publicFileBaseUrl),
+    }
+  }
+
+  /**
+   * YCloud 发送完整 URL：系统设置优先，其次 YCLOUD_API_URL／旧 YCLOUD_API_BASE，最后默认官方地址。
+   */
+  async getYCloudApiUrl(): Promise<string> {
+    const row = await this.prisma.systemSetting.findUnique({
+      where: { key: SETTING_WHATSAPP_YCLOUD_API_URL },
+      select: { value: true },
+    })
+    const fromSetting = normalizePublicFileBaseUrl(row?.value)
+    if (fromSetting) return normalizeYCloudApiUrl(fromSetting)
+    const fromEnv = normalizePublicFileBaseUrl(
+      process.env.YCLOUD_API_URL || process.env.YCLOUD_API_BASE || '',
+    )
+    return normalizeYCloudApiUrl(fromEnv)
+  }
+
+  /** @deprecated 使用 getYCloudApiUrl */
+  async getYCloudApiBase(): Promise<string> {
+    return this.getYCloudApiUrl()
+  }
+
+  /**
+   * WhatsApp 附件公网根：系统设置优先，其次环境变量 PUBLIC_FILE_BASE_URL。
+   */
+  async getPublicFileBaseUrl(): Promise<string> {
+    const cfg = await this.getWhatsappApi()
+    const fromSetting = normalizePublicFileBaseUrl(cfg.publicFileBaseUrl)
+    if (fromSetting) return fromSetting
+    return normalizePublicFileBaseUrl(process.env.PUBLIC_FILE_BASE_URL || '')
+  }
+
   private async loadBrandingMap(): Promise<Record<string, string>> {
     const rows = await this.prisma.systemSetting.findMany({
       where: { key: { in: [...BRAND_SETTING_KEYS] } },
@@ -199,8 +333,17 @@ export class SystemSettingsService {
     return brandingFromValueMap(map, roomImagePublicUrl)
   }
 
+  async getWhatsappAutoNotify(): Promise<WhatsappAutoNotifyConfig> {
+    const row = await this.prisma.systemSetting.findUnique({
+      where: { key: SETTING_WHATSAPP_AUTO_NOTIFY },
+      select: { value: true },
+    })
+    return parseWhatsappAutoNotifyConfig(row?.value)
+  }
+
   async getView(): Promise<SystemSettingsView> {
-    const [leadRow, expiringRow, mailRows, brandRows, loginRows] = await Promise.all([
+    const [leadRow, expiringRow, mailRows, brandRows, loginRows, waRows, autoNotifyRow] =
+      await Promise.all([
       this.prisma.systemSetting.findUnique({
         where: { key: SETTING_RENT_INVOICE_LEAD_DAYS },
         include: { updatedByUser: { select: auditUserSelect } },
@@ -221,6 +364,14 @@ export class SystemSettingsService {
         where: { key: { in: [...LOGIN_SETTING_KEYS] } },
         include: { updatedByUser: { select: auditUserSelect } },
       }),
+      this.prisma.systemSetting.findMany({
+        where: { key: { in: [...WHATSAPP_SETTING_KEYS] } },
+        include: { updatedByUser: { select: auditUserSelect } },
+      }),
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_WHATSAPP_AUTO_NOTIFY },
+        include: { updatedByUser: { select: auditUserSelect } },
+      }),
     ])
 
     const mailMap: Record<string, string> = {}
@@ -229,18 +380,30 @@ export class SystemSettingsService {
     for (const r of brandRows) brandMap[r.key] = r.value
     const loginMap: Record<string, string> = {}
     for (const r of loginRows) loginMap[r.key] = r.value
+    const waMap: Record<string, string> = {}
+    for (const r of waRows) waMap[r.key] = r.value
 
-    const candidates = [leadRow, expiringRow, ...mailRows, ...brandRows, ...loginRows].filter(
-      Boolean,
-    ) as Array<NonNullable<typeof leadRow>>
+    const candidates = [
+      leadRow,
+      expiringRow,
+      autoNotifyRow,
+      ...mailRows,
+      ...brandRows,
+      ...loginRows,
+      ...waRows,
+    ].filter(Boolean) as Array<NonNullable<typeof leadRow>>
     const newer = candidates.reduce<(typeof leadRow) | null>((acc, row) => {
       if (!row?.updatedAt) return acc
       if (!acc?.updatedAt) return row
       return row.updatedAt >= acc.updatedAt ? row : acc
     }, null)
 
+    const rentInvoiceLeadDays = this.parseLeadDays(leadRow?.value)
+    const whatsappAutoNotify = parseWhatsappAutoNotifyConfig(autoNotifyRow?.value)
+    // 开票提前天数以 rent_invoice_lead_days 为准；发送任务 UI 编辑后会回写该键
+    whatsappAutoNotify.monthlyLeadDays = rentInvoiceLeadDays
     return {
-      rentInvoiceLeadDays: this.parseLeadDays(leadRow?.value),
+      rentInvoiceLeadDays,
       loginMaxFailedAttempts: parseLoginMaxFailedAttempts(
         loginMap[SETTING_LOGIN_MAX_FAILED_ATTEMPTS],
       ),
@@ -249,16 +412,15 @@ export class SystemSettingsService {
       contractExpiringSoon: this.parseExpiringSoon(expiringRow?.value),
       mailSmtp: this.toMailSmtpView(mailSmtpFromValueMap(mailMap)),
       branding: brandingFromValueMap(brandMap, roomImagePublicUrl),
+      whatsappApi: this.toWhatsappApiView(whatsappApiFromValueMap(waMap)),
+      whatsappAutoNotify,
       updatedAt: newer?.updatedAt ? newer.updatedAt.toISOString() : null,
       updatedBy: auditActorLabel(newer?.updatedByUser) || null,
     }
   }
 
   async update(dto: UpdateSystemSettingsDto, actorId?: string | null): Promise<SystemSettingsView> {
-    const days = Math.trunc(Number(dto.rentInvoiceLeadDays))
-    if (!Number.isFinite(days) || days < 1 || days > 90) {
-      throw new BadRequestException('rentInvoiceLeadDays must be an integer between 1 and 90')
-    }
+    // 开票提前天数改由 updateWhatsappAutoNotify（发送任务）维护，此处不再写入
     const maxFailed = Math.trunc(Number(dto.loginMaxFailedAttempts))
     if (!Number.isFinite(maxFailed) || maxFailed < 1 || maxFailed > 30) {
       throw new BadRequestException('loginMaxFailedAttempts must be an integer between 1 and 30')
@@ -267,23 +429,6 @@ export class SystemSettingsService {
     if (!Number.isFinite(lockMinutes) || lockMinutes < 1 || lockMinutes > 1440) {
       throw new BadRequestException('loginLockoutMinutes must be an integer between 1 and 1440')
     }
-
-    await this.prisma.systemSetting.upsert({
-      where: { key: SETTING_RENT_INVOICE_LEAD_DAYS },
-      create: {
-        key: SETTING_RENT_INVOICE_LEAD_DAYS,
-        value: String(days),
-        label: '租金自動開票提前天數',
-        remark: '距下一繳費週期開始日還有多少天時，自動開立該期租金發票（含當天）。預設 7。',
-        sortOrder: 10,
-        createdById: actorId || null,
-        updatedById: actorId || null,
-      },
-      update: {
-        value: String(days),
-        updatedById: actorId || null,
-      },
-    })
 
     await Promise.all([
       this.upsertOneSetting(SETTING_LOGIN_MAX_FAILED_ATTEMPTS, String(maxFailed), actorId),
@@ -301,7 +446,48 @@ export class SystemSettingsService {
     if (dto.branding) {
       await this.upsertBranding(dto.branding, actorId)
     }
+    if (dto.whatsappApi) {
+      await this.upsertWhatsappApi(dto.whatsappApi, actorId)
+    }
 
+    return this.getView()
+  }
+
+  async updateWhatsappApi(
+    dto: UpdateWhatsappApiDto,
+    actorId?: string | null,
+  ): Promise<SystemSettingsView> {
+    await this.upsertWhatsappApi(dto, actorId)
+    return this.getView()
+  }
+
+  async updateWhatsappAutoNotify(
+    dto: UpdateWhatsappAutoNotifyDto,
+    actorId?: string | null,
+  ): Promise<SystemSettingsView> {
+    const existing = await this.getWhatsappAutoNotify()
+    const cfg = normalizeWhatsappAutoNotifyInput({ ...existing, ...dto })
+    await this.prisma.systemSetting.upsert({
+      where: { key: SETTING_WHATSAPP_AUTO_NOTIFY },
+      create: {
+        id: `sysset_${SETTING_WHATSAPP_AUTO_NOTIFY}`,
+        key: SETTING_WHATSAPP_AUTO_NOTIFY,
+        value: JSON.stringify(cfg),
+        label: 'WhatsApp 自动通知',
+        remark: '收据确认／月度账单／缴费提醒／超时手续费的系统开关与参数（JSON）',
+        sortOrder: 70,
+        createdById: actorId || null,
+        updatedById: actorId || null,
+      },
+      update: {
+        value: JSON.stringify(cfg),
+        updatedById: actorId || null,
+      },
+    })
+    // 开票提前天数以「发送任务」为准，同步写入实际开票所用的 rent_invoice_lead_days
+    if (dto.monthlyLeadDays != null) {
+      await this.updateRentInvoiceLeadDays(cfg.monthlyLeadDays, actorId)
+    }
     return this.getView()
   }
 
@@ -315,11 +501,53 @@ export class SystemSettingsService {
     return this.getView()
   }
 
+  private async upsertWhatsappApi(dto: UpdateWhatsappApiDto, actorId?: string | null) {
+    const existingRows = await this.prisma.systemSetting.findMany({
+      where: { key: { in: [...WHATSAPP_SETTING_KEYS] } },
+      select: { key: true, value: true },
+    })
+    const existingMap: Record<string, string> = {}
+    for (const r of existingRows) existingMap[r.key] = r.value
+
+    const ycloudApiUrl =
+      dto.ycloudApiUrl !== undefined
+        ? normalizeYCloudApiUrl(dto.ycloudApiUrl)
+        : normalizeYCloudApiUrl(existingMap[SETTING_WHATSAPP_YCLOUD_API_URL])
+    const apiToken = this.keepOrEncryptSecret(
+      dto.apiToken,
+      String(existingMap[SETTING_WHATSAPP_API_TOKEN] ?? ''),
+    )
+    const webhookCallbackUrl =
+      String(dto.webhookCallbackUrl ?? '').trim() || WHATSAPP_WEBHOOK_CALLBACK_PATH
+    const webhookVerifyToken = this.keepOrEncryptSecret(
+      dto.webhookVerifyToken,
+      String(existingMap[SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN] ?? ''),
+    )
+    const webhookAppSecret = this.keepOrEncryptSecret(
+      dto.webhookAppSecret,
+      String(existingMap[SETTING_WHATSAPP_WEBHOOK_APP_SECRET] ?? ''),
+    )
+    const publicFileBaseUrl =
+      dto.publicFileBaseUrl !== undefined
+        ? normalizePublicFileBaseUrl(dto.publicFileBaseUrl)
+        : normalizePublicFileBaseUrl(existingMap[SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL])
+
+    await Promise.all([
+      this.upsertOneSetting(SETTING_WHATSAPP_YCLOUD_API_URL, ycloudApiUrl, actorId),
+      this.upsertOneSetting(SETTING_WHATSAPP_API_TOKEN, apiToken, actorId),
+      this.upsertOneSetting(SETTING_WHATSAPP_WEBHOOK_CALLBACK_URL, webhookCallbackUrl, actorId),
+      this.upsertOneSetting(SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN, webhookVerifyToken, actorId),
+      this.upsertOneSetting(SETTING_WHATSAPP_WEBHOOK_APP_SECRET, webhookAppSecret, actorId),
+      this.upsertOneSetting(SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL, publicFileBaseUrl, actorId),
+    ])
+  }
+
   private async upsertOneSetting(
     key:
       | (typeof MAIL_SETTING_KEYS)[number]
       | (typeof BRAND_SETTING_KEYS)[number]
-      | (typeof LOGIN_SETTING_KEYS)[number],
+      | (typeof LOGIN_SETTING_KEYS)[number]
+      | (typeof WHATSAPP_SETTING_KEYS)[number],
     value: string,
     actorId?: string | null,
   ) {
@@ -328,7 +556,9 @@ export class SystemSettingsService {
         ? MAIL_SETTING_META[key as (typeof MAIL_SETTING_KEYS)[number]]
         : key in LOGIN_SETTING_META
           ? LOGIN_SETTING_META[key as (typeof LOGIN_SETTING_KEYS)[number]]
-          : BRAND_SETTING_META[key as (typeof BRAND_SETTING_KEYS)[number]]
+          : key in WHATSAPP_SETTING_META
+            ? WHATSAPP_SETTING_META[key as (typeof WHATSAPP_SETTING_KEYS)[number]]
+            : BRAND_SETTING_META[key as (typeof BRAND_SETTING_KEYS)[number]]
     await this.prisma.systemSetting.upsert({
       where: { key },
       create: {

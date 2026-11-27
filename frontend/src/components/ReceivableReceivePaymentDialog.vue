@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
+import { fetchBuilding } from '@/api/buildings'
 import { fetchCustomer } from '@/api/customers'
+import { fetchInvoice } from '@/api/invoices'
 import { createReceiptApi, uploadReceiptAttachmentsApi } from '@/api/receipts'
 import { RECEIPT_PAYMENT_METHODS } from '@/types/receipt'
 import type { ReceivableRecord } from '@/types/receivable'
@@ -37,6 +39,8 @@ const previewUrls = ref<string[]>([])
 const imageViewerVisible = ref(false)
 const imageViewerList = ref<string[]>([])
 const imageViewerIndex = ref(0)
+/** 所属大厦「启用通知」开启时才展示发送收据 WhatsApp 区块 */
+const waNotifyEnabled = ref(false)
 
 const form = reactive({
   paymentDate: '',
@@ -89,16 +93,39 @@ function syncPreviewUrls(files: File[]) {
   previewUrls.value = files.map((f) => URL.createObjectURL(f))
 }
 
-async function loadCustomerWhatsapp(customerId: string) {
+async function resolveBuildingNotifyEnabled(row: ReceivableRecord) {
+  waNotifyEnabled.value = false
+  form.sendWhatsapp = 'skip'
   form.whatsappNumber = ''
-  if (!customerId) return
-  try {
-    const { data } = await fetchCustomer(customerId)
-    const fromOccupant = data?.primaryOccupant?.whatsapp?.trim() || ''
-    const fromCustomer = data?.mobilePhone?.trim() || ''
+
+  const [customerRes, invoiceRes] = await Promise.all([
+    row.customerId
+      ? fetchCustomer(row.customerId).catch(() => null)
+      : Promise.resolve(null),
+    row.invoiceId ? fetchInvoice(row.invoiceId).catch(() => null) : Promise.resolve(null),
+  ])
+
+  const customer = customerRes?.data
+  if (customer) {
+    const fromOccupant = customer.primaryOccupant?.whatsapp?.trim() || ''
+    const fromCustomer = customer.mobilePhone?.trim() || ''
     form.whatsappNumber = fromOccupant || fromCustomer
+  }
+
+  // 与后端 notifyReceiptConfirm 一致：发票房间大厦优先，否则客户所属大厦
+  const buildingId =
+    String(invoiceRes?.data?.buildingId || '').trim() ||
+    String(customer?.buildingId || '').trim()
+  if (!buildingId) return
+
+  try {
+    const { data: building } = await fetchBuilding(buildingId)
+    const on = !!building?.whatsappAutoSendEnabled
+    waNotifyEnabled.value = on
+    form.sendWhatsapp = on ? 'send' : 'skip'
   } catch {
-    form.whatsappNumber = ''
+    waNotifyEnabled.value = false
+    form.sendWhatsapp = 'skip'
   }
 }
 
@@ -108,12 +135,13 @@ function resetForm() {
   form.paymentMethod = ''
   form.amount = row ? Math.round(outstanding.value * 100) / 100 : 0
   form.remark = ''
-  form.sendWhatsapp = 'send'
+  form.sendWhatsapp = 'skip'
   form.whatsappNumber = ''
+  waNotifyEnabled.value = false
   pendingFiles.value = []
   revokePreviewUrls()
   imageViewerVisible.value = false
-  if (row?.customerId) void loadCustomerWhatsapp(row.customerId)
+  if (row) void resolveBuildingNotifyEnabled(row)
 }
 
 watch(
@@ -417,7 +445,7 @@ async function submit() {
           <el-input v-model="form.remark" type="textarea" :rows="2" />
         </el-form-item>
 
-        <div class="recv-pay__send-block">
+        <div v-if="waNotifyEnabled" class="recv-pay__send-block">
           <h3 class="recv-pay__send-title">{{ t('receivable.sendReceiptSection') }}</h3>
           <div class="recv-pay__grid">
             <el-form-item :label="t('receivable.sendWhatsapp')">

@@ -101,9 +101,9 @@ export function formatDateYmd(d: Date): string {
   return `${y}-${m}-${day}`
 }
 
-/** 旧系统服务细节：`1.Charging Period 2025-03-23~2025-04-22` */
+/** 服务细节：标题与日期区间分行（与手开票 Charging Period 一致） */
 export function chargingPeriodDetailDescription(start: Date, end: Date): string {
-  return `1.Charging Period ${formatDateYmd(start)}~${formatDateYmd(end)}`
+  return `1.Charging Period\n${formatDateYmd(start)}~${formatDateYmd(end)}`
 }
 
 /**

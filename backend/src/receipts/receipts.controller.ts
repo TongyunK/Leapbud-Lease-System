@@ -24,6 +24,7 @@ import { UserRole } from '@prisma/client'
 import { memoryStorage } from 'multer'
 import { ReceiptsService } from './receipts.service'
 import { BookingDepositService } from './booking-deposit.service'
+import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import {
   CollectWithBookingDepositDto,
   CreateReceiptDto,
@@ -32,6 +33,15 @@ import {
   TopUpBookingDepositDto,
   UpdateReceiptDto,
 } from './dto/receipt.dto'
+import { IsOptional, IsString } from 'class-validator'
+import { ApiPropertyOptional } from '@nestjs/swagger'
+
+class SendReceiptWhatsappDto {
+  @ApiPropertyOptional({ description: '可选：覆盖 PDF 公网链接（测发用）' })
+  @IsOptional()
+  @IsString()
+  documentUrl?: string
+}
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { RolesGuard } from '../auth/roles.guard'
 import { Roles } from '../auth/roles.decorator'
@@ -51,6 +61,7 @@ export class ReceiptsController {
   constructor(
     private readonly receiptsService: ReceiptsService,
     private readonly bookingDepositService: BookingDepositService,
+    private readonly whatsappAutoNotify: WhatsappAutoNotifyService,
   ) {}
 
   @Get()
@@ -224,6 +235,20 @@ export class ReceiptsController {
   @ApiOkResponse({ description: 'Receipt detail' })
   findOne(@Param('id') id: string) {
     return this.receiptsService.findOne(id)
+  }
+
+  @RequirePermissions('receipts:update')
+  @Post(':id/send-whatsapp')
+  @ApiOkResponse({ description: '手动发送收据 WhatsApp 模板（号码优先取客户主使用者）' })
+  sendWhatsapp(
+    @Param('id') id: string,
+    @Body() dto: SendReceiptWhatsappDto = {},
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.whatsappAutoNotify.sendReceiptManual(id, {
+      documentUrl: dto?.documentUrl,
+      actorId: actorUserId(user),
+    })
   }
 
   @RequirePermissions('receipts:create')

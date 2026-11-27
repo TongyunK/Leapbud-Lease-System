@@ -16,6 +16,10 @@ import {
   whatsappTemplateCategoryAuditInclude,
 } from './whatsapp-template-category.mapper'
 import { runBatchRemove } from '../common/batch-delete'
+import {
+  normalizeWhatsappLanguageCode,
+  parseWhatsappParamRecipe,
+} from '../whatsapp-send/whatsapp-param-recipe'
 
 function s(v?: string | null) {
   return (v ?? '').trim()
@@ -52,6 +56,8 @@ export class WhatsappTemplateCategoriesService {
     if (!code) throw new BadRequestException('Code is required')
     if (!label) throw new BadRequestException('Label is required')
     const actorId = actor || null
+    const languageCode = normalizeWhatsappLanguageCode(dto.languageCode)
+    const paramRecipe = parseWhatsappParamRecipe(dto.paramRecipe ?? { body: [], header: null })
 
     try {
       const row = await this.prisma.whatsappTemplateCategory.create({
@@ -59,6 +65,8 @@ export class WhatsappTemplateCategoriesService {
           code,
           label,
           badgeTone: s(dto.badgeTone) || 'neutral',
+          languageCode,
+          paramRecipe,
           remark: s(dto.remark),
           sortOrder: dto.sortOrder ?? 0,
           active: dto.active ?? true,
@@ -87,6 +95,14 @@ export class WhatsappTemplateCategoriesService {
           code: dto.code !== undefined ? s(dto.code).toLowerCase() : undefined,
           label: dto.label !== undefined ? s(dto.label) : undefined,
           badgeTone: dto.badgeTone !== undefined ? s(dto.badgeTone) || 'neutral' : undefined,
+          languageCode:
+            dto.languageCode !== undefined
+              ? normalizeWhatsappLanguageCode(dto.languageCode)
+              : undefined,
+          paramRecipe:
+            dto.paramRecipe !== undefined
+              ? parseWhatsappParamRecipe(dto.paramRecipe)
+              : undefined,
           remark: dto.remark !== undefined ? s(dto.remark) : undefined,
           sortOrder: dto.sortOrder,
           active: dto.active,

@@ -1,5 +1,9 @@
 import { WhatsappTemplateCategory } from '@prisma/client'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
+import {
+  normalizeWhatsappLanguageCode,
+  parseWhatsappParamRecipe,
+} from '../whatsapp-send/whatsapp-param-recipe'
 
 export type WhatsappTemplateCategoryWithAudit = WhatsappTemplateCategory & {
   createdByUser?: AuditUserRef | null
@@ -18,11 +22,14 @@ function formatDateTime(date: Date): string {
 }
 
 export function toWhatsappTemplateCategoryDto(row: WhatsappTemplateCategoryWithAudit) {
+  const recipe = parseWhatsappParamRecipe(row.paramRecipe)
   return {
     id: row.id,
     code: row.code,
     label: row.label,
     badgeTone: row.badgeTone || 'neutral',
+    languageCode: normalizeWhatsappLanguageCode(row.languageCode),
+    paramRecipe: recipe,
     remark: row.remark ?? '',
     sortOrder: row.sortOrder,
     active: row.active,

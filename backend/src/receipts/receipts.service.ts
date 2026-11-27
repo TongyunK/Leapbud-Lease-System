@@ -37,6 +37,7 @@ import {
   syncReceivableReceivedAmount,
   syncReceivableReceivedAmounts,
 } from './receivable-received.sync'
+import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 
 /** 开单生成定金收据时所需的合约字段 */
 export type BookingDepositContractSource = {
@@ -147,6 +148,7 @@ export class ReceiptsService {
     private readonly numberingRules: NumberingRulesService,
     private readonly access: BuildingAccessService,
     private readonly cashFlows: CashFlowsService,
+    private readonly whatsappAutoNotify: WhatsappAutoNotifyService,
   ) {}
 
   /** 页头快捷筛选计数：全部 / 发票收据 / 定金收据 */
@@ -780,6 +782,7 @@ export class ReceiptsService {
       })
       await this.syncReceivableFromReceipts(links.receivableId)
       await this.recordCashFlowForReceipt(row, actorId)
+      void this.whatsappAutoNotify.notifyReceiptConfirm(row.id).catch(() => undefined)
       return toReceiptDto(row)
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {

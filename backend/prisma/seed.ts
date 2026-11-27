@@ -13,41 +13,76 @@ const whatsappBusinessNumbers = [
   },
 ];
 
+/**
+ * 分类参数配方：与 Meta 模板变量顺序一致（由成功发送日志还原）。
+ * - monthly_invoice：客户名、房间编号、到期日 + PDF 页眉
+ * - payment_reminder：客户名、房间编号、daynum（今／数字）+ PDF 页眉
+ * - overdue_handling_fee：客户名、房间编号、逾期天数、手续费金额 + PDF 页眉
+ * - receipt_confirm：客户名、收据日期、收据编号 + PDF 页眉
+ */
 const whatsappTemplateCategories = [
+  {
+    id: 'wa_cat_receipt_confirm',
+    code: 'receipt_confirm',
+    label: '收據確認模板',
+    badgeTone: 'leased',
+    languageCode: 'zh_HK',
+    paramRecipe: {
+      body: ['customerName', 'receiptDate', 'receiptCode'],
+      header: { type: 'document', field: 'documentUrl' },
+    },
+    remark: '收據確認模板（客戶名／收據日／收據號 + PDF）',
+    sortOrder: 0,
+    active: true,
+  },
   {
     id: 'wa_cat_monthly_invoice',
     code: 'monthly_invoice',
-    label: '月度賬單發送',
+    label: '周期繳費發票模板',
     badgeTone: 'leased',
-    remark: '每月租金／賬單發送',
-    sortOrder: 0,
+    languageCode: 'zh_HK',
+    paramRecipe: {
+      body: ['customerName', 'roomCode', 'dueDate'],
+      header: { type: 'document', field: 'documentUrl' },
+    },
+    remark: '周期繳費發票模板（客戶名／房間編號／到期日 + PDF）',
+    sortOrder: 1,
     active: true,
   },
   {
     id: 'wa_cat_payment_reminder',
     code: 'payment_reminder',
-    label: '繳費提醒',
+    label: '最後繳費日模板',
     badgeTone: 'signing',
-    remark: '繳費截止前提醒',
-    sortOrder: 1,
+    languageCode: 'zh_HK',
+    paramRecipe: {
+      body: ['customerName', 'roomCode', 'daynum'],
+      header: { type: 'document', field: 'documentUrl' },
+    },
+    remark: '最後繳費日模板（客戶名／房間編號／剩餘天數文案 + PDF）',
+    sortOrder: 2,
     active: true,
   },
   {
     id: 'wa_cat_overdue_handling_fee',
     code: 'overdue_handling_fee',
-    label: '逾期手續費提醒',
+    label: '逾期手續費提醒模板',
     badgeTone: 'terminating',
-    remark: '超時未繳費逾期 n 天加收手續費提醒',
-    sortOrder: 2,
+    languageCode: 'zh_HK',
+    paramRecipe: {
+      body: ['customerName', 'roomCode', 'daysLate', 'lateFeeAmount'],
+      header: { type: 'document', field: 'documentUrl' },
+    },
+    remark: '逾期手續費提醒模板（客戶名／房間編號／逾期天數／手續費金額 + PDF）',
+    sortOrder: 3,
     active: true,
   },
 ];
 
-/** 演示：每座大厦一条「月度賬單」模板（分类固定为 monthly_invoice；可绑多座大厦） */
+/** 演示：月度賬單类发送模板（由大厦侧按分类选用） */
 const whatsappTemplates = [
   {
     id: 'wt_ceo06',
-    buildingIds: ['b1'],
     categoryId: 'wa_cat_monthly_invoice',
     label: 'ceo06',
     templateName: 'ceo06',
@@ -56,7 +91,6 @@ const whatsappTemplates = [
   },
   {
     id: 'wt_6sp',
-    buildingIds: ['b2'],
     categoryId: 'wa_cat_monthly_invoice',
     label: '6sp',
     templateName: '6sp',
@@ -65,7 +99,6 @@ const whatsappTemplates = [
   },
   {
     id: 'wt_tl5',
-    buildingIds: ['b3'],
     categoryId: 'wa_cat_monthly_invoice',
     label: 'tl5',
     templateName: 'tl5',
@@ -74,7 +107,6 @@ const whatsappTemplates = [
   },
   {
     id: 'wt_sp03',
-    buildingIds: ['b4'],
     categoryId: 'wa_cat_monthly_invoice',
     label: 'sp03',
     templateName: 'sp03',
@@ -83,7 +115,6 @@ const whatsappTemplates = [
   },
   {
     id: 'wt_sp',
-    buildingIds: ['b5'],
     categoryId: 'wa_cat_monthly_invoice',
     label: 'sp',
     templateName: 'sp',
@@ -92,7 +123,6 @@ const whatsappTemplates = [
   },
   {
     id: 'wt_kt9',
-    buildingIds: ['b6'],
     categoryId: 'wa_cat_monthly_invoice',
     label: 'kt9',
     templateName: 'kt9',
@@ -101,13 +131,23 @@ const whatsappTemplates = [
   },
   {
     id: 'wt_kt9_legacy',
-    buildingIds: ['b7'],
     categoryId: 'wa_cat_monthly_invoice',
     label: 'kt9_legacy',
     templateName: 'kt9_legacy',
     sortOrder: 7,
     active: false,
   },
+];
+
+/** 演示：大厦按分类选用发送模板（对齐列印模板） */
+const buildingWhatsappCategoryTemplates = [
+  { buildingId: 'b1', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_ceo06' },
+  { buildingId: 'b2', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_6sp' },
+  { buildingId: 'b3', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_tl5' },
+  { buildingId: 'b4', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_sp03' },
+  { buildingId: 'b5', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_sp' },
+  { buildingId: 'b6', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_kt9' },
+  { buildingId: 'b7', categoryId: 'wa_cat_monthly_invoice', templateId: 'wt_kt9_legacy' },
 ];
 
 const buildings = [
@@ -420,24 +460,23 @@ async function main() {
   }
 
   for (const t of whatsappTemplates) {
-    const { buildingIds, ...tpl } = t;
     await prisma.whatsappTemplate.upsert({
       where: { id: t.id },
-      create: {
-        ...tpl,
-        createdById: admin.id,
-        updatedById: admin.id,
-        buildings: {
-          create: buildingIds.map((buildingId) => ({ buildingId })),
+      create: { ...t, createdById: admin.id, updatedById: admin.id },
+      update: t,
+    });
+  }
+
+  for (const link of buildingWhatsappCategoryTemplates) {
+    await prisma.buildingWhatsappCategoryTemplate.upsert({
+      where: {
+        buildingId_categoryId: {
+          buildingId: link.buildingId,
+          categoryId: link.categoryId,
         },
       },
-      update: {
-        ...tpl,
-        buildings: {
-          deleteMany: {},
-          create: buildingIds.map((buildingId) => ({ buildingId })),
-        },
-      },
+      create: link,
+      update: { templateId: link.templateId },
     });
   }
 
@@ -924,12 +963,23 @@ async function seedRolesAndMenus(actorId: string) {
       id: 'menu_scheduled_jobs',
       parentId: 'menu_system',
       type: 'menu',
-      name: '定時任務',
+      name: '自動任務',
       nameKey: 'menu.scheduledJobs',
       routeName: 'scheduledJobs',
       path: 'system/scheduled-jobs',
       icon: 'Timer',
       sortOrder: 45,
+    },
+    {
+      id: 'menu_whatsapp_send_logs',
+      parentId: 'menu_system',
+      type: 'menu',
+      name: 'WhatsApp 發送記錄',
+      nameKey: 'menu.whatsappSendLogs',
+      routeName: 'whatsappSendLogs',
+      path: 'system/whatsapp-send-logs',
+      icon: 'Whatsapp',
+      sortOrder: 46,
     },
     {
       id: 'menu_document_templates',
@@ -950,7 +1000,7 @@ async function seedRolesAndMenus(actorId: string) {
       nameKey: 'menu.autoNumbering',
       routeName: 'autoNumbering',
       path: 'system/auto-numbering',
-      icon: 'Tickets',
+      icon: 'Number',
       sortOrder: 96,
     },
   ];
@@ -1000,7 +1050,8 @@ async function seedRolesAndMenus(actorId: string) {
       | 'contractSettlement'
       | 'refundOrder'
       | 'cashFlow'
-      | 'receivableWriteoff';
+      | 'receivableWriteoff'
+      | 'whatsappSend';
     name: string;
     format: string;
     resetCycle: 'none' | 'daily' | 'monthly' | 'yearly';
@@ -1085,6 +1136,14 @@ async function seedRolesAndMenus(actorId: string) {
       format: 'WOF%YY%MM%DD%04d',
       resetCycle: 'daily',
       sortOrder: 10,
+    },
+    {
+      id: 'nr_whatsapp_send',
+      bizKey: 'whatsappSend',
+      name: 'WhatsApp 發送編號',
+      format: 'WAS%YY%MM%DD%04d',
+      resetCycle: 'daily',
+      sortOrder: 11,
     },
   ];
 
@@ -1240,6 +1299,81 @@ async function seedRolesAndMenus(actorId: string) {
     });
   }
 
+  const whatsappFlatSettings: Array<{
+    key: string
+    value: string
+    label: string
+    remark: string
+    sortOrder: number
+  }> = [
+    {
+      key: 'whatsapp_ycloud_api_url',
+      value: 'https://api.ycloud.com/v2/whatsapp/messages/sendDirectly',
+      label: 'YCloud API URL',
+      remark:
+        'YCloud／WhatsApp 发送接口完整 URL，默认 https://api.ycloud.com/v2/whatsapp/messages/sendDirectly。留空恢复默认；未配置时可回退环境变量 YCLOUD_API_URL（或旧 YCLOUD_API_BASE）',
+      sortOrder: 59,
+    },
+    {
+      key: 'whatsapp_api_token',
+      value: '',
+      label: 'WhatsApp API 密钥',
+      remark: 'WhatsApp Cloud API Access Token／网关 API Key；入库加密（enc:v1）；仅在系统设置中维护',
+      sortOrder: 60,
+    },
+    {
+      key: 'whatsapp_webhook_callback_url',
+      value: '/api/whatsapp/webhook',
+      label: 'WhatsApp Webhook 回调 URL',
+      remark: 'Webhook 回调完整 HTTPS 网址或路径；可从 Meta／网关后台复制；明文存储',
+      sortOrder: 61,
+    },
+    {
+      key: 'whatsapp_webhook_verify_token',
+      value: '',
+      label: 'WhatsApp Webhook Verify Token',
+      remark: 'Meta 开发者后台 Webhook 校验令牌（hub.verify_token）；入库加密（enc:v1）',
+      sortOrder: 62,
+    },
+    {
+      key: 'whatsapp_webhook_app_secret',
+      value: '',
+      label: 'WhatsApp Webhook App Secret',
+      remark: 'Meta App Secret，用于校验 Webhook 请求签名（X-Hub-Signature-256）；入库加密（enc:v1）',
+      sortOrder: 63,
+    },
+    {
+      key: 'whatsapp_public_file_base_url',
+      value: '',
+      label: 'WhatsApp 公网文件根',
+      remark:
+        '对外可访问的站点根（无尾斜杠），如 https://erp.example.com；发送附件归档为 {根}/files/whatsapp-send/... 供渠道拉取。未填时可回退环境变量 PUBLIC_FILE_BASE_URL',
+      sortOrder: 64,
+    },
+  ]
+
+  for (const s of whatsappFlatSettings) {
+    await prisma.systemSetting.upsert({
+      where: { key: s.key },
+      create: {
+        id: `sysset_${s.key}`,
+        key: s.key,
+        value: s.value,
+        label: s.label,
+        remark: s.remark,
+        sortOrder: s.sortOrder,
+        createdById: actorId,
+        updatedById: actorId,
+      },
+      update: {
+        label: s.label,
+        remark: s.remark,
+        sortOrder: s.sortOrder,
+        updatedById: actorId,
+      },
+    })
+  }
+
   const brandFlatSettings: Array<{
     key: string
     value: string
@@ -1311,14 +1445,133 @@ async function seedRolesAndMenus(actorId: string) {
       recurrence: 'daily',
       runTime: '01:00',
       recurrenceConfig: '{}',
+      taskParams: { rentInvoiceLeadDays: 7, sendEnabled: true, channels: ['whatsapp'] },
       sortOrder: 10,
-      remark: '按系統設置「繳費期前自動開票天數」為租賃中合約開立到期租金發票',
+      remark: '按本任務提前天數為租賃中合約開立到期租金發票；發送方式見任務參數',
       createdById: actorId,
       updatedById: actorId,
     },
     update: {
       handlerKey: 'rent_invoice_due',
+      remark: '按本任務提前天數為租賃中合約開立到期租金發票；發送方式見任務參數',
       sortOrder: 10,
+      updatedById: actorId,
+    },
+  });
+
+  await prisma.scheduledJob.upsert({
+    where: { code: 'whatsapp_receipt_confirm' },
+    create: {
+      id: 'sjob_whatsapp_receipt_confirm',
+      code: 'whatsapp_receipt_confirm',
+      name: '收據確認（收款後）',
+      handlerKey: 'whatsapp_receipt_confirm',
+      enabled: true,
+      scheduleKind: 'event',
+      recurrence: 'daily',
+      runTime: '00:00',
+      recurrenceConfig: '{}',
+      nextRunAt: null,
+      taskParams: { sendEnabled: true, channels: ['whatsapp'] },
+      sortOrder: 5,
+      remark: '收款生成收據後由事件觸發；無執行時刻；發送方式見任務參數',
+      createdById: actorId,
+      updatedById: actorId,
+    },
+    update: {
+      name: '收據確認（收款後）',
+      handlerKey: 'whatsapp_receipt_confirm',
+      scheduleKind: 'event',
+      nextRunAt: null,
+      remark: '收款生成收據後由事件觸發；無執行時刻；發送方式見任務參數',
+      sortOrder: 5,
+      updatedById: actorId,
+    },
+  });
+
+  await prisma.scheduledJob.upsert({
+    where: { code: 'whatsapp_payment_reminder' },
+    create: {
+      id: 'sjob_whatsapp_payment_reminder',
+      code: 'whatsapp_payment_reminder',
+      name: '繳費提醒（期限前）',
+      handlerKey: 'whatsapp_payment_reminder',
+      enabled: true,
+      scheduleKind: 'recurring',
+      recurrence: 'daily',
+      runTime: '09:00',
+      recurrenceConfig: '{}',
+      taskParams: { reminderDaysBeforeDue: 2, sendEnabled: true, channels: ['whatsapp'] },
+      sortOrder: 20,
+      remark: '收款期限前 N 天（不含收款日）每日催繳；模板「周期繳費發票」；僅對已啟用通知的大廈發送',
+      createdById: actorId,
+      updatedById: actorId,
+    },
+    update: {
+      name: '繳費提醒（期限前）',
+      handlerKey: 'whatsapp_payment_reminder',
+      remark: '收款期限前 N 天（不含收款日）每日催繳；模板「周期繳費發票」；僅對已啟用通知的大廈發送',
+      sortOrder: 20,
+      updatedById: actorId,
+    },
+  });
+
+  await prisma.scheduledJob.upsert({
+    where: { code: 'whatsapp_final_due' },
+    create: {
+      id: 'sjob_whatsapp_final_due',
+      code: 'whatsapp_final_due',
+      name: '最後繳費日',
+      handlerKey: 'whatsapp_final_due',
+      enabled: true,
+      scheduleKind: 'recurring',
+      recurrence: 'daily',
+      runTime: '09:00',
+      recurrenceConfig: '{}',
+      taskParams: { sendEnabled: true, channels: ['whatsapp'] },
+      sortOrder: 22,
+      remark: '收款期限當天仍未繳時發送「最後繳費日」；僅對已啟用通知的大廈發送',
+      createdById: actorId,
+      updatedById: actorId,
+    },
+    update: {
+      name: '最後繳費日',
+      handlerKey: 'whatsapp_final_due',
+      remark: '收款期限當天仍未繳時發送「最後繳費日」；僅對已啟用通知的大廈發送',
+      sortOrder: 22,
+      updatedById: actorId,
+    },
+  });
+
+  await prisma.scheduledJob.upsert({
+    where: { code: 'whatsapp_late_fee' },
+    create: {
+      id: 'sjob_whatsapp_late_fee',
+      code: 'whatsapp_late_fee',
+      name: '逾期手續費',
+      handlerKey: 'whatsapp_late_fee',
+      enabled: true,
+      scheduleKind: 'recurring',
+      recurrence: 'daily',
+      runTime: '09:00',
+      recurrenceConfig: '{}',
+      taskParams: {
+        lateFeeIntervalDays: 3,
+        lateFeeBaseAmount: 100,
+        lateFeeNotifyEnabled: true,
+        sendEnabled: true,
+        channels: ['whatsapp'],
+      },
+      sortOrder: 25,
+      remark: '按本任務間隔／基數開票並可通知；發送僅限已啟用通知的大廈',
+      createdById: actorId,
+      updatedById: actorId,
+    },
+    update: {
+      name: '逾期手續費',
+      handlerKey: 'whatsapp_late_fee',
+      remark: '按本任務間隔／基數開票並可通知；發送僅限已啟用通知的大廈',
+      sortOrder: 25,
       updatedById: actorId,
     },
   });

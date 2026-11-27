@@ -3,13 +3,13 @@ import type { WhatsappTemplate } from '@/types/whatsapp'
 
 export function fetchWhatsappTemplates(params?: {
   activeOnly?: boolean
-  buildingId?: string
   categoryId?: string
+  categoryCode?: string
 }) {
   const query: Record<string, string> = {}
   if (params?.activeOnly !== undefined) query.activeOnly = String(params.activeOnly)
-  if (params?.buildingId) query.buildingId = params.buildingId
   if (params?.categoryId) query.categoryId = params.categoryId
+  if (params?.categoryCode) query.categoryCode = params.categoryCode
   return request.get<WhatsappTemplate[]>('/whatsapp-templates', {
     params: query,
     silentError: true,
@@ -17,7 +17,6 @@ export function fetchWhatsappTemplates(params?: {
 }
 
 export function createWhatsappTemplateApi(payload: {
-  buildingIds: string[]
   categoryId: string
   label: string
   templateName: string
@@ -34,7 +33,6 @@ export function createWhatsappTemplateApi(payload: {
 export function updateWhatsappTemplateApi(
   id: string,
   payload: {
-    buildingIds?: string[]
     categoryId?: string
     label?: string
     templateName?: string

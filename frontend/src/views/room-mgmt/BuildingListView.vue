@@ -2,18 +2,14 @@
 import {
   fetchBuildings,
   updateBuildingApi,
+  updateBuildingNotifyConfigApi,
   createBuildingApi,
   deleteBuildingApi,
   batchDeleteBuildingsApi,
   importBuildingsApi,
 } from '@/api/buildings'
 import type { BuildingListQuery, BuildingWritePayload } from '@/api/buildings'
-import {
-  fetchDocumentTemplates,
-  previewDocumentTemplateApi,
-} from '@/api/document-templates'
 import { fetchWhatsappBusinessNumbers } from '@/api/whatsapp-business-numbers'
-import type { DocumentTemplateRecord, DocumentTemplateType } from '@/types/document-template'
 import type { BuildingRecord } from '@/types/building'
 import type { WhatsappBusinessNumber } from '@/types/whatsapp'
 import type { RoomRecord } from '@/types/room'
@@ -24,6 +20,7 @@ import TablePagination from '@/components/TablePagination.vue'
 import TableColumnHeader from '@/components/TableColumnHeader.vue'
 import ClearTableFiltersButton from '@/components/ClearTableFiltersButton.vue'
 import BuildingDetailDrawer from '@/components/BuildingDetailDrawer.vue'
+import BuildingNotifyConfigDialog from '@/components/BuildingNotifyConfigDialog.vue'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import RelatedRoomsDrawer from '@/components/RelatedRoomsDrawer.vue'
 
@@ -39,7 +36,6 @@ import {
   buildingToIoRow,
   rowToBuildingIoPayload,
 } from '@/utils/buildingExport'
-import { useUserStore } from '@/stores/user'
 import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
@@ -50,14 +46,13 @@ import { ACTION_COL_ICON, useActionColWidth } from '@/composables/useActionColWi
 import { useTableColWidth } from '@/composables/useTableColWidth'
 import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Plus, QuestionFilled, Search, Upload, Download } from '@element-plus/icons-vue'
+import { Plus, Search, Upload, Download } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
 
 const { t } = useI18n()
-const userStore = useUserStore()
 const buildingScope = useBuildingScopeStore()
 const perms = useResourcePermissions('buildings')
 
@@ -67,7 +62,11 @@ function refreshHeaderBuildingOptions() {
 }
 const { actionColW } = useActionColWidth()
 const listActionColWidth = computed(() =>
-  actionColW([ACTION_COL_ICON, perms.update && t('common.edit')]),
+  actionColW([
+    ACTION_COL_ICON,
+    perms.update && t('common.edit'),
+    perms.otherSettings && t('buildingNotifyConfig.edit'),
+  ]),
 )
 const { colW, textColW, datetimeColWidth, auditUserColWidth, tableLayoutKey } = useTableColWidth()
 const isMobile = useIsMobile()
@@ -78,6 +77,8 @@ const drawerVisible = ref(false)
 const relatedRoomsDrawer = ref(false)
 const relationDrawers = ref<InstanceType<typeof RelatedEntityDrawers> | null>(null)
 const formVisible = ref(false)
+const notifyFormVisible = ref(false)
+const notifyEditing = ref<BuildingRecord | null>(null)
 const current = ref<BuildingRecord | null>(null)
 const relatedRoomsBuilding = ref<BuildingRecord | null>(null)
 const editing = ref<BuildingRecord | null>(null)
@@ -117,6 +118,10 @@ const activeFilterOptions = computed(() => [
   { value: 'true', label: t('user.status.active') },
   { value: 'false', label: t('user.status.disabled') },
 ])
+const whatsappEnabledFilterOptions = computed(() => [
+  { value: 'true', label: t('common.yes') },
+  { value: 'false', label: t('common.no') },
+])
 const nameFilterOptions = computed(() => uniqueOptions(list.value, (r) => r.name))
 
 const {
@@ -151,6 +156,7 @@ const {
       names: packFilterValues(f.name),
       managers: packFilterValues(f.manager),
       active: packFilterValues(f.active),
+      whatsappAutoSendEnabled: packFilterValues(f.whatsappAutoSendEnabled),
       createdBys: packFilterValues(f.createdBy),
       updatedBys: packFilterValues(f.updatedBy),
       createdAtEmpty: (f.createdAt || []).includes(EMPTY_FILTER_VALUE) || undefined,
@@ -240,22 +246,27 @@ async function loadManagerOptions() {
   managerFilterOptions.value = names.map((m) => ({ value: m, label: m }))
 }
 
-const whatsappNumberOptions = ref<WhatsappBusinessNumber[]>([])
-
-async function loadWhatsappOptions() {
-  try {
-    const { data } = await fetchWhatsappBusinessNumbers({ activeOnly: true })
-    whatsappNumberOptions.value = data
-  } catch {
-    /* interceptor / silent */
-  }
+/** 切路由／操作列宽变化后，固定列 + height=100% 的 el-table 常量错位或空壳，需重算 */
+function relayoutTable() {
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      const table = tableRef.value as { doLayout?: () => void } | null
+      table?.doLayout?.()
+    })
+  })
 }
+
+watch(loading, (v) => {
+  if (!v) relayoutTable()
+})
+
+watch(listActionColWidth, () => {
+  relayoutTable()
+})
 
 onMounted(() => {
   void loadList()
   void loadManagerOptions()
-  void loadTemplateOptions()
-  void loadWhatsappOptions()
 })
 
 const dialogWidth = computed(() => (isMobile.value ? '94%' : '760px'))
@@ -271,80 +282,10 @@ const form = reactive({
   fpsId: '',
   bankAccountHolder: '',
   bankAccount: '',
-  whatsappBusinessNumberId: '' as string,
-  whatsappAutoSendEnabled: false,
   chequePaymentBy: '',
   paymentAdvice: '',
-  agreementTemplateId: '' as string,
-  invoiceTemplateId: '' as string,
-  receiptTemplateId: '' as string,
   active: true,
 })
-
-/** 编辑时 pin 已绑定（含停用）项，避免下拉丢失当前值 */
-const whatsappNumberSelectOptions = computed(() => {
-  const list = [...whatsappNumberOptions.value]
-  const id = form.whatsappBusinessNumberId
-  if (id && !list.some((n) => n.id === id) && editing.value?.whatsappBusinessNumberId === id) {
-    list.unshift({
-      id,
-      label: editing.value.whatsappBusinessNumberLabel || editing.value.whatsappBusinessPhoneNumber || id,
-      phoneNumber: editing.value.whatsappBusinessPhoneNumber || '',
-      sortOrder: 0,
-      active: false,
-      createdBy: '',
-      createdAt: '',
-      updatedBy: '',
-      updatedAt: '',
-    })
-  }
-  return list
-})
-
-const TEMPLATE_SLOTS: {
-  type: DocumentTemplateType
-  label: string
-  formKey: 'agreementTemplateId' | 'invoiceTemplateId' | 'receiptTemplateId'
-}[] = [
-  { type: 'agreement', label: 'building.fields.agreementTemplate', formKey: 'agreementTemplateId' },
-  { type: 'invoice', label: 'building.fields.invoiceTemplate', formKey: 'invoiceTemplateId' },
-  { type: 'receipt', label: 'building.fields.receiptTemplate', formKey: 'receiptTemplateId' },
-]
-
-const templateOptions = ref<DocumentTemplateRecord[]>([])
-
-async function loadTemplateOptions() {
-  try {
-    const res = await fetchDocumentTemplates({ enabledOnly: true })
-    templateOptions.value = res.data
-  } catch {
-    templateOptions.value = []
-  }
-}
-
-function templatesOf(type: DocumentTemplateType) {
-  return templateOptions.value.filter((row) => row.type === type)
-}
-
-function selectedTemplateId(type: DocumentTemplateType) {
-  const slot = TEMPLATE_SLOTS.find((s) => s.type === type)
-  return slot ? form[slot.formKey] : ''
-}
-
-async function onPreviewSelectedTemplate(type: DocumentTemplateType) {
-  const id = selectedTemplateId(type)
-  if (!id) {
-    ElMessage.info(t('building.templatePreviewUnavailable'))
-    return
-  }
-  try {
-    await previewDocumentTemplateApi(id)
-  } catch (e) {
-    const msg =
-      e instanceof Error && e.message ? e.message : t('building.templatePreviewFailed')
-    ElMessage.error(msg)
-  }
-}
 
 function openDetail(row: BuildingRecord) {
   current.value = row
@@ -526,8 +467,6 @@ async function runImportFile(ev: Event) {
 
 function openCreate() {
   editing.value = null
-  void loadTemplateOptions()
-  void loadWhatsappOptions()
   Object.assign(form, {
     name: '',
     address: '',
@@ -539,13 +478,8 @@ function openCreate() {
     fpsId: '',
     bankAccountHolder: '',
     bankAccount: '',
-    whatsappBusinessNumberId: '',
-    whatsappAutoSendEnabled: false,
     chequePaymentBy: '',
     paymentAdvice: '',
-    agreementTemplateId: '',
-    invoiceTemplateId: '',
-    receiptTemplateId: '',
     active: true,
   })
   formVisible.value = true
@@ -553,8 +487,6 @@ function openCreate() {
 
 function openEdit(row: BuildingRecord) {
   editing.value = row
-  void loadTemplateOptions()
-  void loadWhatsappOptions()
   Object.assign(form, {
     name: row.name,
     address: row.address,
@@ -566,16 +498,17 @@ function openEdit(row: BuildingRecord) {
     fpsId: row.fpsId || '',
     bankAccountHolder: row.bankAccountHolder || '',
     bankAccount: row.bankAccount || '',
-    whatsappBusinessNumberId: row.whatsappBusinessNumberId || '',
-    whatsappAutoSendEnabled: !!row.whatsappAutoSendEnabled,
     chequePaymentBy: row.chequePaymentBy || '',
     paymentAdvice: row.paymentAdvice || '',
-    agreementTemplateId: row.agreementTemplateId || '',
-    invoiceTemplateId: row.invoiceTemplateId || '',
-    receiptTemplateId: row.receiptTemplateId || '',
     active: row.active,
   })
   formVisible.value = true
+}
+
+function openNotifyConfig(row: BuildingRecord) {
+  if (!perms.otherSettings) return
+  notifyEditing.value = row
+  notifyFormVisible.value = true
 }
 
 async function toggleActive(row: BuildingRecord) {
@@ -589,6 +522,18 @@ async function toggleActive(row: BuildingRecord) {
   }
 }
 
+async function toggleNotifyEnabled(row: BuildingRecord) {
+  if (!perms.otherSettings) return
+  try {
+    await updateBuildingNotifyConfigApi(row.id, {
+      whatsappAutoSendEnabled: !row.whatsappAutoSendEnabled,
+    })
+    await loadList()
+  } catch {
+    /* interceptor */
+  }
+}
+
 async function saveForm() {
   if (!form.name.trim()) return
   if (!editing.value && !perms.create) {
@@ -597,12 +542,19 @@ async function saveForm() {
   }
   try {
     const payload: BuildingWritePayload = {
-      ...form,
-      agreementTemplateId: form.agreementTemplateId || null,
-      invoiceTemplateId: form.invoiceTemplateId || null,
-      receiptTemplateId: form.receiptTemplateId || null,
-      whatsappBusinessNumberId: form.whatsappBusinessNumberId || null,
-      whatsappAutoSendEnabled: !!form.whatsappAutoSendEnabled,
+      name: form.name,
+      address: form.address,
+      addressEn: form.addressEn,
+      manager: form.manager,
+      managerPhone: form.managerPhone,
+      email: form.email,
+      workingHours: form.workingHours,
+      fpsId: form.fpsId,
+      bankAccountHolder: form.bankAccountHolder,
+      bankAccount: form.bankAccount,
+      chequePaymentBy: form.chequePaymentBy,
+      paymentAdvice: form.paymentAdvice,
+      active: form.active,
     }
     if (editing.value) {
       await updateBuildingApi(editing.value.id, payload)
@@ -695,7 +647,7 @@ async function saveForm() {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${listActionColWidth}`"
+          :key="tableLayoutKey"
           :data="list"
           row-key="id"
           height="100%"
@@ -788,6 +740,33 @@ async function saveForm() {
               <CountListPill
                 :count="(row as BuildingRecord).roomIds.length"
                 @click="openRoomsSide(row as BuildingRecord)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column
+            :width="110"
+            align="center"
+            header-align="center"
+            class-name="col-switch"
+            label-class-name="col-switch"
+          >
+            <template #header>
+              <TableColumnHeader
+                :label="t('building.fields.whatsappEnabled')"
+                filterable
+                sortable
+                :options="whatsappEnabledFilterOptions"
+                :model-value="filters.whatsappAutoSendEnabled || []"
+                :sort-order="sortOrderOf('whatsappAutoSendEnabled')"
+                @update:model-value="(v) => setFilter('whatsappAutoSendEnabled', v)"
+                @update:sort-order="(v) => setSort('whatsappAutoSendEnabled', v)"
+              />
+            </template>
+            <template #default="{ row }">
+              <el-switch
+                :model-value="!!(row as BuildingRecord).whatsappAutoSendEnabled"
+                :disabled="!perms.otherSettings"
+                @change="() => toggleNotifyEnabled(row as BuildingRecord)"
               />
             </template>
           </el-table-column>
@@ -898,6 +877,15 @@ async function saveForm() {
                 >
                   {{ t('common.edit') }}
                 </button>
+                <button
+                  v-if="perms.otherSettings"
+                  v-admin-glow="perms.codes.otherSettings"
+                  type="button"
+                  class="action-pill action-pill--edit"
+                  @click.stop="openNotifyConfig(row as BuildingRecord)"
+                >
+                  {{ t('buildingNotifyConfig.edit') }}
+                </button>
               </div>
             </template>
           </el-table-column>
@@ -992,6 +980,15 @@ async function saveForm() {
           >
             {{ t('common.edit') }}
           </button>
+          <button
+            v-if="perms.otherSettings"
+            v-admin-glow="perms.codes.otherSettings"
+            type="button"
+            class="action-pill action-pill--edit"
+            @click="openNotifyConfig(row)"
+          >
+            {{ t('buildingNotifyConfig.edit') }}
+          </button>
         </div>
       </article>
       <el-empty v-if="!list.length" />
@@ -1070,81 +1067,6 @@ async function saveForm() {
           <el-form-item :label="t('building.fields.paymentAdvice')" class="span-2">
             <el-input v-model="form.paymentAdvice" type="textarea" :rows="2" />
           </el-form-item>
-
-          <div class="form-section">
-            <h3>{{ t('building.sections.whatsapp') }}</h3>
-          </div>
-          <el-form-item :label="t('building.fields.whatsappBusinessNumber')">
-            <el-select
-              v-model="form.whatsappBusinessNumberId"
-              clearable
-              value-on-clear=""
-              filterable
-              class="template-bind-select"
-              :placeholder="t('common.pleaseSelect')"
-            >
-              <el-option
-                v-for="opt in whatsappNumberSelectOptions"
-                :key="opt.id"
-                :label="`${opt.label}（${opt.phoneNumber}）`"
-                :value="opt.id"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item :label="t('building.fields.whatsappTemplatesBound')">
-            <div v-if="(editing?.whatsappTemplates || []).length" class="wa-bound-templates">
-              <div
-                v-for="tpl in editing?.whatsappTemplates || []"
-                :key="tpl.id"
-                class="wa-bound-templates__row"
-              >
-                <span class="wa-bound-templates__cat">{{ tpl.categoryLabel }}</span>
-                <span class="wa-bound-templates__name">{{ tpl.label }}（{{ tpl.templateName }}）</span>
-              </div>
-            </div>
-            <p v-else class="wa-bound-templates__empty">{{ t('building.whatsappTemplatesBoundEmpty') }}</p>
-          </el-form-item>
-          <el-form-item :label="t('building.fields.whatsappAutoSendEnabled')">
-            <el-switch v-model="form.whatsappAutoSendEnabled" />
-          </el-form-item>
-
-          <div class="form-section">
-            <h3 class="form-section-title-with-tip">
-              {{ t('building.sections.templates') }}
-              <el-tooltip :content="t('building.templateBindHint')" placement="top">
-                <el-icon class="form-label-tip" :size="14"><QuestionFilled /></el-icon>
-              </el-tooltip>
-            </h3>
-          </div>
-          <el-form-item
-            v-for="slot in TEMPLATE_SLOTS"
-            :key="slot.type"
-            :label="t(slot.label)"
-            class="span-2"
-          >
-            <div class="template-bind-row">
-              <el-select
-                v-model="form[slot.formKey]"
-                clearable value-on-clear=""
-                filterable
-                class="template-bind-select"
-                :placeholder="t('building.chooseTemplate')"
-              >
-                <el-option
-                  v-for="opt in templatesOf(slot.type)"
-                  :key="opt.id"
-                  :label="`${opt.name}（${opt.fileName}）`"
-                  :value="opt.id"
-                />
-              </el-select>
-              <el-button
-                :disabled="!form[slot.formKey]"
-                @click="onPreviewSelectedTemplate(slot.type)"
-              >
-                {{ t('building.templatePreviewHint') }}
-              </el-button>
-            </div>
-          </el-form-item>
         </div>
       </el-form>
       <template #footer>
@@ -1152,6 +1074,12 @@ async function saveForm() {
         <el-button type="primary" @click="saveForm">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
+
+    <BuildingNotifyConfigDialog
+      v-model="notifyFormVisible"
+      :building="notifyEditing"
+      @saved="() => void loadList()"
+    />
 
     <ImportProgressDialog
       v-model="importState.visible"
@@ -1197,56 +1125,9 @@ async function saveForm() {
   line-height: 1.2;
 }
 
-.form-section-title-with-tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.form-label-tip {
-  color: var(--lb-muted, #666);
-  cursor: help;
-  vertical-align: middle;
-  flex-shrink: 0;
-}
-
-.template-bind-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.building-form :deep(.el-form-item.span-2 > .el-form-item__content) {
+  display: block;
   width: 100%;
 }
 
-.template-bind-select {
-  flex: 1;
-  min-width: 0;
-}
-
-.wa-bound-templates {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 100%;
-}
-
-.wa-bound-templates__row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 0.9rem;
-  line-height: 1.35;
-  color: #2f3d36;
-}
-
-.wa-bound-templates__cat {
-  font-weight: 650;
-  color: var(--lb-brand, #0f4a32);
-}
-
-.wa-bound-templates__empty {
-  margin: 0;
-  font-size: 0.88rem;
-  color: #7a8a82;
-  line-height: 1.4;
-}
 </style>

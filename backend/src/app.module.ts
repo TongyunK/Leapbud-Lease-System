@@ -31,13 +31,18 @@ import { SystemSettingsModule } from './system-settings/system-settings.module';
 import { WhatsappBusinessNumbersModule } from './whatsapp-business-numbers/whatsapp-business-numbers.module';
 import { WhatsappTemplatesModule } from './whatsapp-templates/whatsapp-templates.module';
 import { WhatsappTemplateCategoriesModule } from './whatsapp-template-categories/whatsapp-template-categories.module';
+import { WhatsappSendModule } from './whatsapp-send/whatsapp-send.module';
 import { ScheduledJobsModule } from './scheduled-jobs/scheduled-jobs.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { UploadsModule } from './uploads/uploads.module';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      // 明确从 backend 工作目录加载；改 .env 后须重启进程才会生效
+      envFilePath: ['.env', '../.env'],
+    }),
     PrismaModule,
     BuildingAccessModule,
     HealthModule,
@@ -53,6 +58,7 @@ import { UploadsModule } from './uploads/uploads.module';
     WhatsappBusinessNumbersModule,
     WhatsappTemplatesModule,
     WhatsappTemplateCategoriesModule,
+    WhatsappSendModule,
     CustomersModule,
     OccupantsModule,
     CustomerRequirementsModule,

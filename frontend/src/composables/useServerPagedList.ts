@@ -87,15 +87,23 @@ export function useServerPagedList<T, Q extends { page?: number; pageSize?: numb
     loading.value = true
     await paintLoadingFrame()
     try {
+      // 双 rAF 等待期间若已有更新的 loadList，跳过本轮请求
+      if (seq !== loadSeq) return
       const { data } = await options.fetchPage(buildListQuery())
       if (seq !== loadSeq) return
-      list.value = data.items
-      total.value = data.total
-      const maxPage = Math.max(1, Math.ceil(data.total / pageSize.value) || 1)
+      list.value = data.items ?? []
+      total.value = data.total ?? 0
+      const maxPage = Math.max(1, Math.ceil(total.value / pageSize.value) || 1)
       if (page.value > maxPage) {
         suppressWatch = true
         page.value = maxPage
         suppressWatch = false
+      }
+    } catch {
+      if (seq === loadSeq) {
+        // 请求失败时清空，错误提示由 axios interceptor 处理
+        list.value = []
+        total.value = 0
       }
     } finally {
       const wait = LIST_MIN_LOADING_MS - (Date.now() - started)

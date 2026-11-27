@@ -10,7 +10,13 @@ export type PermissionAction =
   | 'purge'
   | 'batchPurge'
   /** 手动解除登录锁定（用户管理） */
-  | 'unlock';
+  | 'unlock'
+  /** 大廈列表「其他設置」（列印模板 + WhatsApp） */
+  | 'otherSettings'
+  /** 发票页头「WhatsApp 測發」 */
+  | 'whatsappTest'
+  /** 发票行内「發送」（正式发送） */
+  | 'send';
 
 export type PermissionModuleDef = {
   module: string;
@@ -56,7 +62,8 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   { module: 'documentTemplates', moduleName: '列印模板', sortOrder: 240, defaultGrant: false },
   { module: 'numberingRules', moduleName: '自動編號', sortOrder: 250, defaultGrant: false },
   { module: 'systemSettings', moduleName: '系統設置', sortOrder: 255, defaultGrant: false },
-  { module: 'scheduledJobs', moduleName: '定時任務', sortOrder: 256, defaultGrant: false },
+  { module: 'scheduledJobs', moduleName: '自動任務', sortOrder: 256, defaultGrant: false },
+  { module: 'whatsappSendLogs', moduleName: 'WhatsApp 發送記錄', sortOrder: 257, defaultGrant: false },
   { module: 'users', moduleName: '用戶', sortOrder: 260, defaultGrant: false },
   { module: 'roles', moduleName: '角色', sortOrder: 270, defaultGrant: false },
   { module: 'menus', moduleName: '菜單', sortOrder: 280, defaultGrant: false },
@@ -71,6 +78,9 @@ const ACTION_LABEL: Record<PermissionAction, string> = {
   purge: '刪除',
   batchPurge: '批量刪除',
   unlock: '解鎖',
+  otherSettings: '其他設置',
+  whatsappTest: 'WhatsApp 測發',
+  send: '發送',
 };
 
 /** 个别模块动作文案（权限码不变；客户需求：跟进/取消；物理删除用 purge） */
@@ -91,6 +101,16 @@ const ACTION_LABEL_BY_MODULE: Partial<Record<string, Partial<Record<PermissionAc
   scheduledJobs: {
     update: '編輯/運行',
   },
+  whatsappSendLogs: {
+    update: '檢索',
+  },
+  buildings: {
+    otherSettings: '其他設置',
+  },
+  invoices: {
+    whatsappTest: 'WhatsApp 測發',
+    send: '發送',
+  },
 };
 
 /** 全模块标准动作（不含仅个别模块需要的 purge） */
@@ -106,6 +126,8 @@ const ACTIONS: PermissionAction[] = [
 const EXTRA_MODULE_ACTIONS: Partial<Record<string, PermissionAction[]>> = {
   customerRequirements: ['purge', 'batchPurge'],
   users: ['unlock'],
+  buildings: ['otherSettings'],
+  invoices: ['whatsappTest', 'send'],
 };
 
 function actionLabel(module: string, action: PermissionAction): string {

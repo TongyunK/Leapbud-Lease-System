@@ -272,3 +272,17 @@ export function invoiceBillingKindTone(billingKind: string | null | undefined): 
   if (key === 'auto' || key === 'deposit' || key === 'rent') return 'idle'
   return 'signing'
 }
+
+/** WhatsApp 發送記錄狀態色 */
+const WHATSAPP_SEND_LOG_STATUS_TONES: Record<string, StatusTone> = {
+  accepted: 'leasing',
+  sent: 'leasing',
+  delivered: 'idle',
+  read: 'idle',
+  failed: 'terminating',
+}
+
+export function whatsappSendLogStatusTone(status: string | null | undefined): StatusTone {
+  const key = (status || '').trim().toLowerCase()
+  return WHATSAPP_SEND_LOG_STATUS_TONES[key] || 'neutral'
+}

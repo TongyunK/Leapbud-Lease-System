@@ -8,6 +8,8 @@ import { useIsMobile } from '@/composables/useMediaQuery'
 import AuditDetailSection from '@/components/AuditDetailSection.vue'
 import CountListPill from '@/components/CountListPill.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
+import BuildingWhatsappBoundTemplates from '@/components/BuildingWhatsappBoundTemplates.vue'
+import { formatWhatsappPhoneDisplay } from '@/utils/whatsappPhone'
 
 const visible = defineModel<boolean>({ default: false })
 
@@ -134,7 +136,9 @@ async function onPreviewTemplate(id?: string | null) {
           </div>
           <div>
             <dt>{{ t('building.fields.active') }}</dt>
-            <dd>{{ building.active ? t('user.status.active') : t('user.status.disabled') }}</dd>
+            <dd>
+              <el-switch :model-value="!!building.active" disabled />
+            </dd>
           </div>
         </dl>
       </section>
@@ -161,49 +165,6 @@ async function onPreviewTemplate(id?: string | null) {
           <div>
             <dt>{{ t('building.fields.paymentAdvice') }}</dt>
             <dd>{{ dash(building.paymentAdvice) }}</dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="detail-section">
-        <h3>{{ t('building.sections.whatsapp') }}</h3>
-        <dl class="detail-grid">
-          <div>
-            <dt>{{ t('building.fields.whatsappBusinessNumber') }}</dt>
-            <dd>
-              {{
-                building.whatsappBusinessNumberLabel || building.whatsappBusinessPhoneNumber
-                  ? `${building.whatsappBusinessNumberLabel || '—'}${
-                      building.whatsappBusinessPhoneNumber
-                        ? `（${building.whatsappBusinessPhoneNumber}）`
-                        : ''
-                    }`
-                  : '—'
-              }}
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t('building.fields.whatsappTemplatesBound') }}</dt>
-            <dd>
-              <template v-if="(building.whatsappTemplates || []).length">
-                <div
-                  v-for="tpl in building.whatsappTemplates"
-                  :key="tpl.id"
-                  class="wa-bound-templates__row"
-                >
-                  {{ tpl.categoryLabel }}：{{ tpl.label }}（{{ tpl.templateName }}）
-                </div>
-              </template>
-              <template v-else>—</template>
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t('building.fields.whatsappAutoSendEnabled') }}</dt>
-            <dd>
-              {{
-                building.whatsappAutoSendEnabled ? t('common.yes') : t('common.no')
-              }}
-            </dd>
           </div>
         </dl>
       </section>
@@ -262,6 +223,44 @@ async function onPreviewTemplate(id?: string | null) {
         </dl>
       </section>
 
+      <section class="detail-section">
+        <h3>{{ t('building.whatsappNotifySection') }}</h3>
+        <dl class="detail-grid">
+          <div class="detail-span-2">
+            <dt>{{ t('building.fields.whatsappAutoSendEnabled') }}</dt>
+            <dd class="wa-detail-master">
+              <el-switch :model-value="!!building.whatsappAutoSendEnabled" disabled />
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="detail-section">
+        <h3>{{ t('building.sections.whatsapp') }}</h3>
+        <dl class="detail-grid">
+          <div>
+            <dt>{{ t('building.fields.whatsappBusinessNumber') }}</dt>
+            <dd>
+              {{
+                building.whatsappBusinessNumberLabel || building.whatsappBusinessPhoneNumber
+                  ? `${building.whatsappBusinessNumberLabel || '—'}${
+                      building.whatsappBusinessPhoneNumber
+                        ? `（${formatWhatsappPhoneDisplay(building.whatsappBusinessPhoneNumber)}）`
+                        : ''
+                    }`
+                  : '—'
+              }}
+            </dd>
+          </div>
+          <div class="detail-span-2">
+            <dt>{{ t('building.fields.whatsappTemplatesBound') }}</dt>
+            <dd>
+              <BuildingWhatsappBoundTemplates :templates="building.whatsappTemplates || []" />
+            </dd>
+          </div>
+        </dl>
+      </section>
+
       <AuditDetailSection
         :created-by="building.createdBy"
         :created-at="building.createdAt"
@@ -297,5 +296,10 @@ async function onPreviewTemplate(id?: string | null) {
 .template-preview-link:disabled {
   cursor: wait;
   opacity: 0.7;
+}
+
+.wa-detail-master {
+  display: flex;
+  align-items: center;
 }
 </style>

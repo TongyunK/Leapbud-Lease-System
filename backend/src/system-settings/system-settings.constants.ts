@@ -233,12 +233,183 @@ export type MailSmtpConfigView = Omit<MailSmtpConfig, 'password'> & {
   password: string
 }
 
+/**
+ * WhatsApp Cloud API／网关凭证与 Webhook（一键一值；敏感字段入库加密）
+ * - api_token：Access Token／API Key
+ * - webhook_callback_url：Webhook 回调 URL／路径（明文；可从 Meta／网关复制）
+ * - webhook_verify_token：Meta Webhook 验证令牌（hub.verify_token）
+ * - webhook_app_secret：Meta App Secret（校验 X-Hub-Signature-256）
+ */
+export const SETTING_WHATSAPP_API_TOKEN = 'whatsapp_api_token'
+/** YCloud／网关发送接口完整 URL，对应环境变量 YCLOUD_API_URL（兼容旧 YCLOUD_API_BASE） */
+export const SETTING_WHATSAPP_YCLOUD_API_URL = 'whatsapp_ycloud_api_url'
+/** @deprecated 已迁移为 SETTING_WHATSAPP_YCLOUD_API_URL */
+export const SETTING_WHATSAPP_YCLOUD_API_BASE = SETTING_WHATSAPP_YCLOUD_API_URL
+export const SETTING_WHATSAPP_WEBHOOK_CALLBACK_URL = 'whatsapp_webhook_callback_url'
+export const SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN = 'whatsapp_webhook_verify_token'
+export const SETTING_WHATSAPP_WEBHOOK_APP_SECRET = 'whatsapp_webhook_app_secret'
+/** 公网文件根：WhatsApp 附件归档 URL = {base}/files/whatsapp-send/... */
+export const SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL = 'whatsapp_public_file_base_url'
+
+/** Webhook 回调默认路径（含全局 api 前缀；可被设置覆盖） */
+export const WHATSAPP_WEBHOOK_CALLBACK_PATH = '/api/whatsapp/webhook'
+
+/** YCloud 默认完整发送 URL（sendDirectly） */
+export const DEFAULT_YCLOUD_API_URL =
+  'https://api.ycloud.com/v2/whatsapp/messages/sendDirectly'
+/** @deprecated 使用 DEFAULT_YCLOUD_API_URL */
+export const DEFAULT_YCLOUD_API_BASE = DEFAULT_YCLOUD_API_URL
+
+export const WHATSAPP_SETTING_KEYS = [
+  SETTING_WHATSAPP_YCLOUD_API_URL,
+  SETTING_WHATSAPP_API_TOKEN,
+  SETTING_WHATSAPP_WEBHOOK_CALLBACK_URL,
+  SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN,
+  SETTING_WHATSAPP_WEBHOOK_APP_SECRET,
+  SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL,
+] as const
+
+export type WhatsappApiConfig = {
+  /** YCloud／网关发送接口完整 URL（明文） */
+  ycloudApiUrl: string
+  /** API 密钥／Access Token（库内可能为 enc:v1 密文） */
+  apiToken: string
+  /** Webhook 回调 URL／路径（明文） */
+  webhookCallbackUrl: string
+  /** Webhook Verify Token（库内可能为 enc:v1 密文） */
+  webhookVerifyToken: string
+  /** Meta App Secret（库内可能为 enc:v1 密文） */
+  webhookAppSecret: string
+  /** 公网站点根（无尾斜杠），供 WhatsApp 拉取归档 PDF；明文 */
+  publicFileBaseUrl: string
+}
+
+export type WhatsappApiConfigView = {
+  /** YCloud／网关发送接口完整 URL */
+  ycloudApiUrl: string
+  /** 是否已配置 API 密钥 */
+  hasApiToken: boolean
+  /** 解密后的明文（未配置则为空）；保存时留空或 ******** 表示不改 */
+  apiToken: string
+  /** Webhook 回调 URL／路径（可编辑） */
+  webhookCallbackUrl: string
+  /** 是否已配置 Webhook Verify Token */
+  hasWebhookVerifyToken: boolean
+  /** 解密后的 Verify Token 明文 */
+  webhookVerifyToken: string
+  /** 是否已配置 App Secret */
+  hasWebhookAppSecret: boolean
+  /** 解密后的 App Secret 明文 */
+  webhookAppSecret: string
+  /** 公网文件根 URL */
+  publicFileBaseUrl: string
+}
+
+export const DEFAULT_WHATSAPP_API: WhatsappApiConfig = {
+  ycloudApiUrl: DEFAULT_YCLOUD_API_URL,
+  apiToken: '',
+  webhookCallbackUrl: WHATSAPP_WEBHOOK_CALLBACK_PATH,
+  webhookVerifyToken: '',
+  webhookAppSecret: '',
+  publicFileBaseUrl: '',
+}
+
+/** 规范化公网根／API URL：去空白与尾斜杠 */
+export function normalizePublicFileBaseUrl(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+}
+
+/**
+ * 规范化 YCloud 发送完整 URL；空则回默认。
+ * 兼容旧「仅 Base」写法：自动补 `/whatsapp/messages/sendDirectly`。
+ */
+export function normalizeYCloudApiUrl(raw: string | null | undefined): string {
+  let v = normalizePublicFileBaseUrl(raw)
+  if (!v) return DEFAULT_YCLOUD_API_URL
+  if (/\/whatsapp\/messages\/sendDirectly$/i.test(v)) return v
+  if (/\/whatsapp\/messages$/i.test(v)) return `${v}/sendDirectly`
+  return `${v}/whatsapp/messages/sendDirectly`
+}
+
+/** @deprecated 使用 normalizeYCloudApiUrl */
+export function normalizeYCloudApiBase(raw: string | null | undefined): string {
+  return normalizeYCloudApiUrl(raw)
+}
+
+/** 由发送 URL 推导 messages 集合路径（enqueue／retrieve） */
+export function ycloudMessagesCollectionUrl(sendUrl: string): string {
+  const v = normalizeYCloudApiUrl(sendUrl)
+  if (v.endsWith('/sendDirectly')) return v.slice(0, -'/sendDirectly'.length)
+  return v
+}
+
+export const WHATSAPP_SETTING_META: Record<
+  (typeof WHATSAPP_SETTING_KEYS)[number],
+  { label: string; remark: string; sortOrder: number; defaultValue: string }
+> = {
+  [SETTING_WHATSAPP_YCLOUD_API_URL]: {
+    label: 'YCloud API URL',
+    remark:
+      'YCloud／WhatsApp 发送接口完整 URL，默认 https://api.ycloud.com/v2/whatsapp/messages/sendDirectly。留空恢复默认；未配置时可回退环境变量 YCLOUD_API_URL（或旧 YCLOUD_API_BASE）',
+    sortOrder: 59,
+    defaultValue: DEFAULT_YCLOUD_API_URL,
+  },
+  [SETTING_WHATSAPP_API_TOKEN]: {
+    label: 'WhatsApp API 密钥',
+    remark: 'WhatsApp Cloud API Access Token／网关 API Key；入库加密（enc:v1）；仅在系统设置中维护',
+    sortOrder: 60,
+    defaultValue: '',
+  },
+  [SETTING_WHATSAPP_WEBHOOK_CALLBACK_URL]: {
+    label: 'WhatsApp Webhook 回调 URL',
+    remark: 'Webhook 回调完整 HTTPS 网址或路径；可从 Meta／网关后台复制；明文存储',
+    sortOrder: 61,
+    defaultValue: WHATSAPP_WEBHOOK_CALLBACK_PATH,
+  },
+  [SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN]: {
+    label: 'WhatsApp Webhook Verify Token',
+    remark: 'Meta 开发者后台 Webhook 校验令牌（hub.verify_token）；入库加密（enc:v1）',
+    sortOrder: 62,
+    defaultValue: '',
+  },
+  [SETTING_WHATSAPP_WEBHOOK_APP_SECRET]: {
+    label: 'WhatsApp Webhook App Secret',
+    remark: 'Meta App Secret，用于校验 Webhook 请求签名（X-Hub-Signature-256）；入库加密（enc:v1）',
+    sortOrder: 63,
+    defaultValue: '',
+  },
+  [SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL]: {
+    label: 'WhatsApp 公网文件根',
+    remark:
+      '对外可访问的站点根（无尾斜杠），如 https://erp.example.com；发送附件归档为 {根}/files/whatsapp-send/... 供渠道拉取。未填时可回退环境变量 PUBLIC_FILE_BASE_URL',
+    sortOrder: 64,
+    defaultValue: '',
+  },
+}
+
+export function whatsappApiFromValueMap(
+  map: Record<string, string | undefined | null>,
+): WhatsappApiConfig {
+  const callbackRaw = String(map[SETTING_WHATSAPP_WEBHOOK_CALLBACK_URL] ?? '').trim()
+  return {
+    ycloudApiUrl: normalizeYCloudApiUrl(map[SETTING_WHATSAPP_YCLOUD_API_URL]),
+    apiToken: String(map[SETTING_WHATSAPP_API_TOKEN] ?? ''),
+    webhookCallbackUrl: callbackRaw || WHATSAPP_WEBHOOK_CALLBACK_PATH,
+    webhookVerifyToken: String(map[SETTING_WHATSAPP_WEBHOOK_VERIFY_TOKEN] ?? ''),
+    webhookAppSecret: String(map[SETTING_WHATSAPP_WEBHOOK_APP_SECRET] ?? ''),
+    publicFileBaseUrl: normalizePublicFileBaseUrl(map[SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL]),
+  }
+}
+
 export type SystemSettingKey =
   | typeof SETTING_RENT_INVOICE_LEAD_DAYS
   | typeof SETTING_CONTRACT_EXPIRING_SOON
   | (typeof MAIL_SETTING_KEYS)[number]
   | (typeof BRAND_SETTING_KEYS)[number]
   | (typeof LOGIN_SETTING_KEYS)[number]
+  | (typeof WHATSAPP_SETTING_KEYS)[number]
 
 /** 从 key→value 映射拼装邮件配置（password 为库内原值，可能是 enc:v1 密文） */
 export function mailSmtpFromValueMap(

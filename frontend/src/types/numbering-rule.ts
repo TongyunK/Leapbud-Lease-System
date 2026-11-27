@@ -9,6 +9,7 @@ export type NumberingBizKey =
   | 'refundOrder'
   | 'cashFlow'
   | 'receivableWriteoff'
+  | 'whatsappSend'
 
 export type NumberingResetCycle = 'none' | 'daily' | 'monthly' | 'yearly'
 

@@ -10,6 +10,7 @@ import { useRelatedAmountStats } from '@/composables/useRelatedTableAmountSummar
 import RelatedAmountStatsBar from '@/components/RelatedAmountStatsBar.vue'
 import TablePagination from '@/components/TablePagination.vue'
 import { formatMoney } from '@/utils/format'
+import { formatInvoiceRemark } from '@/utils/invoiceRemark'
 import { useTableColWidth } from '@/composables/useTableColWidth'
 
 const visible = defineModel<boolean>({ default: false })
@@ -170,7 +171,7 @@ function onRowClick(row: InvoiceServiceDetailListRecord, column?: { type?: strin
             :min-width="textColW(t('invoiceServiceDetail.fields.description'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ row.description || '—' }}</template>
+            <template #default="{ row }">{{ formatInvoiceRemark(row.description, t) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :label="t('invoiceServiceDetail.fields.quantity')"

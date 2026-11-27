@@ -21,9 +21,11 @@ import { actorLabelsOrEmpty } from '../common/audit';
 import { runBatchRemove } from '../common/batch-delete';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import {
+  BuildingWhatsappCategoryTemplateDto,
   CreateBuildingDto,
   ImportBuildingsDto,
   UpdateBuildingDto,
+  UpdateBuildingNotifyConfigDto,
 } from './dto/building.dto';
 
 function s(v?: string | null) {
@@ -72,6 +74,81 @@ export class BuildingsService {
    * - 已绑定停用项：允许保留（currentId 相同）
    * - 新选：仅允许 active
    */
+  /** 同步大厦按分类选择的 WhatsApp 发送模板（已绑定停用项可保留） */
+  private async syncWhatsappCategoryTemplates(
+    buildingId: string,
+    items: BuildingWhatsappCategoryTemplateDto[] | undefined,
+    tx?: Prisma.TransactionClient,
+  ) {
+    if (items === undefined) return
+    const db = tx || this.prisma
+    const normalized = (items || [])
+      .map((it) => ({
+        categoryId: s(it.categoryId),
+        templateId: s(it.templateId || '') || null,
+      }))
+      .filter((it) => !!it.categoryId)
+
+    const categoryIds = [...new Set(normalized.map((it) => it.categoryId))]
+    if (categoryIds.length !== normalized.length) {
+      throw new BadRequestException('WhatsApp 模板分类不可重复')
+    }
+
+    if (categoryIds.length) {
+      const cats = await db.whatsappTemplateCategory.findMany({
+        where: { id: { in: categoryIds } },
+        select: { id: true },
+      })
+      if (cats.length !== categoryIds.length) {
+        throw new BadRequestException('存在无效的 WhatsApp 模板分类')
+      }
+    }
+
+    const existingLinks = await db.buildingWhatsappCategoryTemplate.findMany({
+      where: { buildingId },
+      select: { categoryId: true, templateId: true },
+    })
+    const currentByCategory = new Map(
+      existingLinks.map((l) => [l.categoryId, l.templateId] as const),
+    )
+
+    const withTemplate = normalized.filter((it) => !!it.templateId) as Array<{
+      categoryId: string
+      templateId: string
+    }>
+    if (withTemplate.length) {
+      const templates = await db.whatsappTemplate.findMany({
+        where: { id: { in: withTemplate.map((it) => it.templateId) } },
+        select: { id: true, categoryId: true, active: true, label: true },
+      })
+      const byId = new Map(templates.map((t) => [t.id, t]))
+      for (const it of withTemplate) {
+        const tpl = byId.get(it.templateId)
+        if (!tpl) throw new BadRequestException(`发送模板不存在：${it.templateId}`)
+        if (tpl.categoryId !== it.categoryId) {
+          throw new BadRequestException(
+            `模板「${tpl.label}」不属于所选分类，请重新选择`,
+          )
+        }
+        const keepCurrent = currentByCategory.get(it.categoryId) === it.templateId
+        if (!tpl.active && !keepCurrent) {
+          throw new BadRequestException(`模板「${tpl.label}」已停用，请另选`)
+        }
+      }
+    }
+
+    await db.buildingWhatsappCategoryTemplate.deleteMany({ where: { buildingId } })
+    if (withTemplate.length) {
+      await db.buildingWhatsappCategoryTemplate.createMany({
+        data: withTemplate.map((it) => ({
+          buildingId,
+          categoryId: it.categoryId,
+          templateId: it.templateId,
+        })),
+      })
+    }
+  }
+
   private async assertWhatsappBusinessNumberId(
     id: string | null | undefined,
     currentId?: string | null,
@@ -93,6 +170,7 @@ export class BuildingsService {
     names?: string[];
     managers?: string[];
     active?: string[];
+    whatsappAutoSendEnabled?: string[];
     createdBys?: string[];
     updatedBys?: string[];
     createdAtEmpty?: boolean;
@@ -136,6 +214,7 @@ export class BuildingsService {
     names?: string[];
     managers?: string[];
     active?: string[];
+    whatsappAutoSendEnabled?: string[];
     createdBys?: string[];
     updatedBys?: string[];
     createdAtEmpty?: boolean;
@@ -155,6 +234,13 @@ export class BuildingsService {
       where.active = activeVals[0] === 'true';
     } else if (!activeVals.length && params.activeOnly) {
       where.active = true;
+    }
+
+    const waVals = (params.whatsappAutoSendEnabled || [])
+      .map((v) => s(v).toLowerCase())
+      .filter((v) => v === 'true' || v === 'false');
+    if (waVals.length === 1) {
+      where.whatsappAutoSendEnabled = waVals[0] === 'true';
     }
 
     const nameClause = stringFieldInOrEmpty('name', params.names);
@@ -224,6 +310,9 @@ export class BuildingsService {
       ];
     }
     if (key === 'active') return [{ active: dir }, { name: 'asc' }];
+    if (key === 'whatsappAutoSendEnabled') {
+      return [{ whatsappAutoSendEnabled: dir }, { name: 'asc' }];
+    }
     return [{ name: 'asc' }];
   }
 
@@ -241,100 +330,135 @@ export class BuildingsService {
     const name = s(dto.name);
     if (!name) throw new BadRequestException('name is required');
     const actorId = actor || null;
-    const agreementTemplateId = await this.assertTemplateId(
-      dto.agreementTemplateId,
-      DocumentTemplateType.agreement,
-    );
-    const invoiceTemplateId = await this.assertTemplateId(
-      dto.invoiceTemplateId,
-      DocumentTemplateType.invoice,
-    );
-    const receiptTemplateId = await this.assertTemplateId(
-      dto.receiptTemplateId,
-      DocumentTemplateType.receipt,
-    );
-    const whatsappBusinessNumberId = await this.assertWhatsappBusinessNumberId(
-      dto.whatsappBusinessNumberId,
-    );
-
-    const row = await this.prisma.building.create({
-      data: {
-        name,
-        address: s(dto.address),
-        addressEn: s(dto.addressEn),
-        manager: s(dto.manager),
-        managerPhone: s(dto.managerPhone),
-        email: s(dto.email),
-        workingHours: s(dto.workingHours),
-        fpsId: s(dto.fpsId) || null,
-        bankAccountHolder: s(dto.bankAccountHolder) || null,
-        bankAccount: s(dto.bankAccount) || null,
-        chequePaymentBy: s(dto.chequePaymentBy) || null,
-        paymentAdvice: s(dto.paymentAdvice) || null,
-        agreementTemplateId: agreementTemplateId ?? null,
-        invoiceTemplateId: invoiceTemplateId ?? null,
-        receiptTemplateId: receiptTemplateId ?? null,
-        whatsappBusinessNumberId: whatsappBusinessNumberId ?? null,
-        whatsappAutoSendEnabled: dto.whatsappAutoSendEnabled === true,
-        active: dto.active !== undefined ? !!dto.active : true,
-        createdById: actorId,
-        updatedById: actorId,
-      },
-      include: buildingListInclude,
-    });
+    // 列印／WhatsApp 仅经 updateNotifyConfig 写入；此处落安全默认值
+    const row = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.building.create({
+        data: {
+          name,
+          address: s(dto.address),
+          addressEn: s(dto.addressEn),
+          manager: s(dto.manager),
+          managerPhone: s(dto.managerPhone),
+          email: s(dto.email),
+          workingHours: s(dto.workingHours),
+          fpsId: s(dto.fpsId) || null,
+          bankAccountHolder: s(dto.bankAccountHolder) || null,
+          bankAccount: s(dto.bankAccount) || null,
+          chequePaymentBy: s(dto.chequePaymentBy) || null,
+          paymentAdvice: s(dto.paymentAdvice) || null,
+          agreementTemplateId: null,
+          invoiceTemplateId: null,
+          receiptTemplateId: null,
+          whatsappBusinessNumberId: null,
+          whatsappAutoSendEnabled: false,
+          whatsappReceiptConfirmEnabled: true,
+          whatsappMonthlyInvoiceEnabled: true,
+          whatsappPaymentReminderEnabled: true,
+          whatsappLateFeeEnabled: false,
+          active: dto.active !== undefined ? !!dto.active : true,
+          createdById: actorId,
+          updatedById: actorId,
+        },
+      })
+      return tx.building.findUniqueOrThrow({
+        where: { id: created.id },
+        include: buildingListInclude,
+      })
+    })
     return toBuildingDto(row);
   }
 
   async update(id: string, dto: UpdateBuildingDto, actor = '') {
     const existing = await this.prisma.building.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Building ${id} not found`);
+    // 通知配置字段一律忽略（防绕过专页）；仅更新基本／财务
+    const row = await this.prisma.$transaction(async (tx) => {
+      await tx.building.update({
+        where: { id },
+        data: {
+          name: dto.name !== undefined ? s(dto.name) : undefined,
+          address: dto.address !== undefined ? s(dto.address) : undefined,
+          addressEn: dto.addressEn !== undefined ? s(dto.addressEn) : undefined,
+          manager: dto.manager !== undefined ? s(dto.manager) : undefined,
+          managerPhone: dto.managerPhone !== undefined ? s(dto.managerPhone) : undefined,
+          email: dto.email !== undefined ? s(dto.email) : undefined,
+          workingHours: dto.workingHours !== undefined ? s(dto.workingHours) : undefined,
+          fpsId: dto.fpsId !== undefined ? s(dto.fpsId) || null : undefined,
+          bankAccountHolder:
+            dto.bankAccountHolder !== undefined ? s(dto.bankAccountHolder) || null : undefined,
+          bankAccount: dto.bankAccount !== undefined ? s(dto.bankAccount) || null : undefined,
+          chequePaymentBy:
+            dto.chequePaymentBy !== undefined ? s(dto.chequePaymentBy) || null : undefined,
+          paymentAdvice: dto.paymentAdvice !== undefined ? s(dto.paymentAdvice) || null : undefined,
+          active: dto.active,
+          ...(actor ? { updatedById: actor } : {}),
+        },
+      })
+      return tx.building.findUniqueOrThrow({
+        where: { id },
+        include: buildingListInclude,
+      })
+    })
+    return toBuildingDto(row);
+  }
+
+  /** 列印模板 + WhatsApp 发送配置（buildings:otherSettings） */
+  async updateNotifyConfig(id: string, dto: UpdateBuildingNotifyConfigDto, actor = '') {
+    const existing = await this.prisma.building.findUnique({ where: { id } })
+    if (!existing) throw new NotFoundException(`Building ${id} not found`)
+    await this.access.assertBuildingId(id)
 
     const agreementTemplateId = await this.assertTemplateId(
       dto.agreementTemplateId,
       DocumentTemplateType.agreement,
-    );
+    )
     const invoiceTemplateId = await this.assertTemplateId(
       dto.invoiceTemplateId,
       DocumentTemplateType.invoice,
-    );
+    )
     const receiptTemplateId = await this.assertTemplateId(
       dto.receiptTemplateId,
       DocumentTemplateType.receipt,
-    );
+    )
     const whatsappBusinessNumberId = await this.assertWhatsappBusinessNumberId(
       dto.whatsappBusinessNumberId,
       existing.whatsappBusinessNumberId,
-    );
+    )
 
-    const row = await this.prisma.building.update({
-      where: { id },
-      data: {
-        name: dto.name !== undefined ? s(dto.name) : undefined,
-        address: dto.address !== undefined ? s(dto.address) : undefined,
-        addressEn: dto.addressEn !== undefined ? s(dto.addressEn) : undefined,
-        manager: dto.manager !== undefined ? s(dto.manager) : undefined,
-        managerPhone: dto.managerPhone !== undefined ? s(dto.managerPhone) : undefined,
-        email: dto.email !== undefined ? s(dto.email) : undefined,
-        workingHours: dto.workingHours !== undefined ? s(dto.workingHours) : undefined,
-        fpsId: dto.fpsId !== undefined ? s(dto.fpsId) || null : undefined,
-        bankAccountHolder:
-          dto.bankAccountHolder !== undefined ? s(dto.bankAccountHolder) || null : undefined,
-        bankAccount: dto.bankAccount !== undefined ? s(dto.bankAccount) || null : undefined,
-        chequePaymentBy:
-          dto.chequePaymentBy !== undefined ? s(dto.chequePaymentBy) || null : undefined,
-        paymentAdvice: dto.paymentAdvice !== undefined ? s(dto.paymentAdvice) || null : undefined,
-        ...(agreementTemplateId !== undefined ? { agreementTemplateId } : {}),
-        ...(invoiceTemplateId !== undefined ? { invoiceTemplateId } : {}),
-        ...(receiptTemplateId !== undefined ? { receiptTemplateId } : {}),
-        ...(whatsappBusinessNumberId !== undefined ? { whatsappBusinessNumberId } : {}),
-        whatsappAutoSendEnabled:
-          dto.whatsappAutoSendEnabled !== undefined ? !!dto.whatsappAutoSendEnabled : undefined,
-        active: dto.active,
-        ...(actor ? { updatedById: actor } : {}),
-      },
-      include: buildingListInclude,
-    });
-    return toBuildingDto(row);
+    const row = await this.prisma.$transaction(async (tx) => {
+      await tx.building.update({
+        where: { id },
+        data: {
+          ...(agreementTemplateId !== undefined ? { agreementTemplateId } : {}),
+          ...(invoiceTemplateId !== undefined ? { invoiceTemplateId } : {}),
+          ...(receiptTemplateId !== undefined ? { receiptTemplateId } : {}),
+          ...(whatsappBusinessNumberId !== undefined ? { whatsappBusinessNumberId } : {}),
+          whatsappAutoSendEnabled:
+            dto.whatsappAutoSendEnabled !== undefined ? !!dto.whatsappAutoSendEnabled : undefined,
+          whatsappReceiptConfirmEnabled:
+            dto.whatsappReceiptConfirmEnabled !== undefined
+              ? !!dto.whatsappReceiptConfirmEnabled
+              : undefined,
+          whatsappMonthlyInvoiceEnabled:
+            dto.whatsappMonthlyInvoiceEnabled !== undefined
+              ? !!dto.whatsappMonthlyInvoiceEnabled
+              : undefined,
+          whatsappPaymentReminderEnabled:
+            dto.whatsappPaymentReminderEnabled !== undefined
+              ? !!dto.whatsappPaymentReminderEnabled
+              : undefined,
+          whatsappLateFeeEnabled:
+            dto.whatsappLateFeeEnabled !== undefined ? !!dto.whatsappLateFeeEnabled : undefined,
+          ...(actor ? { updatedById: actor } : {}),
+        },
+      })
+      await this.syncWhatsappCategoryTemplates(id, dto.whatsappCategoryTemplates, tx)
+      return tx.building.findUniqueOrThrow({
+        where: { id },
+        include: buildingListInclude,
+      })
+    })
+    return toBuildingDto(row)
   }
 
   /** 按大厦名称 upsert（名称匹配大小写不敏感）；仅按本批名称加载已有行 */

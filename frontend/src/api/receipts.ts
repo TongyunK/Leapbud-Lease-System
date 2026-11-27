@@ -123,6 +123,19 @@ export function deleteReceiptApi(id: string) {
   return request.delete<{ success: boolean }>(`/receipts/${id}`)
 }
 
+/** 手动发送收据 WhatsApp（号码优先客户主使用者） */
+export function sendReceiptWhatsappApi(
+  id: string,
+  payload?: { documentUrl?: string },
+) {
+  return request.post<{
+    ok: boolean
+    to: string
+    categoryCode: string
+    templateName?: string
+  }>(`/receipts/${id}/send-whatsapp`, payload || {}, { silentError: true })
+}
+
 export function batchDeleteReceiptsApi(ids: string[]) {
   return request.post<{
     deleted: number

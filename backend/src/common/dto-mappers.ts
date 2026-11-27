@@ -63,6 +63,7 @@ export type BuildingWhatsappTemplateSummary = {
   categoryId: string
   categoryCode: string
   categoryLabel: string
+  categoryBadgeTone: string
   active: boolean
 }
 
@@ -72,13 +73,16 @@ export type BuildingWithRooms = Building & {
   invoiceTemplateRef?: { id: string; name: string; fileName: string } | null;
   receiptTemplateRef?: { id: string; name: string; fileName: string } | null;
   whatsappBusinessNumberRef?: { id: string; label: string; phoneNumber: string } | null;
-  whatsappTemplateLinks?: Array<{
+  whatsappCategoryTemplates?: Array<{
+    categoryId: string
+    templateId: string
+    category?: { id: string; code: string; label: string; badgeTone: string } | null
     template: {
       id: string
       label: string
       templateName: string
       active: boolean
-      category: { id: string; code: string; label: string }
+      category: { id: string; code: string; label: string; badgeTone: string }
     }
   }>;
   createdByUser?: AuditUserRef | null;
@@ -92,7 +96,7 @@ const whatsappTemplateListSelect = {
   label: true,
   templateName: true,
   active: true,
-  category: { select: { id: true, code: true, label: true } },
+  category: { select: { id: true, code: true, label: true, badgeTone: true } },
 } as const;
 
 export const buildingListInclude = {
@@ -101,8 +105,11 @@ export const buildingListInclude = {
   invoiceTemplateRef: { select: templateRefSelect },
   receiptTemplateRef: { select: templateRefSelect },
   whatsappBusinessNumberRef: { select: whatsappNumberRefSelect },
-  whatsappTemplateLinks: {
+  whatsappCategoryTemplates: {
     select: {
+      categoryId: true,
+      templateId: true,
+      category: { select: { id: true, code: true, label: true, badgeTone: true } },
       template: { select: whatsappTemplateListSelect },
     },
   },
@@ -111,19 +118,26 @@ export const buildingListInclude = {
 
 /** 对齐前端 BuildingRecord */
 export function toBuildingDto(row: BuildingWithRooms) {
-  const whatsappTemplates: BuildingWhatsappTemplateSummary[] = [...(row.whatsappTemplateLinks ?? [])]
-    .map((link) => link.template)
-    .filter(Boolean)
-    .sort((a, b) => a.category.label.localeCompare(b.category.label, 'zh-Hant'))
-    .map((t) => ({
-      id: t.id,
-      label: t.label,
-      templateName: t.templateName,
-      categoryId: t.category.id,
-      categoryCode: t.category.code,
-      categoryLabel: t.category.label,
-      active: t.active,
-    }))
+  const whatsappTemplates: BuildingWhatsappTemplateSummary[] = [
+    ...(row.whatsappCategoryTemplates ?? []),
+  ]
+    .map((link) => {
+      const t = link.template
+      if (!t) return null
+      return {
+        id: t.id,
+        label: t.label,
+        templateName: t.templateName,
+        categoryId: link.categoryId || t.category.id,
+        categoryCode: link.category?.code || t.category.code,
+        categoryLabel: link.category?.label || t.category.label,
+        categoryBadgeTone:
+          link.category?.badgeTone || t.category.badgeTone || 'neutral',
+        active: t.active,
+      }
+    })
+    .filter((x): x is BuildingWhatsappTemplateSummary => !!x)
+    .sort((a, b) => a.categoryLabel.localeCompare(b.categoryLabel, 'zh-Hant'))
   return {
     id: row.id,
     name: row.name,
@@ -153,6 +167,10 @@ export function toBuildingDto(row: BuildingWithRooms) {
     whatsappBusinessNumberLabel: row.whatsappBusinessNumberRef?.label ?? '',
     whatsappBusinessPhoneNumber: row.whatsappBusinessNumberRef?.phoneNumber ?? '',
     whatsappAutoSendEnabled: row.whatsappAutoSendEnabled,
+    whatsappReceiptConfirmEnabled: row.whatsappReceiptConfirmEnabled,
+    whatsappMonthlyInvoiceEnabled: row.whatsappMonthlyInvoiceEnabled,
+    whatsappPaymentReminderEnabled: row.whatsappPaymentReminderEnabled,
+    whatsappLateFeeEnabled: row.whatsappLateFeeEnabled,
     active: row.active,
     createdBy: auditActorLabel(row.createdByUser),
     createdAt: formatDateTime(row.createdAt),

@@ -231,6 +231,8 @@ model User {
   createdWhatsappTemplateCategories WhatsappTemplateCategory[] @relation("WhatsappTemplateCategoryCreatedBy")
   /// 作为更新人：WhatsApp 模板分类
   updatedWhatsappTemplateCategories WhatsappTemplateCategory[] @relation("WhatsappTemplateCategoryUpdatedBy")
+  /// 作为创建人：WhatsApp 发送记录（手动发送）
+  createdWhatsappSendLogs WhatsappSendLog[] @relation("WhatsappSendLogCreatedBy")
   /// 可访问的大厦（管理员不使用此表，默认可看全部）
   userBuildings            UserBuilding[]
   /// 作为创建人：大厦
@@ -555,7 +557,7 @@ model WhatsappBusinessNumber {
   @@map("whatsapp_business_numbers")
 }
 
-/// WhatsApp 发送模板分类（系统设置维护；模板按分类关联大厦）
+/// WhatsApp 发送模板分类（系统设置维护；大厦侧按分类选择具体模板）
 model WhatsappTemplateCategory {
   /// 主键
   id          String   @id @default(cuid())
@@ -565,6 +567,10 @@ model WhatsappTemplateCategory {
   label       String   @unique
   /// 列表胶囊色调（与前端 StatusBadge tone 一致：idle/signing/contracting/leased/leasing/terminating/active/disabled/neutral）
   badgeTone   String   @default("neutral") @map("badge_tone")
+  /// 模板语言码（YCloud language.code，如 zh_HK）
+  languageCode String  @default("zh_HK") @map("language_code")
+  /// 参数配方 JSON：{ body: string[], header?: { type, field } | null }（同类模板共用）
+  paramRecipe Json     @default("{}") @map("param_recipe")
   /// 说明／备注
   remark      String   @default("")
   /// 排序权重，越小越靠前
@@ -585,6 +591,8 @@ model WhatsappTemplateCategory {
   updatedAt   DateTime @updatedAt @map("updated_at")
   /// 此分类下的发送模板
   templates   WhatsappTemplate[]
+  /// 大厦对本分类所选模板
+  buildingBindings BuildingWhatsappCategoryTemplate[]
 
   @@index([active, sortOrder])
   @@index([createdById])
@@ -592,23 +600,28 @@ model WhatsappTemplateCategory {
   @@map("whatsapp_template_categories")
 }
 
-/// WhatsApp 发送模板 ↔ 大厦（多对多：一模板可绑多座大厦）
-model WhatsappTemplateBuilding {
-  /// 模板 ID
-  templateId String @map("template_id")
-  /// 所属模板
-  template   WhatsappTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+/// 大厦按分类选择的 WhatsApp 发送模板（每大厦每分类至多一条）
+model BuildingWhatsappCategoryTemplate {
   /// 大厦 ID
   buildingId String @map("building_id")
   /// 所属大厦
-  building   Building @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  building   Building @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  /// 模板分类 ID
+  categoryId String @map("category_id")
+  /// 模板分类
+  category   WhatsappTemplateCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  /// 所选发送模板 ID
+  templateId String @map("template_id")
+  /// 所选发送模板
+  template   WhatsappTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
 
-  @@id([templateId, buildingId])
-  @@index([buildingId])
-  @@map("whatsapp_template_buildings")
+  @@id([buildingId, categoryId])
+  @@index([templateId])
+  @@index([categoryId])
+  @@map("building_whatsapp_category_templates")
 }
 
-/// WhatsApp 发送模板（按分类；可关联多座大厦）
+/// WhatsApp 发送模板（按分类维护；由大厦侧选择使用）
 model WhatsappTemplate {
   /// 主键
   id           String   @id @default(cuid())
@@ -616,12 +629,18 @@ model WhatsappTemplate {
   categoryId   String   @map("category_id")
   /// 模板分类
   category     WhatsappTemplateCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  /// 关联大厦（多对多）
-  buildings    WhatsappTemplateBuilding[]
+  /// 被哪些大厦选用（按分类）
+  buildingBindings BuildingWhatsappCategoryTemplate[]
   /// 显示名（业务唯一）
   label        String   @unique
   /// 发送用模板名称（业务唯一，如 Meta template name）
   templateName String   @unique @map("template_name")
+  /// 模板语言码（已上收到分类；列保留兼容，发送以分类为准）
+  languageCode String   @default("zh_HK") @map("language_code")
+  /// 发送模式（已上收到分类；列保留兼容，发送以分类 sendMode 为准）
+  sendMode     String   @default("direct") @map("send_mode")
+  /// 参数配方（已上收到分类；列保留兼容，发送以分类为准）
+  paramRecipe  Json     @default("{}") @map("param_recipe")
   /// 说明／备注
   remark       String   @default("")
   /// 示意图（uploads 相对键；空表示未上传）
@@ -650,6 +669,92 @@ model WhatsappTemplate {
   @@map("whatsapp_templates")
 }
 
+/// WhatsApp 发送流水（YCloud message id／业务 externalId／状态）
+/// WhatsApp 发送记录（成功／失败均落库；失败记录 API 原因）
+model WhatsappSendLog {
+  /// 主键
+  id              String   @id @default(cuid())
+  /// 发送编号（业务展示号；优先用渠道消息 ID）
+  sendCode        String   @default("") @map("send_code")
+  /// 大厦 ID（可空：发送失败时尚无解析）
+  buildingId      String?  @map("building_id")
+  /// 模板 ID
+  templateId      String?  @map("template_id")
+  /// 发送模板名称（YCloud template name）
+  templateName    String   @default("") @map("template_name")
+  /// 模板分类编码
+  categoryCode    String   @default("") @map("category_code")
+  /// 发送类型（分类标签或业务场景文案）
+  sendType        String   @default("") @map("send_type")
+  /// 发送方号码（E.164）
+  fromNumber      String   @default("") @map("from_number")
+  /// 发送号码／接收方号码（E.164）
+  toNumber        String   @default("") @map("to_number")
+  /// 发送内容（模板参数／正文摘要）
+  content         String   @default("") @db.Text
+  /// 附件（如 PDF 公网 URL）
+  attachment      String   @default("")
+  /// 客户名称快照
+  customerName    String   @default("") @map("customer_name")
+  /// 所属客户 ID
+  customerId      String?  @map("customer_id")
+  /// 所属客户
+  customer        Customer? @relation("WhatsappSendLogBelongsToCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  /// 所属合约 ID
+  contractId      String?  @map("contract_id")
+  /// 所属合约
+  contract        Contract? @relation("WhatsappSendLogBelongsToContract", fields: [contractId], references: [id], onDelete: SetNull)
+  /// 所属房间 ID
+  roomId          String?  @map("room_id")
+  /// 所属房间
+  room            Room?    @relation("WhatsappSendLogBelongsToRoom", fields: [roomId], references: [id], onDelete: SetNull)
+  /// 所属发票 ID
+  invoiceId       String?  @map("invoice_id")
+  /// 所属发票
+  invoice         Invoice? @relation("WhatsappSendLogBelongsToInvoice", fields: [invoiceId], references: [id], onDelete: SetNull)
+  /// 所属收据 ID
+  receiptId       String?  @map("receipt_id")
+  /// 所属收据
+  receipt         Receipt? @relation("WhatsappSendLogBelongsToReceipt", fields: [receiptId], references: [id], onDelete: SetNull)
+  /// 业务外部单号（发票／收据等，对账／幂等；界面不展示）
+  externalId      String   @default("") @map("external_id")
+  /// YCloud 发送 ID（消息 id；Webhook 回写与 GET /whatsapp/messages/{id} 检索用）
+  providerMessageId String  @default("") @map("provider_message_id")
+  /// 发送模式 enqueue／direct
+  sendMode        String   @default("direct") @map("send_mode")
+  /// 状态（YCloud）：accepted／sent／delivered／read／failed
+  status          String   @default("accepted")
+  /// 请求摘要 JSON（不含密钥）
+  requestJson     String   @default("") @map("request_json") @db.Text
+  /// 响应摘要 JSON（兼容旧字段；同 responseData）
+  responseJson    String   @default("") @map("response_json") @db.Text
+  /// API HTTP／业务 response_status
+  responseStatus  String   @default("") @map("response_status")
+  /// API response_data（完整 JSON／原文）
+  responseData    String   @default("") @map("response_data") @db.Text
+  /// 创建人用户 ID（手动发送为操作用户；系统自动发送为空）
+  createdById     String?  @map("created_by")
+  /// 创建人用户
+  createdByUser   User?    @relation("WhatsappSendLogCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  /// 发送时间（写入时间）
+  createdAt       DateTime @default(now()) @map("created_at")
+  /// 更新时间（webhook 状态回写等）
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@index([sendCode])
+  @@index([externalId])
+  @@index([providerMessageId])
+  @@index([buildingId, createdAt])
+  @@index([status, createdAt])
+  @@index([customerId])
+  @@index([contractId])
+  @@index([roomId])
+  @@index([invoiceId])
+  @@index([receiptId])
+  @@index([createdById])
+  @@map("whatsapp_send_logs")
+}
+
 /// 大厦信息
 model Building {
   /// 主键
@@ -670,8 +775,8 @@ model Building {
   agreementTemplateId String? @map("agreement_template_id")
   /// 协议书模板
   agreementTemplateRef DocumentTemplate? @relation("BuildingAgreementTemplate", fields: [agreementTemplateId], references: [id], onDelete: SetNull)
-  /// 绑定至此大厦的 WhatsApp 发送模板（多对多；同一分类业务上至多一条）
-  whatsappTemplateLinks WhatsappTemplateBuilding[]
+  /// 大厦按分类选择的 WhatsApp 发送模板
+  whatsappCategoryTemplates BuildingWhatsappCategoryTemplate[]
   /// 大厦邮箱
   email             String   @default("")
   /// 工作时间
@@ -698,8 +803,16 @@ model Building {
   whatsappBusinessNumberId String? @map("whatsapp_business_number_id")
   /// WhatsApp 商业号码
   whatsappBusinessNumberRef WhatsappBusinessNumber? @relation(fields: [whatsappBusinessNumberId], references: [id], onDelete: SetNull)
-  /// 是否开启自动发送 WhatsApp
+  /// 是否启用本大厦通知（总开关：关则自动任务仍可开票／计费，但不发 WhatsApp）
   whatsappAutoSendEnabled Boolean @default(false) @map("whatsapp_auto_send_enabled")
+  /// （暂留字段）收据确认场景；运行时跟随系统自动任务，不再按大厦开关
+  whatsappReceiptConfirmEnabled Boolean @default(true) @map("whatsapp_receipt_confirm_enabled")
+  /// （暂留字段）周期缴费发票场景；运行时跟随系统自动任务，不再按大厦开关
+  whatsappMonthlyInvoiceEnabled Boolean @default(true) @map("whatsapp_monthly_invoice_enabled")
+  /// （暂留字段）最后缴费日场景；运行时跟随系统自动任务，不再按大厦开关
+  whatsappPaymentReminderEnabled Boolean @default(true) @map("whatsapp_payment_reminder_enabled")
+  /// （暂留字段）逾期手续费场景；运行时跟随系统自动任务，不再按大厦开关
+  whatsappLateFeeEnabled Boolean @default(false) @map("whatsapp_late_fee_enabled")
   /// 是否启用（停用后不出现在房间快捷胶囊等）
   active            Boolean  @default(true)
   /// 创建人用户 ID
@@ -815,6 +928,8 @@ model Room {
   refundOrders      RefundOrder[]      @relation("RefundOrderBelongsToRoom")
   /// 下属发票
   invoices          Invoice[]          @relation("InvoiceBelongsToRoom")
+  /// WhatsApp 发送记录
+  whatsappSendLogs  WhatsappSendLog[]  @relation("WhatsappSendLogBelongsToRoom")
   /// 下属房间图片
   images            RoomImage[]        @relation("RoomImageBelongsToRoom")
 
@@ -936,6 +1051,8 @@ model Customer {
   receivables       Receivable[]         @relation("ReceivableBelongsToCustomer")
   /// 下属收据
   receipts          Receipt[]            @relation("ReceiptBelongsToCustomer")
+  /// WhatsApp 发送记录
+  whatsappSendLogs  WhatsappSendLog[]    @relation("WhatsappSendLogBelongsToCustomer")
 
   @@index([status])
   @@index([name])
@@ -1112,6 +1229,8 @@ model Contract {
   receivables         Receivable[]       @relation("ReceivableBelongsToContract")
   /// 下属收据
   receipts            Receipt[]          @relation("ReceiptBelongsToContract")
+  /// WhatsApp 发送记录
+  whatsappSendLogs    WhatsappSendLog[]  @relation("WhatsappSendLogBelongsToContract")
   /// 下属定金动账
   bookingDepositMovements BookingDepositMovement[] @relation("BookingDepositMovementBelongsToContract")
   /// 首张定金收据 ID（便捷指针；同合约可另有多张加收定金收据）
@@ -1483,6 +1602,14 @@ model Invoice {
   receiptAllocations    ReceiptAllocation[]    @relation("ReceiptAllocationBelongsToInvoice")
   /// 关联结算明细行
   settlementItems       ContractSettlementItem[] @relation("ContractSettlementItemBelongsToInvoice")
+  /// 超时手续费来源发票 ID（本票为某张账单的逾期罰金时填写）
+  lateFeeSourceInvoiceId String? @map("late_fee_source_invoice_id")
+  /// 超时手续费来源发票
+  lateFeeSourceInvoice   Invoice?  @relation("InvoiceLateFeeSource", fields: [lateFeeSourceInvoiceId], references: [id], onDelete: Restrict)
+  /// 本票衍生的超时手续费发票
+  lateFeeInvoices        Invoice[] @relation("InvoiceLateFeeSource")
+  /// 超时手续费对应迟交天数 n（金额一般为 n × 基数）
+  lateFeeDays            Int?      @map("late_fee_days")
   /// 应收帐引用（文本占位，兼容旧导入）
   relatedReceivableRef  String                 @default("") @map("related_receivable_ref")
   /// 开票附件路径
@@ -1517,6 +1644,8 @@ model Invoice {
   updatedById           String?                @map("updated_by")
   /// 更新人用户
   updatedByUser         User?                  @relation("InvoiceUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  /// WhatsApp 发送记录
+  whatsappSendLogs      WhatsappSendLog[]      @relation("WhatsappSendLogBelongsToInvoice")
   /// 创建时间
   createdAt             DateTime               @default(now()) @map("created_at")
   /// 更新时间
@@ -1540,6 +1669,7 @@ model Invoice {
   @@index([updatedById])
   @@index([contractId, billingKind, periodStart])
   @@index([roomId, source, rentalStartDate, rentalEndDate])
+  @@index([lateFeeSourceInvoiceId, lateFeeDays])
   @@map("invoices")
 }
 
@@ -1698,6 +1828,8 @@ model Receipt {
   refundItems       RefundItem[] @relation("RefundItemBelongsToReceipt")
   /// 关联资金流水（入账）
   cashFlows         CashFlow[]  @relation("CashFlowBelongsToReceipt")
+  /// WhatsApp 发送记录
+  whatsappSendLogs  WhatsappSendLog[] @relation("WhatsappSendLogBelongsToReceipt")
   /// 收款日期
   paymentDate       DateTime?   @map("payment_date") @db.Date
   /// 收款方式（银行转账 / 支票 / 现金 / FPS 等）
@@ -2217,6 +2349,8 @@ enum NumberingBizKey {
   cashFlow
   /// 应收核销编号
   receivableWriteoff
+  /// WhatsApp 发送编号
+  whatsappSend
 }
 
 /// 自动编号序号重置周期
@@ -2317,7 +2451,7 @@ model ScheduledJob {
   handlerKey       String    @map("handler_key")
   /// 是否启用（关闭后不自动跑；仍可手动运行）
   enabled          Boolean   @default(true)
-  /// 调度类型：recurring=周期；once=时间点（一次性）
+  /// 调度类型：recurring=周期；once=时间点（一次性）；event=业务事件触发（无时刻）
   scheduleKind     String    @default("recurring") @map("schedule_kind")
   /// 重复周期：daily / weekly / monthly_days / monthly_weekday / yearly
   recurrence       String    @default("daily")
@@ -2339,6 +2473,8 @@ model ScheduledJob {
   sortOrder        Int       @default(0) @map("sort_order")
   /// 备注
   remark           String    @default("")
+  /// 任务业务参数 JSON（提前天数／催缴／逾期／发送渠道 channels 等）
+  taskParams       Json      @default("{}") @map("task_params")
   /// 创建人用户 ID
   createdById      String?   @map("created_by")
   /// 创建人用户

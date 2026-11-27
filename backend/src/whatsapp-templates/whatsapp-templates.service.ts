@@ -17,34 +17,26 @@ import {
   whatsappTemplateAuditInclude,
 } from './whatsapp-template.mapper'
 import { runBatchRemove } from '../common/batch-delete'
+import {
+  normalizeWhatsappLanguageCode,
+  parseWhatsappParamRecipe,
+} from '../whatsapp-send/whatsapp-param-recipe'
 
 function s(v?: string | null) {
   return (v ?? '').trim()
-}
-
-function uniqIds(ids: string[]): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const raw of ids) {
-    const id = s(raw)
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    out.push(id)
-  }
-  return out
 }
 
 @Injectable()
 export class WhatsappTemplatesService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async findAll(params: { activeOnly?: boolean; buildingId?: string; categoryId?: string }) {
+  async findAll(params: { activeOnly?: boolean; categoryId?: string; categoryCode?: string }) {
     const where: Prisma.WhatsappTemplateWhereInput = {}
     if (params.activeOnly) where.active = true
-    if (params.buildingId) {
-      where.buildings = { some: { buildingId: params.buildingId } }
-    }
     if (params.categoryId) where.categoryId = params.categoryId
+    if (params.categoryCode) {
+      where.category = { code: String(params.categoryCode).trim() }
+    }
 
     const rows = await this.prisma.whatsappTemplate.findMany({
       where,
@@ -66,67 +58,39 @@ export class WhatsappTemplatesService {
   private async assertCategory(categoryId: string) {
     const category = await this.prisma.whatsappTemplateCategory.findUnique({
       where: { id: categoryId },
-      select: { id: true, label: true, active: true },
+      select: {
+        id: true,
+        label: true,
+        active: true,
+        languageCode: true,
+        paramRecipe: true,
+      },
     })
     if (!category) throw new BadRequestException(`模板分類不存在：${categoryId}`)
     return category
   }
 
-  private async assertBuildings(buildingIds: string[]) {
-    if (!buildingIds.length) throw new BadRequestException('至少選擇一座大廈')
-    const rows = await this.prisma.building.findMany({
-      where: { id: { in: buildingIds } },
-      select: { id: true, name: true },
-    })
-    if (rows.length !== buildingIds.length) {
-      const found = new Set(rows.map((r) => r.id))
-      const missing = buildingIds.filter((id) => !found.has(id))
-      throw new BadRequestException(`大廈不存在：${missing.join('、')}`)
+  /** 兼容列：从分类复制语言／配方；投递固定 direct */
+  private legacyFieldsFromCategory(category: {
+    languageCode: string
+    paramRecipe: unknown
+  }) {
+    return {
+      languageCode: normalizeWhatsappLanguageCode(category.languageCode),
+      sendMode: 'direct' as const,
+      paramRecipe: parseWhatsappParamRecipe(category.paramRecipe),
     }
-    return rows
-  }
-
-  /** 同一大廈同一分類至多綁一條模板（排除自身） */
-  private async assertNoCategoryConflict(
-    categoryId: string,
-    buildingIds: string[],
-    excludeTemplateId?: string,
-  ) {
-    const conflicts = await this.prisma.whatsappTemplateBuilding.findMany({
-      where: {
-        buildingId: { in: buildingIds },
-        template: {
-          categoryId,
-          ...(excludeTemplateId ? { id: { not: excludeTemplateId } } : {}),
-        },
-      },
-      select: {
-        buildingId: true,
-        building: { select: { name: true } },
-        template: { select: { label: true } },
-      },
-    })
-    if (!conflicts.length) return
-    const detail = conflicts
-      .map(
-        (c) =>
-          `${c.building?.name || c.buildingId}（已有「${c.template?.label || ''}」）`,
-      )
-      .join('、')
-    throw new ConflictException(`以下大廈在此分類下已有模板：${detail}`)
   }
 
   async create(dto: CreateWhatsappTemplateDto, actor = '') {
     const label = s(dto.label)
     const templateName = s(dto.templateName)
     const categoryId = s(dto.categoryId)
-    const buildingIds = uniqIds(dto.buildingIds || [])
     if (!categoryId) throw new BadRequestException('Category is required')
     if (!label) throw new BadRequestException('Label is required')
     if (!templateName) throw new BadRequestException('Template name is required')
-    await this.assertCategory(categoryId)
-    await this.assertBuildings(buildingIds)
-    await this.assertNoCategoryConflict(categoryId, buildingIds)
+    const category = await this.assertCategory(categoryId)
+    const legacy = this.legacyFieldsFromCategory(category)
     const actorId = actor || null
 
     try {
@@ -135,15 +99,15 @@ export class WhatsappTemplatesService {
           categoryId,
           label,
           templateName,
+          languageCode: legacy.languageCode,
+          sendMode: legacy.sendMode,
+          paramRecipe: legacy.paramRecipe,
           remark: s(dto.remark),
           diagramKey: sanitizeWhatsappDiagramKey(dto.diagramKey),
           sortOrder: dto.sortOrder ?? 0,
           active: dto.active ?? true,
           createdById: actorId,
           updatedById: actorId,
-          buildings: {
-            create: buildingIds.map((buildingId) => ({ buildingId })),
-          },
         },
         include: whatsappTemplateAuditInclude,
       })
@@ -157,53 +121,41 @@ export class WhatsappTemplatesService {
   }
 
   async update(id: string, dto: UpdateWhatsappTemplateDto, actor = '') {
-    const existing = await this.prisma.whatsappTemplate.findUnique({
-      where: { id },
-      include: { buildings: { select: { buildingId: true } } },
-    })
+    const existing = await this.prisma.whatsappTemplate.findUnique({ where: { id } })
     if (!existing) throw new NotFoundException(`WhatsApp template ${id} not found`)
 
     const nextCategoryId =
       dto.categoryId !== undefined ? s(dto.categoryId) : existing.categoryId
     if (!nextCategoryId) throw new BadRequestException('Category is required')
 
-    const nextBuildingIds =
-      dto.buildingIds !== undefined
-        ? uniqIds(dto.buildingIds)
-        : existing.buildings.map((b) => b.buildingId)
-
-    if (dto.categoryId !== undefined) await this.assertCategory(nextCategoryId)
-    if (dto.buildingIds !== undefined) await this.assertBuildings(nextBuildingIds)
-
-    if (dto.buildingIds !== undefined || dto.categoryId !== undefined) {
-      await this.assertNoCategoryConflict(nextCategoryId, nextBuildingIds, id)
-    }
+    const category =
+      dto.categoryId !== undefined ? await this.assertCategory(nextCategoryId) : null
+    const legacy = category ? this.legacyFieldsFromCategory(category) : null
 
     try {
-      const row = await this.prisma.$transaction(async (tx) => {
-        if (dto.buildingIds !== undefined) {
-          await tx.whatsappTemplateBuilding.deleteMany({ where: { templateId: id } })
-          await tx.whatsappTemplateBuilding.createMany({
-            data: nextBuildingIds.map((buildingId) => ({ templateId: id, buildingId })),
-          })
-        }
-        return tx.whatsappTemplate.update({
-          where: { id },
-          data: {
-            categoryId: dto.categoryId !== undefined ? nextCategoryId : undefined,
-            label: dto.label !== undefined ? s(dto.label) : undefined,
-            templateName: dto.templateName !== undefined ? s(dto.templateName) : undefined,
-            remark: dto.remark !== undefined ? s(dto.remark) : undefined,
-            diagramKey:
-              dto.diagramKey !== undefined
-                ? sanitizeWhatsappDiagramKey(dto.diagramKey)
-                : undefined,
-            sortOrder: dto.sortOrder,
-            active: dto.active,
-            ...(actor ? { updatedById: actor } : {}),
-          },
-          include: whatsappTemplateAuditInclude,
-        })
+      const row = await this.prisma.whatsappTemplate.update({
+        where: { id },
+        data: {
+          categoryId: dto.categoryId !== undefined ? nextCategoryId : undefined,
+          label: dto.label !== undefined ? s(dto.label) : undefined,
+          templateName: dto.templateName !== undefined ? s(dto.templateName) : undefined,
+          ...(legacy
+            ? {
+                languageCode: legacy.languageCode,
+                sendMode: legacy.sendMode,
+                paramRecipe: legacy.paramRecipe,
+              }
+            : {}),
+          remark: dto.remark !== undefined ? s(dto.remark) : undefined,
+          diagramKey:
+            dto.diagramKey !== undefined
+              ? sanitizeWhatsappDiagramKey(dto.diagramKey)
+              : undefined,
+          sortOrder: dto.sortOrder,
+          active: dto.active,
+          ...(actor ? { updatedById: actor } : {}),
+        },
+        include: whatsappTemplateAuditInclude,
       })
       return toWhatsappTemplateDto(row)
     } catch (e) {
@@ -217,6 +169,12 @@ export class WhatsappTemplatesService {
   async remove(id: string) {
     const existing = await this.prisma.whatsappTemplate.findUnique({ where: { id } })
     if (!existing) throw new NotFoundException(`WhatsApp template ${id} not found`)
+    const used = await this.prisma.buildingWhatsappCategoryTemplate.count({
+      where: { templateId: id },
+    })
+    if (used > 0) {
+      throw new BadRequestException(`該模板已被 ${used} 座大廈選用，請先在大廈中改選其它模板`)
+    }
     await this.prisma.whatsappTemplate.delete({ where: { id } })
     return { success: true }
   }
@@ -243,14 +201,13 @@ export class WhatsappTemplatesService {
       throw new BadRequestException('One or more WhatsApp template ids are invalid')
     }
 
-    const actorId = actor || null
     await this.prisma.$transaction(
       items.map((item) =>
         this.prisma.whatsappTemplate.update({
           where: { id: item.id },
           data: {
             sortOrder: item.sortOrder,
-            ...(actorId ? { updatedById: actorId } : {}),
+            ...(actor ? { updatedById: actor } : {}),
           },
         }),
       ),

@@ -125,8 +125,14 @@ export class InvoiceAutoService {
    * 日任务：仅「租賃中」合约，距缴费周期开始 ≤ leadDays 且尚未开票时自动开租金发票。
    * 「簽約中」不会开第 2 期及以后（须先上传签约文件开单）。
    */
-  async runDueRentInvoices(today = utcToday()): Promise<{ created: number; blockedSigning: number }> {
-    const leadDays = await this.systemSettings.getRentInvoiceLeadDays()
+  async runDueRentInvoices(
+    today = utcToday(),
+    opts?: { leadDays?: number },
+  ): Promise<{ created: number; blockedSigning: number; invoiceIds: string[] }> {
+    const leadDays =
+      opts?.leadDays != null && Number.isFinite(Number(opts.leadDays))
+        ? Math.min(90, Math.max(1, Math.trunc(Number(opts.leadDays))))
+        : await this.systemSettings.getRentInvoiceLeadDays()
 
     // 仍为签约中、已进入第 2 期提前窗：只记日志，不开票（前端列表另有提示）
     const signingContracts = await this.prisma.contract.findMany({
@@ -159,9 +165,6 @@ export class InvoiceAutoService {
       )
       if (today.getTime() < windowOpen.getTime()) continue
       blockedSigning += 1
-      this.logger.warn(
-        `Skip auto rent invoice (still signing): ${c.contractCode || c.id}, 2nd period starts ${formatDateYmd(second.start)}`,
-      )
     }
 
     const contracts = await this.prisma.contract.findMany({
@@ -184,6 +187,7 @@ export class InvoiceAutoService {
     })
 
     let created = 0
+    const invoiceIds: string[] = []
     for (const c of contracts) {
       const months = parsePaymentCycleMonths(c.paymentCycle)
       const billingStart = rentBillingStartDate(c.startDate, c.periods)
@@ -203,13 +207,16 @@ export class InvoiceAutoService {
         })
         if (before) continue
         const id = await this.ensureRentInvoiceForPeriod(c.id, p.start, p.end, null)
-        if (id) created += 1
+        if (id) {
+          created += 1
+          invoiceIds.push(id)
+        }
       }
     }
     this.logger.log(
       `Due rent invoices created: ${created}; blocked (still signing, 2nd+ due): ${blockedSigning}`,
     )
-    return { created, blockedSigning }
+    return { created, blockedSigning, invoiceIds }
   }
 
   async ensureDepositInvoice(

@@ -5,6 +5,7 @@ import {
   IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -38,7 +39,7 @@ export class CreateWhatsappTemplateCategoryDto {
   })
   code!: string
 
-  @ApiProperty({ example: '月度賬單發送' })
+  @ApiProperty({ example: '周期繳費發票' })
   @IsString()
   @MinLength(1)
   label!: string
@@ -52,6 +53,18 @@ export class CreateWhatsappTemplateCategoryDto {
   @IsString()
   @IsIn(WHATSAPP_CATEGORY_BADGE_TONES)
   badgeTone?: WhatsappCategoryBadgeTone
+
+  @ApiPropertyOptional({ description: '模板语言码（YCloud language.code）', default: 'zh_HK' })
+  @IsOptional()
+  @IsString()
+  languageCode?: string
+
+  @ApiPropertyOptional({
+    description: '参数配方 { body: string[], header?: { type, field } | null }',
+  })
+  @IsOptional()
+  @IsObject()
+  paramRecipe?: Record<string, unknown>
 
   @ApiPropertyOptional({ description: '说明／备注' })
   @IsOptional()
@@ -93,6 +106,16 @@ export class UpdateWhatsappTemplateCategoryDto {
   @IsString()
   @IsIn(WHATSAPP_CATEGORY_BADGE_TONES)
   badgeTone?: WhatsappCategoryBadgeTone
+
+  @ApiPropertyOptional({ description: '模板语言码' })
+  @IsOptional()
+  @IsString()
+  languageCode?: string
+
+  @ApiPropertyOptional({ description: '参数配方' })
+  @IsOptional()
+  @IsObject()
+  paramRecipe?: Record<string, unknown>
 
   @ApiPropertyOptional({ description: '说明／备注' })
   @IsOptional()

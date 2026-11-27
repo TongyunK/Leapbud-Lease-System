@@ -3,6 +3,7 @@ import { getApiBaseUrl } from '@/utils/apiConfig'
 import { useUserStore } from '@/stores/user'
 import { BUILDING_SCOPE_KEY } from '@/stores/buildingScope'
 import { useStatusStore } from '@/stores/status'
+import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
 import router from '@/router'
 
 const BUILDING_SCOPED_PREFIXES = [
@@ -58,8 +59,7 @@ request.interceptors.response.use(
   (error: AxiosError<ApiErrorBody>) => {
     const config = error.config
     const status = error.response?.status
-    const raw = error.response?.data?.message
-    const message = Array.isArray(raw) ? raw.join('; ') : raw || error.message || 'Request failed'
+    const message = extractApiErrorMessage(error, error.message || 'Request failed')
 
     if (status === 401) {
       const userStore = useUserStore()

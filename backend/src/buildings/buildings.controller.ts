@@ -16,6 +16,7 @@ import {
   CreateBuildingDto,
   ImportBuildingsDto,
   UpdateBuildingDto,
+  UpdateBuildingNotifyConfigDto,
 } from './dto/building.dto';
 import { JwtAuthGuard, type JwtPayload } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -40,6 +41,11 @@ export class BuildingsController {
   @ApiQuery({ name: 'names', required: false, description: 'Comma-separated building names' })
   @ApiQuery({ name: 'managers', required: false, description: 'Comma-separated manager names' })
   @ApiQuery({ name: 'active', required: false, description: 'Comma-separated true/false' })
+  @ApiQuery({
+    name: 'whatsappAutoSendEnabled',
+    required: false,
+    description: 'Comma-separated true/false（是否启用本大厦通知）',
+  })
   @ApiQuery({ name: 'createdBys', required: false })
   @ApiQuery({ name: 'updatedBys', required: false })
   @ApiQuery({ name: 'createdAtEmpty', required: false })
@@ -59,6 +65,7 @@ export class BuildingsController {
     @Query('names') names?: string,
     @Query('managers') managers?: string,
     @Query('active') active?: string,
+    @Query('whatsappAutoSendEnabled') whatsappAutoSendEnabled?: string,
     @Query('createdBys') createdBys?: string,
     @Query('updatedBys') updatedBys?: string,
     @Query('createdAtEmpty') createdAtEmpty?: string,
@@ -81,6 +88,7 @@ export class BuildingsController {
       names: splitCsv(names),
       managers: splitCsv(managers),
       active: splitCsv(active),
+      whatsappAutoSendEnabled: splitCsv(whatsappAutoSendEnabled),
       createdBys: splitCsv(createdBys),
       updatedBys: splitCsv(updatedBys),
       createdAtEmpty: flag(createdAtEmpty) || undefined,
@@ -128,6 +136,20 @@ export class BuildingsController {
   @RequirePermissions('buildings:create')
   create(@Body() dto: CreateBuildingDto, @CurrentUser() user?: JwtPayload) {
     return this.buildingsService.create(dto, actorUserId(user));
+  }
+
+  /** 列印模板 + WhatsApp 发送配置（buildings:otherSettings / 其他設置） */
+  @Patch(':id/notify-config')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @RequirePermissions('buildings:otherSettings')
+  @ApiOkResponse({ description: 'Update building print-template + WhatsApp notify config' })
+  updateNotifyConfig(
+    @Param('id') id: string,
+    @Body() dto: UpdateBuildingNotifyConfigDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.buildingsService.updateNotifyConfig(id, dto, actorUserId(user));
   }
 
   @Patch(':id')

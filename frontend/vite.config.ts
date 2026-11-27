@@ -27,6 +27,8 @@ export default defineConfig({
   },
   server: {
     host: true, // 监听 0.0.0.0，允许局域网设备访问
+    // 本地用 Cloudflare / ngrok 等穿透时 Host 会变；否则 Vite 拦截并提示 allowedHosts
+    allowedHosts: true,
     port: 5173,
     strictPort: false,
     proxy: {

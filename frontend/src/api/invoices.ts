@@ -158,6 +158,23 @@ export function deleteInvoiceApi(id: string) {
   return request.delete<{ success: boolean }>(`/invoices/${id}`)
 }
 
+/** 手动／测试发送发票 WhatsApp（号码优先客户主使用者） */
+export function sendInvoiceWhatsappApi(
+  id: string,
+  payload?: {
+    documentUrl?: string
+    /** 强制模板分类：monthly_invoice／payment_reminder／overdue_handling_fee */
+    categoryCode?: string
+  },
+) {
+  return request.post<{
+    ok: boolean
+    to: string
+    categoryCode: string
+    templateName?: string
+  }>(`/invoices/${id}/send-whatsapp`, payload || {}, { silentError: true })
+}
+
 export function batchDeleteInvoicesApi(ids: string[]) {
   return request.post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
     '/invoices/batch-delete',

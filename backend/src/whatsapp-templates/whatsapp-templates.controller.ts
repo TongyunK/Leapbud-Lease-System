@@ -36,19 +36,19 @@ export class WhatsappTemplatesController {
 
   @Get()
   @ApiQuery({ name: 'activeOnly', required: false })
-  @ApiQuery({ name: 'buildingId', required: false })
   @ApiQuery({ name: 'categoryId', required: false })
+  @ApiQuery({ name: 'categoryCode', required: false })
   @ApiOkResponse({ description: 'WhatsApp templates' })
   findAll(
     @Query('activeOnly') activeOnly?: string,
-    @Query('buildingId') buildingId?: string,
     @Query('categoryId') categoryId?: string,
+    @Query('categoryCode') categoryCode?: string,
   ) {
     const onlyActive = activeOnly === undefined ? true : activeOnly !== 'false'
     return this.service.findAll({
       activeOnly: onlyActive,
-      buildingId: buildingId?.trim() || undefined,
       categoryId: categoryId?.trim() || undefined,
+      categoryCode: categoryCode?.trim() || undefined,
     })
   }
 

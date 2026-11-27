@@ -22,11 +22,19 @@ import {
   Timer,
 } from '@element-plus/icons-vue'
 import DoorIcon from '@/components/icons/DoorIcon.vue'
+import NumberIcon from '@/components/icons/NumberIcon.vue'
+import WhatsappIcon from '@/components/icons/WhatsappIcon.vue'
 
 const ICON_MAP: Record<string, Component> = {
   Grid,
   Door: DoorIcon,
   DoorIcon,
+  Number: NumberIcon,
+  NumberIcon,
+  Whatsapp: WhatsappIcon,
+  WhatsappIcon,
+  /** 旧菜单种子 ChatDotRound → WhatsApp 图标 */
+  ChatDotRound: WhatsappIcon,
   OfficeBuilding,
   UserFilled,
   User,

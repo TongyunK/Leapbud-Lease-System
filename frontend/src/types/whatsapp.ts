@@ -27,6 +27,8 @@ export interface WhatsappTemplateCategory {
   code: string
   label: string
   badgeTone: WhatsappCategoryBadgeTone | string
+  languageCode: string
+  paramRecipe: WhatsappParamRecipe
   remark: string
   sortOrder: number
   active: boolean
@@ -37,22 +39,37 @@ export interface WhatsappTemplateCategory {
   updatedAt: string
 }
 
-export interface WhatsappTemplateBuildingRef {
-  id: string
-  name: string
+export type WhatsappParamHeaderRecipe = {
+  type: 'document' | 'image'
+  field: string
+}
+
+export type WhatsappParamRecipe = {
+  body: string[]
+  header?: WhatsappParamHeaderRecipe | null
+}
+
+export interface WhatsappFieldCatalogItem {
+  key: string
+  labelZh: string
+  labelEn: string
+  domains: string[]
+  media: boolean
 }
 
 export interface WhatsappTemplate {
   id: string
-  buildingIds: string[]
-  buildings: WhatsappTemplateBuildingRef[]
-  buildingNames: string
   categoryId: string
   categoryCode: string
   categoryLabel: string
   categoryBadgeTone: WhatsappCategoryBadgeTone | string
   label: string
   templateName: string
+  /** 有效配置来自分类（只读展示） */
+  languageCode: string
+  /** 投递通道（后端固定 direct，仅展示） */
+  sendMode?: 'direct' | string
+  paramRecipe: WhatsappParamRecipe
   remark: string
   diagramKey: string
   diagramUrl: string

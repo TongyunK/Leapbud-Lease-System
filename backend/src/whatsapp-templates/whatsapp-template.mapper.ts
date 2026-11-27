@@ -2,25 +2,31 @@ import { WhatsappTemplate } from '@prisma/client'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
 import { roomImagePublicUrl } from '../common/dto-mappers'
 
-export type WhatsappTemplateBuildingLink = {
-  buildingId: string
-  building?: { id: string; name: string } | null
-}
-
 export type WhatsappTemplateWithAudit = WhatsappTemplate & {
-  buildings?: WhatsappTemplateBuildingLink[]
-  category?: { id: string; code: string; label: string; badgeTone: string } | null
+  category?: {
+    id: string
+    code: string
+    label: string
+    badgeTone: string
+    languageCode?: string
+    paramRecipe?: unknown
+  } | null
   createdByUser?: AuditUserRef | null
   updatedByUser?: AuditUserRef | null
 }
 
 export const whatsappTemplateAuditInclude = {
   ...auditUserInclude,
-  buildings: {
-    include: { building: { select: { id: true, name: true } } },
-    orderBy: { building: { name: 'asc' as const } },
+  category: {
+    select: {
+      id: true,
+      code: true,
+      label: true,
+      badgeTone: true,
+      languageCode: true,
+      paramRecipe: true,
+    },
   },
-  category: { select: { id: true, code: true, label: true, badgeTone: true } },
 } as const
 
 function formatDateTime(date: Date): string {
@@ -39,23 +45,20 @@ export function sanitizeWhatsappDiagramKey(raw?: string | null): string {
 
 export function toWhatsappTemplateDto(row: WhatsappTemplateWithAudit) {
   const diagramKey = row.diagramKey ?? ''
-  const buildings = [...(row.buildings ?? [])]
-    .map((link) => ({
-      id: link.building?.id ?? link.buildingId,
-      name: link.building?.name ?? '',
-    }))
-    .filter((b) => !!b.id)
   return {
     id: row.id,
-    buildingIds: buildings.map((b) => b.id),
-    buildings,
-    buildingNames: buildings.map((b) => b.name || b.id).join('、'),
     categoryId: row.categoryId,
     categoryCode: row.category?.code ?? '',
     categoryLabel: row.category?.label ?? '',
     categoryBadgeTone: row.category?.badgeTone || 'neutral',
     label: row.label,
     templateName: row.templateName,
+    // 有效配置来自分类（模板列仅兼容保留）；投递固定 direct
+    languageCode: row.category?.languageCode || row.languageCode || 'zh_HK',
+    sendMode: 'direct' as const,
+    paramRecipe:
+      (row.category?.paramRecipe as Record<string, unknown>) ??
+      (row.paramRecipe as Record<string, unknown>) ?? { body: [], header: null },
     remark: row.remark ?? '',
     diagramKey,
     diagramUrl: roomImagePublicUrl(diagramKey) ?? '',

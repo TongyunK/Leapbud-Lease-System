@@ -16,11 +16,17 @@ export type BuildingWritePayload = {
   bankAccount?: string
   whatsappBusinessNumberId?: string | null
   whatsappAutoSendEnabled?: boolean
+  whatsappReceiptConfirmEnabled?: boolean
+  whatsappMonthlyInvoiceEnabled?: boolean
+  whatsappPaymentReminderEnabled?: boolean
+  whatsappLateFeeEnabled?: boolean
   chequePaymentBy?: string
   paymentAdvice?: string
   agreementTemplateId?: string | null
   invoiceTemplateId?: string | null
   receiptTemplateId?: string | null
+  /** 按分类选择的 WhatsApp 发送模板 */
+  whatsappCategoryTemplates?: Array<{ categoryId: string; templateId?: string | null }>
   active?: boolean
 }
 
@@ -30,6 +36,7 @@ export type BuildingListQuery = {
   names?: string[]
   managers?: string[]
   active?: string[]
+  whatsappAutoSendEnabled?: string[]
   createdBys?: string[]
   updatedBys?: string[]
   createdAtEmpty?: boolean
@@ -54,6 +61,9 @@ export function fetchBuildings(params?: BuildingListQuery) {
   if (params?.names?.length) query.names = params.names.join(',')
   if (params?.managers?.length) query.managers = params.managers.join(',')
   if (params?.active?.length) query.active = params.active.join(',')
+  if (params?.whatsappAutoSendEnabled?.length) {
+    query.whatsappAutoSendEnabled = params.whatsappAutoSendEnabled.join(',')
+  }
   if (params?.createdBys?.length) query.createdBys = params.createdBys.join(',')
   if (params?.updatedBys?.length) query.updatedBys = params.updatedBys.join(',')
   if (params?.createdAtEmpty) query.createdAtEmpty = 'true'
@@ -81,6 +91,24 @@ export function createBuildingApi(payload: BuildingWritePayload) {
 
 export function updateBuildingApi(id: string, payload: Partial<BuildingWritePayload>) {
   return request.patch<BuildingRecord>(`/buildings/${id}`, payload)
+}
+
+/** 列印模板 + WhatsApp 发送配置（buildings:otherSettings） */
+export type BuildingNotifyConfigPayload = {
+  agreementTemplateId?: string | null
+  invoiceTemplateId?: string | null
+  receiptTemplateId?: string | null
+  whatsappBusinessNumberId?: string | null
+  whatsappAutoSendEnabled?: boolean
+  whatsappReceiptConfirmEnabled?: boolean
+  whatsappMonthlyInvoiceEnabled?: boolean
+  whatsappPaymentReminderEnabled?: boolean
+  whatsappLateFeeEnabled?: boolean
+  whatsappCategoryTemplates?: Array<{ categoryId: string; templateId?: string | null }>
+}
+
+export function updateBuildingNotifyConfigApi(id: string, payload: BuildingNotifyConfigPayload) {
+  return request.patch<BuildingRecord>(`/buildings/${id}/notify-config`, payload)
 }
 
 export function deleteBuildingApi(id: string) {

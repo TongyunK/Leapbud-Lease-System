@@ -2,7 +2,16 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
-import { Collection, Iphone, Plus, Rank, Search, Tickets } from '@element-plus/icons-vue'
+import {
+  Collection,
+  Connection,
+  Delete,
+  Iphone,
+  Plus,
+  Rank,
+  Search,
+  Tickets,
+} from '@element-plus/icons-vue'
 import {
   createWhatsappBusinessNumberApi,
   deleteWhatsappBusinessNumberApi,
@@ -24,11 +33,19 @@ import {
   reorderWhatsappTemplateCategoriesApi,
   updateWhatsappTemplateCategoryApi,
 } from '@/api/whatsapp-template-categories'
-import { fetchBuildings } from '@/api/buildings'
+import { fetchWhatsappFieldCatalog } from '@/api/whatsapp-send'
 import { uploadAttachmentApi } from '@/api/uploads'
-import type { WhatsappBusinessNumber, WhatsappTemplate, WhatsappTemplateCategory } from '@/types/whatsapp'
-import type { BuildingRecord } from '@/types/building'
+import type {
+  WhatsappBusinessNumber,
+  WhatsappFieldCatalogItem,
+  WhatsappTemplate,
+  WhatsappTemplateCategory,
+} from '@/types/whatsapp'
 import { attachmentPublicUrl } from '@/utils/attachmentUrl'
+import {
+  formatWhatsappPhoneDisplay,
+  normalizeWhatsappPhone,
+} from '@/utils/whatsappPhone'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useTableColWidth } from '@/composables/useTableColWidth'
 import { useActionColWidth } from '@/composables/useActionColWidth'
@@ -42,8 +59,16 @@ import {
 } from '@/constants/statusBadges'
 import type { WhatsappCategoryBadgeTone } from '@/types/whatsapp'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const perms = useResourcePermissions('systemSettings')
+
+const WHATSAPP_LANGUAGE_OPTIONS = [
+  { value: 'zh_HK', label: 'zh_HK' },
+  { value: 'zh_TW', label: 'zh_TW' },
+  { value: 'zh_CN', label: 'zh_CN' },
+  { value: 'en', label: 'en' },
+  { value: 'en_US', label: 'en_US' },
+] as const
 const { colW, textColW, statusColW, tableLayoutKey } = useTableColWidth()
 
 const { actionColW } = useActionColWidth()
@@ -92,9 +117,27 @@ const templateCategoryColW = computed(() =>
   ),
 )
 
-type WaTab = 'numbers' | 'templates' | 'categories'
-const activeTab = ref<WaTab>('numbers')
+type WaTab = 'connect' | 'numbers' | 'categories' | 'templates'
+
+const emit = defineEmits<{
+  'tab-change': [tab: WaTab]
+}>()
+
+defineSlots<{
+  connect?: () => unknown
+}>()
+
+const activeTab = ref<WaTab>('connect')
 const keyword = ref('')
+const showListActions = computed(() => activeTab.value !== 'connect')
+
+watch(
+  activeTab,
+  (tab) => {
+    emit('tab-change', tab)
+  },
+  { immediate: true },
+)
 
 const numbersLoading = ref(false)
 const templatesLoading = ref(false)
@@ -159,7 +202,6 @@ const numberForm = reactive({
 })
 
 const templateForm = reactive({
-  buildingIds: [] as string[],
   categoryId: '',
   label: '',
   templateName: '',
@@ -169,25 +211,95 @@ const templateForm = reactive({
   active: true,
 })
 
+const fieldCatalog = ref<WhatsappFieldCatalogItem[]>([])
+const fieldCatalogLoading = ref(false)
+
+const bodyFieldOptions = computed(() => fieldCatalog.value.filter((f) => !f.media))
+const mediaFieldOptions = computed(() => fieldCatalog.value.filter((f) => f.media))
+
+/** 依目前介面語言取字段顯示名（中文繁體／英文） */
+function fieldOptionLabel(item: WhatsappFieldCatalogItem) {
+  const isEn = String(locale.value || '').toLowerCase().startsWith('en')
+  const name = isEn ? item.labelEn || item.labelZh : item.labelZh || item.labelEn
+  return `${name} (${item.key})`
+}
+
+/** 語言切換時強制刷新下拉已選標籤 */
+const fieldSelectLocaleKey = computed(() => String(locale.value || 'zh-TW'))
+
+async function loadFieldCatalog() {
+  if (fieldCatalog.value.length || fieldCatalogLoading.value) return
+  fieldCatalogLoading.value = true
+  try {
+    const { data } = await fetchWhatsappFieldCatalog()
+    fieldCatalog.value = Array.isArray(data) ? data : []
+  } catch {
+    fieldCatalog.value = []
+  } finally {
+    fieldCatalogLoading.value = false
+  }
+}
+
+function addBodyField() {
+  categoryForm.bodyFields.push('')
+}
+
+function removeBodyField(index: number) {
+  categoryForm.bodyFields.splice(index, 1)
+}
+
+function resetCategoryRecipeForm() {
+  categoryForm.languageCode = 'zh_HK'
+  categoryForm.bodyFields = []
+  categoryForm.headerEnabled = false
+  categoryForm.headerType = 'document'
+  categoryForm.headerField = ''
+}
+
+function applyCategoryRecipeFromRow(row: WhatsappTemplateCategory) {
+  categoryForm.languageCode = row.languageCode || 'zh_HK'
+  const recipe = row.paramRecipe || { body: [], header: null }
+  categoryForm.bodyFields = Array.isArray(recipe.body) ? [...recipe.body] : []
+  const header = recipe.header
+  if (header && header.field) {
+    categoryForm.headerEnabled = true
+    categoryForm.headerType = header.type === 'image' ? 'image' : 'document'
+    categoryForm.headerField = header.field
+  } else {
+    categoryForm.headerEnabled = false
+    categoryForm.headerType = 'document'
+    categoryForm.headerField = ''
+  }
+}
+
+function buildParamRecipePayload() {
+  const body = categoryForm.bodyFields.map((k) => k.trim()).filter(Boolean)
+  if (!categoryForm.headerEnabled) {
+    return { body, header: null as null }
+  }
+  return {
+    body,
+    header: {
+      type: categoryForm.headerType,
+      field: categoryForm.headerField.trim(),
+    },
+  }
+}
+
 const categoryForm = reactive({
   code: '',
   label: '',
   badgeTone: 'neutral' as WhatsappCategoryBadgeTone | string,
+  languageCode: 'zh_HK',
+  bodyFields: [] as string[],
+  headerEnabled: false,
+  headerType: 'document' as 'document' | 'image',
+  headerField: '',
   remark: '',
   active: true,
 })
 
 const categoryBadgeToneOptions = WHATSAPP_CATEGORY_BADGE_TONE_OPTIONS
-
-/** 模板表单：大厦下拉懒加载 */
-const buildingSelectOptions = ref<BuildingRecord[]>([])
-const buildingSelectLoading = ref(false)
-const buildingSelectLoadingMore = ref(false)
-const buildingSelectPage = ref(1)
-const buildingSelectHasMore = ref(true)
-const buildingSelectKeyword = ref('')
-let buildingSelectScrollEl: HTMLElement | null = null
-let buildingSelectScrollRaf = 0
 
 const diagramPreviewUrl = computed(
   () => templateForm.diagramUrl || attachmentPublicUrl(templateForm.diagramKey) || '',
@@ -218,7 +330,7 @@ const filteredTemplates = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   if (!q) return templates.value
   return templates.value.filter((n) =>
-    [n.label, n.templateName, n.buildingNames, n.categoryLabel, n.categoryCode, n.remark]
+    [n.label, n.templateName, n.categoryLabel, n.categoryCode, n.remark]
       .join(' ')
       .toLowerCase()
       .includes(q),
@@ -229,7 +341,7 @@ const filteredCategories = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   if (!q) return categories.value
   return categories.value.filter((n) =>
-    [n.label, n.code, n.remark].join(' ').toLowerCase().includes(q),
+    [n.label, n.code, n.languageCode, n.remark].join(' ').toLowerCase().includes(q),
   )
 })
 
@@ -248,6 +360,8 @@ const categorySelectOptions = computed(() => {
       code: editingTemplate.value.categoryCode || '',
       label: editingTemplate.value.categoryLabel || id,
       badgeTone: editingTemplate.value.categoryBadgeTone || 'neutral',
+      languageCode: editingTemplate.value.languageCode || 'zh_HK',
+      paramRecipe: editingTemplate.value.paramRecipe || { body: [], header: null },
       remark: '',
       sortOrder: 0,
       active: true,
@@ -344,15 +458,6 @@ function categoriesRowClassName({ row }: { row: WhatsappTemplateCategory }) {
     )
   }
   return classes.join(' ')
-}
-
-function appendUniqueById<T extends { id: string }>(prev: T[], next: T[]) {
-  const seen = new Set(prev.map((x) => x.id))
-  for (const item of next) {
-    if (seen.has(item.id)) continue
-    seen.add(item.id)
-    prev.push(item)
-  }
 }
 
 function onNumberDragStart(row: WhatsappBusinessNumber, e: DragEvent) {
@@ -520,125 +625,6 @@ async function loadCategories() {
   }
 }
 
-async function loadBuildingPage(reset: boolean) {
-  if (reset) {
-    buildingSelectLoading.value = true
-    buildingSelectPage.value = 1
-    buildingSelectHasMore.value = true
-  } else {
-    if (!buildingSelectHasMore.value || buildingSelectLoadingMore.value) return
-    buildingSelectLoadingMore.value = true
-  }
-  const page = reset ? 1 : buildingSelectPage.value + 1
-  const scrollEl = buildingSelectScrollEl
-  const prevTop = scrollEl?.scrollTop ?? 0
-  try {
-    const { data } = await fetchBuildings({
-      keyword: buildingSelectKeyword.value.trim() || undefined,
-      activeOnly: true,
-      page,
-      pageSize: 20,
-    })
-    const items = data.items || []
-    if (reset) {
-      const pinned = buildingSelectOptions.value.filter((b) =>
-        templateForm.buildingIds.includes(b.id),
-      )
-      buildingSelectOptions.value = pinned
-      appendUniqueById(buildingSelectOptions.value, items)
-    } else {
-      appendUniqueById(buildingSelectOptions.value, items)
-    }
-    buildingSelectPage.value = page
-    buildingSelectHasMore.value = items.length >= 20 && buildingSelectOptions.value.length < data.total
-    if (!reset && scrollEl) {
-      await nextTick()
-      scrollEl.scrollTop = prevTop
-    }
-  } catch (e) {
-    if (reset) {
-      await ElMessageBox.alert(errMsg(e), t('common.tip'), {
-        type: 'error',
-        confirmButtonText: t('common.confirm'),
-      })
-    }
-  } finally {
-    buildingSelectLoading.value = false
-    buildingSelectLoadingMore.value = false
-  }
-}
-
-function searchBuildingRemote(q: string) {
-  buildingSelectKeyword.value = q
-  void loadBuildingPage(true)
-}
-
-function unbindBuildingSelectScroll() {
-  if (buildingSelectScrollEl) {
-    buildingSelectScrollEl.removeEventListener('scroll', onBuildingSelectScroll)
-    buildingSelectScrollEl = null
-  }
-  if (buildingSelectScrollRaf) {
-    cancelAnimationFrame(buildingSelectScrollRaf)
-    buildingSelectScrollRaf = 0
-  }
-}
-
-function onBuildingSelectScroll() {
-  if (buildingSelectScrollRaf) return
-  buildingSelectScrollRaf = requestAnimationFrame(() => {
-    buildingSelectScrollRaf = 0
-    const el = buildingSelectScrollEl
-    if (!el) return
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) void loadBuildingPage(false)
-  })
-}
-
-function onBuildingSelectVisible(open: boolean) {
-  if (!open) {
-    unbindBuildingSelectScroll()
-    return
-  }
-  buildingSelectKeyword.value = ''
-  void loadBuildingPage(true).then(() => {
-    void nextTick(() => {
-      const wrap =
-        document.querySelector('.wa-building-select-popper .el-select-dropdown__wrap') ||
-        document.querySelector('.wa-building-select-popper .el-scrollbar__wrap')
-      if (wrap instanceof HTMLElement) {
-        buildingSelectScrollEl = wrap
-        wrap.addEventListener('scroll', onBuildingSelectScroll, { passive: true })
-      }
-    })
-  })
-}
-
-function seedBuildingOptions(row: WhatsappTemplate) {
-  const refs = row.buildings?.length
-    ? row.buildings
-    : (row.buildingIds || []).map((id) => ({ id, name: id }))
-  for (const b of refs) {
-    if (!b?.id) continue
-    if (buildingSelectOptions.value.some((x) => x.id === b.id)) continue
-    buildingSelectOptions.value.unshift({
-      id: b.id,
-      name: b.name || b.id,
-      address: '',
-      addressEn: '',
-      manager: '',
-      managerPhone: '',
-      email: '',
-      workingHours: '',
-      roomIds: [],
-      active: true,
-      createdBy: '',
-      createdAt: '',
-      updatedBy: '',
-      updatedAt: '',
-    })
-  }
-}
-
 function openCreateNumber() {
   editingNumber.value = null
   numberForm.label = ''
@@ -651,15 +637,22 @@ function openCreateNumber() {
 function openEditNumber(row: WhatsappBusinessNumber) {
   editingNumber.value = row
   numberForm.label = row.label
-  numberForm.phoneNumber = row.phoneNumber
+  numberForm.phoneNumber = formatWhatsappPhoneDisplay(row.phoneNumber)
   numberForm.remark = row.remark ?? ''
   numberForm.active = row.active
   numberDialogVisible.value = true
 }
 
+/** 失焦时把输入整理成友好显示（区号与号码分开） */
+function onPhoneNumberBlur() {
+  const raw = numberForm.phoneNumber.trim()
+  if (!raw) return
+  numberForm.phoneNumber = formatWhatsappPhoneDisplay(normalizeWhatsappPhone(raw))
+}
+
 async function saveNumber() {
   const label = numberForm.label.trim()
-  const phoneNumber = numberForm.phoneNumber.trim()
+  const phoneNumber = normalizeWhatsappPhone(numberForm.phoneNumber)
   if (!label) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.labelRequired'), t('common.tip'), {
       type: 'warning',
@@ -739,7 +732,6 @@ async function onToggleNumberActive(row: WhatsappBusinessNumber, active: boolean
 
 function openCreateTemplate() {
   editingTemplate.value = null
-  templateForm.buildingIds = []
   templateForm.categoryId = ''
   templateForm.label = ''
   templateForm.templateName = ''
@@ -747,14 +739,12 @@ function openCreateTemplate() {
   templateForm.diagramKey = ''
   templateForm.diagramUrl = ''
   templateForm.active = true
-  buildingSelectOptions.value = []
   void loadCategories()
   templateDialogVisible.value = true
 }
 
 function openEditTemplate(row: WhatsappTemplate) {
   editingTemplate.value = row
-  templateForm.buildingIds = [...(row.buildingIds || [])]
   templateForm.categoryId = row.categoryId
   templateForm.label = row.label
   templateForm.templateName = row.templateName
@@ -762,7 +752,6 @@ function openEditTemplate(row: WhatsappTemplate) {
   templateForm.diagramKey = row.diagramKey ?? ''
   templateForm.diagramUrl = row.diagramUrl || attachmentPublicUrl(row.diagramKey) || ''
   templateForm.active = row.active
-  seedBuildingOptions(row)
   void loadCategories()
   templateDialogVisible.value = true
 }
@@ -774,6 +763,8 @@ function openCreateCategory() {
   categoryForm.badgeTone = 'neutral'
   categoryForm.remark = ''
   categoryForm.active = true
+  resetCategoryRecipeForm()
+  void loadFieldCatalog()
   categoryDialogVisible.value = true
 }
 
@@ -784,6 +775,8 @@ function openEditCategory(row: WhatsappTemplateCategory) {
   categoryForm.badgeTone = row.badgeTone || 'neutral'
   categoryForm.remark = row.remark ?? ''
   categoryForm.active = row.active
+  applyCategoryRecipeFromRow(row)
+  void loadFieldCatalog()
   categoryDialogVisible.value = true
 }
 
@@ -857,17 +850,9 @@ async function onDiagramFileChange(ev: Event) {
 }
 
 async function saveTemplate() {
-  const buildingIds = [...new Set(templateForm.buildingIds.map((id) => id.trim()).filter(Boolean))]
   const categoryId = templateForm.categoryId.trim()
   const label = templateForm.label.trim()
   const templateName = templateForm.templateName.trim()
-  if (!buildingIds.length) {
-    await ElMessageBox.alert(t('systemSettings.whatsapp.buildingRequired'), t('common.tip'), {
-      type: 'warning',
-      confirmButtonText: t('common.confirm'),
-    })
-    return
-  }
   if (!categoryId) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.categoryRequired'), t('common.tip'), {
       type: 'warning',
@@ -893,7 +878,6 @@ async function saveTemplate() {
   const isCreate = !editingTemplate.value
   try {
     const payload = {
-      buildingIds,
       categoryId,
       label,
       templateName,
@@ -923,6 +907,7 @@ async function saveTemplate() {
 async function saveCategory() {
   const code = categoryForm.code.trim().toLowerCase()
   const label = categoryForm.label.trim()
+  const languageCode = categoryForm.languageCode.trim()
   if (!code) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.categoryCodeRequired'), t('common.tip'), {
       type: 'warning',
@@ -937,12 +922,29 @@ async function saveCategory() {
     })
     return
   }
+  if (!languageCode) {
+    await ElMessageBox.alert(t('systemSettings.whatsapp.languageCodeRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  if (categoryForm.headerEnabled && !categoryForm.headerField.trim()) {
+    await ElMessageBox.alert(t('systemSettings.whatsapp.paramFieldPlaceholder'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  const paramRecipe = buildParamRecipePayload()
   categorySaving.value = true
   const isCreate = !editingCategory.value
   try {
     const payload = {
       code,
       label,
+      languageCode,
+      paramRecipe,
       badgeTone: whatsappTemplateCategoryTone(categoryForm.badgeTone),
       remark: categoryForm.remark.trim(),
       active: !!categoryForm.active,
@@ -1061,6 +1063,7 @@ async function onCategoryDrop(target: WhatsappTemplateCategory, e: DragEvent) {
 }
 
 function openCreateForActiveTab() {
+  if (activeTab.value === 'connect') return
   if (activeTab.value === 'numbers') openCreateNumber()
   else if (activeTab.value === 'categories') openCreateCategory()
   else openCreateTemplate()
@@ -1117,7 +1120,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  unbindBuildingSelectScroll()
   wideViewportMql?.removeEventListener('change', onWideViewportChange)
   wideViewportMql = null
 })
@@ -1125,8 +1127,11 @@ onUnmounted(() => {
 
 <template>
   <div class="wa-settings">
-    <div class="wa-tabs-wrap">
-      <div class="wa-tabs-wrap__actions">
+    <div
+      class="wa-tabs-wrap"
+      :class="{ 'wa-tabs-wrap--connect': activeTab === 'connect' }"
+    >
+      <div v-if="showListActions" class="wa-tabs-wrap__actions">
         <el-input
           v-model="keyword"
           clearable
@@ -1147,6 +1152,18 @@ onUnmounted(() => {
       </div>
 
       <el-tabs v-model="activeTab" class="wa-tabs">
+      <el-tab-pane name="connect">
+        <template #label>
+          <span class="wa-tab-label">
+            <el-icon :size="16"><Connection /></el-icon>
+            <span>{{ t('systemSettings.whatsapp.connectTab') }}</span>
+          </span>
+        </template>
+        <div class="wa-pane wa-pane--connect">
+          <slot name="connect" />
+        </div>
+      </el-tab-pane>
+
       <el-tab-pane name="numbers">
         <template #label>
           <span class="wa-tab-label">
@@ -1216,10 +1233,14 @@ onUnmounted(() => {
                 <el-table-column
                   prop="phoneNumber"
                   :label="t('systemSettings.fields.whatsappPhoneNumber')"
-                  :min-width="colW(t('systemSettings.fields.whatsappPhoneNumber'), { contentMin: 148 })"
+                  :min-width="colW(t('systemSettings.fields.whatsappPhoneNumber'), { contentMin: 168 })"
                   class-name="col-code"
                   label-class-name="col-code"
-                />
+                >
+                  <template #default="{ row }">
+                    <span :title="row.phoneNumber">{{ formatWhatsappPhoneDisplay(row.phoneNumber) }}</span>
+                  </template>
+                </el-table-column>
                 <el-table-column
                   prop="remark"
                   :label="t('systemSettings.fields.whatsappRemark')"
@@ -1303,6 +1324,188 @@ onUnmounted(() => {
         </div>
       </el-tab-pane>
 
+      <el-tab-pane name="categories">
+        <template #label>
+          <span class="wa-tab-label">
+            <el-icon :size="16"><Collection /></el-icon>
+            <span>{{ t('systemSettings.sections.whatsappCategories') }}</span>
+            <span
+              class="wa-tab-count"
+              :title="t('systemSettings.whatsapp.activeOfTotal', { active: categoriesActiveCount, total: categories.length })"
+            >
+              {{ categories.length }}
+            </span>
+          </span>
+        </template>
+
+        <div class="wa-pane">
+          <div class="table-card wa-pane__table">
+            <div
+              v-loading="categoriesLoading || categoriesReordering"
+              class="table-scroll"
+              element-loading-background="rgba(247, 250, 248, 0.78)"
+            >
+              <el-table
+                :key="`${tableLayoutKey}-categories`"
+                class="wa-table"
+                :data="categoriesPaged"
+                row-key="id"
+                height="100%"
+                stripe
+                border
+                :row-class-name="categoriesRowClassName"
+                style="width: 100%"
+              >
+                <el-table-column
+                  label="#"
+                  :width="perms.update ? 60 : 44"
+                  align="center"
+                  header-align="center"
+                  class-name="col-wa-index"
+                  label-class-name="col-wa-index"
+                >
+                  <template #default="{ row, $index }">
+                    <div
+                      class="wa-index-cell"
+                      @dragover="onCategoryDragOver(row, $event)"
+                      @drop="onCategoryDrop(row, $event)"
+                      @dragleave="onCategoryDragLeave(row)"
+                    >
+                      <button
+                        v-if="perms.update"
+                        type="button"
+                        class="wa-row__handle"
+                        draggable="true"
+                        :title="t('systemSettings.whatsapp.dragReorder')"
+                        :aria-label="t('systemSettings.whatsapp.dragReorder')"
+                        @dragstart="onCategoryDragStart(row, $event)"
+                        @dragend="onCategoryDragEnd"
+                      >
+                        <el-icon :size="14"><Rank /></el-icon>
+                      </button>
+                      <span class="wa-index-cell__num">{{ categoriesRowIndex($index) }}</span>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="label"
+                  :label="t('systemSettings.fields.whatsappCategoryLabel')"
+                  :min-width="statusColW(
+                    t('systemSettings.fields.whatsappCategoryLabel'),
+                    categories.map((c) => c.label),
+                    { interactive: false },
+                  )"
+                >
+                  <template #default="{ row }">
+                    <StatusBadge
+                      :tone="whatsappTemplateCategoryTone(row.badgeTone)"
+                      :label="row.label"
+                    />
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="code"
+                  :label="t('systemSettings.fields.whatsappCategoryCode')"
+                  :min-width="colW(t('systemSettings.fields.whatsappCategoryCode'), { contentMin: 140 })"
+                  class-name="col-code"
+                  label-class-name="col-code"
+                  show-overflow-tooltip
+                />
+                <el-table-column
+                  prop="languageCode"
+                  :label="t('systemSettings.fields.whatsappTemplateLanguage')"
+                  :min-width="colW(t('systemSettings.fields.whatsappTemplateLanguage'), { contentMin: 88 })"
+                  show-overflow-tooltip
+                />
+                <el-table-column
+                  prop="remark"
+                  :label="t('systemSettings.fields.whatsappRemark')"
+                  :min-width="textColW(t('systemSettings.fields.whatsappRemark'), { kind: 'long' })"
+                  show-overflow-tooltip
+                />
+                <el-table-column
+                  prop="templateCount"
+                  :label="t('systemSettings.fields.whatsappCategoryTemplateCount')"
+                  :width="colW(t('systemSettings.fields.whatsappCategoryTemplateCount'), { contentMin: 52 })"
+                  align="center"
+                  header-align="center"
+                />
+                <el-table-column
+                  prop="active"
+                  :label="t('systemSettings.fields.whatsappActive')"
+                  :width="activeColW"
+                  align="center"
+                  header-align="center"
+                  class-name="col-switch"
+                  label-class-name="col-switch"
+                >
+                  <template #default="{ row }">
+                    <el-switch
+                      :model-value="row.active"
+                      :disabled="!perms.update"
+                      @change="(v: string | number | boolean) => onToggleCategoryActive(row, !!v)"
+                    />
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  v-if="perms.update"
+                  :label="t('common.actions')"
+                  :width="templateActionColW"
+                  fixed="right"
+                  class-name="col-actions"
+                  label-class-name="col-actions"
+                >
+                  <template #default="{ row }">
+                    <div class="action-pills">
+                      <button
+                        v-admin-glow="perms.codes.update"
+                        type="button"
+                        class="action-pill action-pill--edit"
+                        @click="openEditCategory(row)"
+                      >
+                        {{ t('common.edit') }}
+                      </button>
+                      <button
+                        v-admin-glow="perms.codes.update"
+                        type="button"
+                        class="action-pill action-pill--danger"
+                        @click="onDeleteCategory(row)"
+                      >
+                        {{ t('common.delete') }}
+                      </button>
+                    </div>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <div v-if="!keyword.trim() && !categories.length" class="wa-empty">
+                    <el-icon :size="28" class="wa-empty__icon"><Collection /></el-icon>
+                    <p class="wa-empty__title">{{ t('systemSettings.whatsapp.emptyCategories') }}</p>
+                    <el-button
+                      v-if="perms.update"
+                      v-admin-glow="perms.codes.update"
+                      type="primary"
+                      plain
+                      @click="openCreateCategory"
+                    >
+                      <el-icon class="el-icon--left"><Plus /></el-icon>
+                      {{ t('systemSettings.whatsapp.addCategory') }}
+                    </el-button>
+                  </div>
+                  <span v-else>{{ t('common.noSearchResults') }}</span>
+                </template>
+              </el-table>
+            </div>
+            <div class="table-pagination">
+              <TablePagination
+                v-model:page="categoriesPage"
+                v-model:page-size="categoriesPageSize"
+                :total="categoriesTotal"
+                :page-sizes="categoriesPageSizes"
+              />
+            </div>
+          </div>
+        </div>
+      </el-tab-pane>
       <el-tab-pane name="templates">
         <template #label>
           <span class="wa-tab-label">
@@ -1416,12 +1619,6 @@ onUnmounted(() => {
                   </template>
                 </el-table-column>
                 <el-table-column
-                  prop="buildingNames"
-                  :label="t('systemSettings.fields.whatsappTemplateBuilding')"
-                  :min-width="colW(t('systemSettings.fields.whatsappTemplateBuilding'), { contentMin: isWideViewport ? 140 : 160 })"
-                  show-overflow-tooltip
-                />
-                <el-table-column
                   prop="remark"
                   :label="t('systemSettings.fields.whatsappRemark')"
                   :min-width="textColW(t('systemSettings.fields.whatsappRemark'), { kind: 'long' })"
@@ -1504,182 +1701,6 @@ onUnmounted(() => {
         </div>
       </el-tab-pane>
 
-      <el-tab-pane name="categories">
-        <template #label>
-          <span class="wa-tab-label">
-            <el-icon :size="16"><Collection /></el-icon>
-            <span>{{ t('systemSettings.sections.whatsappCategories') }}</span>
-            <span
-              class="wa-tab-count"
-              :title="t('systemSettings.whatsapp.activeOfTotal', { active: categoriesActiveCount, total: categories.length })"
-            >
-              {{ categories.length }}
-            </span>
-          </span>
-        </template>
-
-        <div class="wa-pane">
-          <div class="table-card wa-pane__table">
-            <div
-              v-loading="categoriesLoading || categoriesReordering"
-              class="table-scroll"
-              element-loading-background="rgba(247, 250, 248, 0.78)"
-            >
-              <el-table
-                :key="`${tableLayoutKey}-categories`"
-                class="wa-table"
-                :data="categoriesPaged"
-                row-key="id"
-                height="100%"
-                stripe
-                border
-                :row-class-name="categoriesRowClassName"
-                style="width: 100%"
-              >
-                <el-table-column
-                  label="#"
-                  :width="perms.update ? 60 : 44"
-                  align="center"
-                  header-align="center"
-                  class-name="col-wa-index"
-                  label-class-name="col-wa-index"
-                >
-                  <template #default="{ row, $index }">
-                    <div
-                      class="wa-index-cell"
-                      @dragover="onCategoryDragOver(row, $event)"
-                      @drop="onCategoryDrop(row, $event)"
-                      @dragleave="onCategoryDragLeave(row)"
-                    >
-                      <button
-                        v-if="perms.update"
-                        type="button"
-                        class="wa-row__handle"
-                        draggable="true"
-                        :title="t('systemSettings.whatsapp.dragReorder')"
-                        :aria-label="t('systemSettings.whatsapp.dragReorder')"
-                        @dragstart="onCategoryDragStart(row, $event)"
-                        @dragend="onCategoryDragEnd"
-                      >
-                        <el-icon :size="14"><Rank /></el-icon>
-                      </button>
-                      <span class="wa-index-cell__num">{{ categoriesRowIndex($index) }}</span>
-                    </div>
-                  </template>
-                </el-table-column>
-                <el-table-column
-                  prop="label"
-                  :label="t('systemSettings.fields.whatsappCategoryLabel')"
-                  :min-width="statusColW(
-                    t('systemSettings.fields.whatsappCategoryLabel'),
-                    categories.map((c) => c.label),
-                    { interactive: false },
-                  )"
-                >
-                  <template #default="{ row }">
-                    <StatusBadge
-                      :tone="whatsappTemplateCategoryTone(row.badgeTone)"
-                      :label="row.label"
-                    />
-                  </template>
-                </el-table-column>
-                <el-table-column
-                  prop="code"
-                  :label="t('systemSettings.fields.whatsappCategoryCode')"
-                  :min-width="colW(t('systemSettings.fields.whatsappCategoryCode'), { contentMin: 140 })"
-                  class-name="col-code"
-                  label-class-name="col-code"
-                  show-overflow-tooltip
-                />
-                <el-table-column
-                  prop="remark"
-                  :label="t('systemSettings.fields.whatsappRemark')"
-                  :min-width="textColW(t('systemSettings.fields.whatsappRemark'), { kind: 'long' })"
-                  show-overflow-tooltip
-                />
-                <el-table-column
-                  prop="templateCount"
-                  :label="t('systemSettings.fields.whatsappCategoryTemplateCount')"
-                  :width="colW(t('systemSettings.fields.whatsappCategoryTemplateCount'), { contentMin: 52 })"
-                  align="center"
-                  header-align="center"
-                />
-                <el-table-column
-                  prop="active"
-                  :label="t('systemSettings.fields.whatsappActive')"
-                  :width="activeColW"
-                  align="center"
-                  header-align="center"
-                  class-name="col-switch"
-                  label-class-name="col-switch"
-                >
-                  <template #default="{ row }">
-                    <el-switch
-                      :model-value="row.active"
-                      :disabled="!perms.update"
-                      @change="(v: string | number | boolean) => onToggleCategoryActive(row, !!v)"
-                    />
-                  </template>
-                </el-table-column>
-                <el-table-column
-                  v-if="perms.update"
-                  :label="t('common.actions')"
-                  :width="templateActionColW"
-                  fixed="right"
-                  class-name="col-actions"
-                  label-class-name="col-actions"
-                >
-                  <template #default="{ row }">
-                    <div class="action-pills">
-                      <button
-                        v-admin-glow="perms.codes.update"
-                        type="button"
-                        class="action-pill action-pill--edit"
-                        @click="openEditCategory(row)"
-                      >
-                        {{ t('common.edit') }}
-                      </button>
-                      <button
-                        v-admin-glow="perms.codes.update"
-                        type="button"
-                        class="action-pill action-pill--danger"
-                        @click="onDeleteCategory(row)"
-                      >
-                        {{ t('common.delete') }}
-                      </button>
-                    </div>
-                  </template>
-                </el-table-column>
-                <template #empty>
-                  <div v-if="!keyword.trim() && !categories.length" class="wa-empty">
-                    <el-icon :size="28" class="wa-empty__icon"><Collection /></el-icon>
-                    <p class="wa-empty__title">{{ t('systemSettings.whatsapp.emptyCategories') }}</p>
-                    <el-button
-                      v-if="perms.update"
-                      v-admin-glow="perms.codes.update"
-                      type="primary"
-                      plain
-                      @click="openCreateCategory"
-                    >
-                      <el-icon class="el-icon--left"><Plus /></el-icon>
-                      {{ t('systemSettings.whatsapp.addCategory') }}
-                    </el-button>
-                  </div>
-                  <span v-else>{{ t('common.noSearchResults') }}</span>
-                </template>
-              </el-table>
-            </div>
-            <div class="table-pagination">
-              <TablePagination
-                v-model:page="categoriesPage"
-                v-model:page-size="categoriesPageSize"
-                :total="categoriesTotal"
-                :page-sizes="categoriesPageSizes"
-              />
-            </div>
-          </div>
-        </div>
-      </el-tab-pane>
 
       </el-tabs>
     </div>
@@ -1700,7 +1721,13 @@ onUnmounted(() => {
           <el-input v-model="numberForm.label" maxlength="80" />
         </el-form-item>
         <el-form-item :label="t('systemSettings.fields.whatsappPhoneNumber')" required>
-          <el-input v-model="numberForm.phoneNumber" maxlength="40" />
+          <el-input
+            v-model="numberForm.phoneNumber"
+            maxlength="40"
+            :placeholder="t('systemSettings.whatsapp.phonePlaceholder')"
+            @blur="onPhoneNumberBlur"
+          />
+          <p class="wa-field-hint">{{ t('systemSettings.whatsapp.phoneHint') }}</p>
         </el-form-item>
         <el-form-item :label="t('systemSettings.fields.whatsappRemark')">
           <el-input
@@ -1736,39 +1763,10 @@ onUnmounted(() => {
           ? t('systemSettings.whatsapp.editTemplate')
           : t('systemSettings.whatsapp.addTemplate')
       "
-      width="480px"
+      width="560px"
       destroy-on-close
     >
       <el-form label-position="top">
-        <el-form-item :label="t('systemSettings.fields.whatsappTemplateBuilding')" required>
-          <el-select
-            v-model="templateForm.buildingIds"
-            multiple
-            filterable
-            remote
-            reserve-keyword
-            clearable
-            collapse-tags
-            collapse-tags-tooltip
-            :max-collapse-tags="2"
-            class="wa-full-select"
-            popper-class="wa-building-select-popper"
-            :remote-method="searchBuildingRemote"
-            :loading="buildingSelectLoading"
-            :placeholder="t('common.pleaseSelect')"
-            @visible-change="onBuildingSelectVisible"
-          >
-            <el-option
-              v-for="b in buildingSelectOptions"
-              :key="b.id"
-              :label="b.name"
-              :value="b.id"
-            />
-            <template #empty>
-              <div class="wa-select-empty">{{ t('common.noSearchResults') }}</div>
-            </template>
-          </el-select>
-        </el-form-item>
         <el-form-item :label="t('systemSettings.fields.whatsappTemplateCategory')" required>
           <el-select
             v-model="templateForm.categoryId"
@@ -1793,6 +1791,9 @@ onUnmounted(() => {
         <el-form-item :label="t('systemSettings.fields.whatsappTemplateName')" required>
           <el-input v-model="templateForm.templateName" maxlength="120" />
         </el-form-item>
+        <p class="wa-field-hint wa-inherit-hint">
+          {{ t('systemSettings.whatsapp.templateInheritsCategoryHint') }}
+        </p>
         <el-form-item :label="t('systemSettings.fields.whatsappDiagram')">
           <div class="wa-diagram-field">
             <button
@@ -1884,7 +1885,7 @@ onUnmounted(() => {
           ? t('systemSettings.whatsapp.editCategory')
           : t('systemSettings.whatsapp.addCategory')
       "
-      width="480px"
+      width="560px"
       destroy-on-close
     >
       <el-form label-position="top">
@@ -1898,6 +1899,120 @@ onUnmounted(() => {
             :disabled="!!editingCategory"
             :placeholder="t('systemSettings.whatsapp.categoryCodeHint')"
           />
+        </el-form-item>
+        <el-form-item :label="t('systemSettings.fields.whatsappTemplateLanguage')" required>
+          <el-select
+            v-model="categoryForm.languageCode"
+            filterable
+            allow-create
+            default-first-option
+            class="wa-full-select"
+            :placeholder="t('common.pleaseSelect')"
+          >
+            <el-option
+              v-for="opt in WHATSAPP_LANGUAGE_OPTIONS"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('systemSettings.fields.whatsappParamBody')">
+          <div class="wa-param-body">
+            <p class="wa-param-hint">{{ t('systemSettings.whatsapp.paramBodyHint') }}</p>
+            <div
+              v-for="(_field, idx) in categoryForm.bodyFields"
+              :key="`cat-body-${idx}`"
+              class="wa-param-row"
+            >
+              <span class="wa-param-row__idx">{{ idx + 1 }}</span>
+              <el-select
+                :key="`body-${idx}-${fieldSelectLocaleKey}`"
+                v-model="categoryForm.bodyFields[idx]"
+                filterable
+                clearable
+                value-on-clear=""
+                fit-input-width
+                class="wa-param-row__select"
+                :loading="fieldCatalogLoading"
+                :placeholder="t('systemSettings.whatsapp.paramFieldPlaceholder')"
+                :teleported="false"
+              >
+                <el-option
+                  v-for="f in bodyFieldOptions"
+                  :key="f.key"
+                  :label="fieldOptionLabel(f)"
+                  :value="f.key"
+                />
+              </el-select>
+              <button
+                type="button"
+                class="wa-param-row__remove"
+                :aria-label="t('common.delete')"
+                @click="removeBodyField(idx)"
+              >
+                <el-icon><Delete /></el-icon>
+              </button>
+            </div>
+            <p v-if="!categoryForm.bodyFields.length" class="wa-param-empty">
+              {{ t('systemSettings.whatsapp.paramBodyEmpty') }}
+            </p>
+            <button type="button" class="wa-param-add" @click="addBodyField">
+              <el-icon class="el-icon--left"><Plus /></el-icon>
+              {{ t('systemSettings.whatsapp.paramBodyAdd') }}
+            </button>
+          </div>
+        </el-form-item>
+        <el-form-item :label="t('systemSettings.fields.whatsappParamHeader')">
+          <div class="wa-param-header">
+            <div class="wa-param-header__toggle">
+              <el-switch v-model="categoryForm.headerEnabled" />
+              <span>{{ t('systemSettings.whatsapp.paramHeaderEnable') }}</span>
+            </div>
+            <p class="wa-param-hint">{{ t('systemSettings.whatsapp.paramHeaderHint') }}</p>
+            <template v-if="categoryForm.headerEnabled">
+              <el-form-item
+                :label="t('systemSettings.fields.whatsappParamHeaderType')"
+                class="wa-param-header__nested"
+              >
+                <el-select v-model="categoryForm.headerType" class="wa-full-select" :teleported="false">
+                  <el-option
+                    value="document"
+                    :label="t('systemSettings.whatsapp.paramHeaderTypeDocument')"
+                  />
+                  <el-option
+                    value="image"
+                    :label="t('systemSettings.whatsapp.paramHeaderTypeImage')"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item
+                :label="t('systemSettings.fields.whatsappParamHeaderField')"
+                class="wa-param-header__nested"
+                required
+              >
+                <el-select
+                  :key="`header-${fieldSelectLocaleKey}`"
+                  v-model="categoryForm.headerField"
+                  filterable
+                  clearable
+                  value-on-clear=""
+                  fit-input-width
+                  class="wa-full-select"
+                  :loading="fieldCatalogLoading"
+                  :placeholder="t('systemSettings.whatsapp.paramFieldPlaceholder')"
+                  :teleported="false"
+                >
+                  <el-option
+                    v-for="f in mediaFieldOptions"
+                    :key="f.key"
+                    :label="fieldOptionLabel(f)"
+                    :value="f.key"
+                  />
+                </el-select>
+              </el-form-item>
+            </template>
+          </div>
         </el-form-item>
         <el-form-item :label="t('systemSettings.fields.whatsappCategoryBadgeTone')" required>
           <el-select
@@ -2084,6 +2199,13 @@ onUnmounted(() => {
   width: 100%;
 }
 
+.wa-full-select :deep(.el-select__popper),
+.wa-full-select :deep(.el-popper) {
+  width: 100% !important;
+  min-width: 100% !important;
+  box-sizing: border-box;
+}
+
 .wa-select-empty {
   padding: 10px 12px;
   color: #7a8a82;
@@ -2094,6 +2216,19 @@ onUnmounted(() => {
   flex-shrink: 0;
   margin: 0 0 12px;
   padding-right: 22rem;
+}
+
+.wa-tabs-wrap--connect .wa-tabs :deep(.el-tabs__header) {
+  padding-right: 0;
+}
+
+.wa-pane--connect,
+.wa-pane--auto-notify {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 2px 12px;
+  box-sizing: border-box;
 }
 
 .wa-tabs :deep(.el-tabs__nav-wrap::after) {
@@ -2310,11 +2445,16 @@ onUnmounted(() => {
   flex: 0 0 auto;
 }
 
-.wa-tone-select__hint {
+.wa-tone-select__hint,
+.wa-field-hint {
   margin: 6px 0 0;
   font-size: 0.82rem;
   color: var(--lb-muted, #666);
   line-height: 1.4;
+}
+
+.wa-inherit-hint {
+  margin: 0 0 14px;
 }
 
 .wa-diagram-field {
@@ -2462,6 +2602,112 @@ onUnmounted(() => {
   font-size: 0.78rem;
   color: #6b7c74;
   line-height: 1.4;
+}
+
+.wa-param-hint {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: #6b7c74;
+  line-height: 1.4;
+}
+
+.wa-param-empty {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  color: #8a9a92;
+}
+
+.wa-param-body,
+.wa-param-header {
+  width: 100%;
+}
+
+.wa-param-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.wa-param-row__idx {
+  flex: 0 0 22px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #6b7c74;
+  text-align: center;
+}
+
+.wa-param-row__select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.wa-param-row__select :deep(.el-select__wrapper) {
+  width: 100%;
+}
+
+/* teleported=false 时下拉贴合触发框宽度 */
+.wa-param-row__select :deep(.el-select__popper),
+.wa-param-row__select :deep(.el-popper) {
+  width: 100% !important;
+  min-width: 100% !important;
+  box-sizing: border-box;
+}
+
+.wa-param-row__remove {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #e5c7c7;
+  border-radius: 8px;
+  background: #fff;
+  color: #c45656;
+  cursor: pointer;
+}
+
+.wa-param-row__remove:hover {
+  background: #fef0f0;
+}
+
+.wa-param-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--lb-brand, #0f4a32);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wa-param-add:hover {
+  text-decoration: underline;
+}
+
+.wa-param-header__toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  font-size: 0.88rem;
+  color: #33443c;
+}
+
+.wa-param-header__nested {
+  margin-bottom: 8px;
+}
+
+.wa-param-header__nested:last-child {
+  margin-bottom: 0;
 }
 
 .action-pills {

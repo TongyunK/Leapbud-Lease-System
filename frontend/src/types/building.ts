@@ -15,6 +15,7 @@ export interface BuildingRecord {
     categoryId: string
     categoryCode: string
     categoryLabel: string
+    categoryBadgeTone?: string
     active: boolean
   }>
   email: string
@@ -35,6 +36,10 @@ export interface BuildingRecord {
   whatsappBusinessNumberLabel?: string
   whatsappBusinessPhoneNumber?: string
   whatsappAutoSendEnabled?: boolean
+  whatsappReceiptConfirmEnabled?: boolean
+  whatsappMonthlyInvoiceEnabled?: boolean
+  whatsappPaymentReminderEnabled?: boolean
+  whatsappLateFeeEnabled?: boolean
   active: boolean
   createdBy: string
   createdAt: string

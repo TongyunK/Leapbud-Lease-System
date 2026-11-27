@@ -50,6 +50,7 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatInvoiceRemark } from '@/utils/invoiceRemark'
 import { packFilterValues } from '@/utils/columnFilter'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -1857,7 +1858,7 @@ async function onImportFile(ev: Event) {
             :min-width="textColW(t('receivable.fields.remark'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ row.remark || '—' }}</template>
+            <template #default="{ row }">{{ formatInvoiceRemark(row.remark, t) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('receivable.fields.receiptCount'), { interactive: true, contentMin: 80 })"

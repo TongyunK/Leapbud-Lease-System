@@ -81,17 +81,20 @@ export const INVOICE_TYPES = [
   'Others',
   '1, Charging Period',
   'Electricity',
+  /** 超时手续费／罚金（系统逾期任务开票） */
+  'Fine',
   /** @deprecated 旧导入兼容，展示等同 Others */
   '10, Other charges',
 ] as const
 
 export type InvoiceType = (typeof INVOICE_TYPES)[number]
 
-/** 合约发票可选类型（不含短租；顺序：Deposit / Charging Period / Electricity / Others） */
+/** 合约发票可选类型（不含短租；顺序：Deposit / Charging Period / Electricity / Fine / Others） */
 export const CONTRACT_INVOICE_TYPES = [
   'Deposit',
   '1, Charging Period',
   'Electricity',
+  'Fine',
   'Others',
 ] as const
 
@@ -108,6 +111,7 @@ export const INVOICE_TYPE_I18N_KEY: Record<string, string> = {
   Others: 'others',
   '1, Charging Period': 'chargingPeriod',
   Electricity: 'electricity',
+  Fine: 'fine',
   '10, Other charges': 'others',
 }
 

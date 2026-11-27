@@ -14,6 +14,8 @@ export function createWhatsappTemplateCategoryApi(payload: {
   code: string
   label: string
   badgeTone?: string
+  languageCode?: string
+  paramRecipe?: { body: string[]; header?: { type: 'document' | 'image'; field: string } | null }
   remark?: string
   sortOrder?: number
   active?: boolean
@@ -29,6 +31,8 @@ export function updateWhatsappTemplateCategoryApi(
     code?: string
     label?: string
     badgeTone?: string
+    languageCode?: string
+    paramRecipe?: { body: string[]; header?: { type: 'document' | 'image'; field: string } | null }
     remark?: string
     sortOrder?: number
     active?: boolean

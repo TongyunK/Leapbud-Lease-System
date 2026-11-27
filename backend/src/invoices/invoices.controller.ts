@@ -13,11 +13,29 @@ import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger
 import { UserRole } from '@prisma/client'
 import { InvoicesService } from './invoices.service'
 import { InvoiceAutoService } from './invoice-auto.service'
+import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import {
   CreateInvoiceDto,
   ImportInvoicesDto,
   UpdateInvoiceDto,
 } from './dto/invoice.dto'
+import { IsOptional, IsString } from 'class-validator'
+import { ApiPropertyOptional } from '@nestjs/swagger'
+
+class SendInvoiceWhatsappDto {
+  @ApiPropertyOptional({ description: '可选：覆盖 PDF 公网链接（测发用）' })
+  @IsOptional()
+  @IsString()
+  documentUrl?: string
+
+  @ApiPropertyOptional({
+    description:
+      '可选：强制模板分类（测发用）。monthly_invoice／payment_reminder／overdue_handling_fee；不传则按发票类型自动选',
+  })
+  @IsOptional()
+  @IsString()
+  categoryCode?: string
+}
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { RolesGuard } from '../auth/roles.guard'
 import { Roles } from '../auth/roles.decorator'
@@ -37,6 +55,7 @@ export class InvoicesController {
   constructor(
     private readonly invoicesService: InvoicesService,
     private readonly invoiceAuto: InvoiceAutoService,
+    private readonly whatsappAutoNotify: WhatsappAutoNotifyService,
   ) {}
 
   @Get()
@@ -194,6 +213,21 @@ export class InvoicesController {
   @ApiOkResponse({ description: 'Invoice detail' })
   findOne(@Param('id') id: string) {
     return this.invoicesService.findOne(id)
+  }
+
+  @RequirePermissions('invoices:whatsappTest', 'invoices:send')
+  @Post(':id/send-whatsapp')
+  @ApiOkResponse({ description: '手动发送发票 WhatsApp 模板（号码优先取客户主使用者）' })
+  sendWhatsapp(
+    @Param('id') id: string,
+    @Body() dto: SendInvoiceWhatsappDto = {},
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.whatsappAutoNotify.sendInvoiceManual(id, {
+      documentUrl: dto?.documentUrl,
+      categoryCode: dto?.categoryCode,
+      actorId: actorUserId(user),
+    })
   }
 
   @RequirePermissions('invoices:create')
