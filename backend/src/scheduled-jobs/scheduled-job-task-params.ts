@@ -13,6 +13,8 @@ export type ScheduledJobChannel = (typeof SCHEDULED_JOB_CHANNELS)[number]
 
 export type ScheduledJobTaskParams = {
   rentInvoiceLeadDays?: number
+  /** 收款期限相对缴费期起日（发票日期）向后偏移天数 0–90 */
+  paymentDueOffsetDays?: number
   /** 期限前催缴天数（不含收款日）：daysToDue ∈ [1, N] */
   reminderDaysBeforeDue?: number
   lateFeeIntervalDays?: number
@@ -28,6 +30,7 @@ export type ScheduledJobTaskParams = {
 
 export type ScheduledJobTaskParamsFallback = {
   rentInvoiceLeadDays: number
+  paymentDueOffsetDays: number
   reminderDaysBeforeDue: number
   lateFeeIntervalDays: number
   lateFeeBaseAmount: number
@@ -107,6 +110,9 @@ export function parseTaskParamsJson(raw: unknown): ScheduledJobTaskParams {
       90,
     )
   }
+  if (obj.paymentDueOffsetDays != null) {
+    out.paymentDueOffsetDays = asInt(obj.paymentDueOffsetDays, 3, 0, 90)
+  }
   if (obj.reminderDaysBeforeDue != null) {
     out.reminderDaysBeforeDue = asInt(obj.reminderDaysBeforeDue, 2, 1, 30)
   }
@@ -173,6 +179,7 @@ export function resolveTaskParamsForHandler(
   if (handlerKey === HANDLER_RENT_INVOICE_DUE) {
     return {
       rentInvoiceLeadDays: parsed.rentInvoiceLeadDays ?? fallback.rentInvoiceLeadDays,
+      paymentDueOffsetDays: parsed.paymentDueOffsetDays ?? fallback.paymentDueOffsetDays,
       sendEnabled,
       channels,
       whatsappCategoryCode,
@@ -237,6 +244,9 @@ export function mergeTaskParamsForHandler(
     if (patch.rentInvoiceLeadDays != null) {
       next.rentInvoiceLeadDays = asInt(patch.rentInvoiceLeadDays, 7, 1, 90)
     }
+    if (patch.paymentDueOffsetDays != null) {
+      next.paymentDueOffsetDays = asInt(patch.paymentDueOffsetDays, 3, 0, 90)
+    }
     delete next.monthlyLeadDays
     delete next.reminderDaysBeforeDue
     delete next.lateFeeIntervalDays
@@ -247,12 +257,14 @@ export function mergeTaskParamsForHandler(
       next.reminderDaysBeforeDue = asInt(patch.reminderDaysBeforeDue, 2, 1, 30)
     }
     delete next.rentInvoiceLeadDays
+    delete next.paymentDueOffsetDays
     delete next.monthlyLeadDays
     delete next.lateFeeIntervalDays
     delete next.lateFeeBaseAmount
     delete next.lateFeeNotifyEnabled
   } else if (handlerKey === HANDLER_WHATSAPP_FINAL_DUE) {
     delete next.rentInvoiceLeadDays
+    delete next.paymentDueOffsetDays
     delete next.monthlyLeadDays
     delete next.reminderDaysBeforeDue
     delete next.lateFeeIntervalDays
@@ -276,10 +288,12 @@ export function mergeTaskParamsForHandler(
       next.lateFeeNotifyEnabled = notify
     }
     delete next.rentInvoiceLeadDays
+    delete next.paymentDueOffsetDays
     delete next.monthlyLeadDays
     delete next.reminderDaysBeforeDue
   } else if (handlerKey === HANDLER_WHATSAPP_RECEIPT_CONFIRM) {
     delete next.rentInvoiceLeadDays
+    delete next.paymentDueOffsetDays
     delete next.monthlyLeadDays
     delete next.reminderDaysBeforeDue
     delete next.lateFeeIntervalDays

@@ -1,13 +1,141 @@
-/** 系统邮件文案（与前端 AppLocale 对齐：zh-TW | en） */
+import { MAIL_LANGUAGE_EN_US, normalizeMailLanguageCode } from './mail-language'
+
+/** 系统邮件文案（与前端 AppLocale／邮件模板语言对齐） */
 
 export type MailLocale = 'zh-TW' | 'en'
 
 export function normalizeMailLocale(raw?: string | null): MailLocale {
-  const v = String(raw || '')
-    .trim()
-    .toLowerCase()
-  if (v === 'en' || v.startsWith('en-')) return 'en'
-  return 'zh-TW'
+  return normalizeMailLanguageCode(raw) === MAIL_LANGUAGE_EN_US ? 'en' : 'zh-TW'
+}
+
+/** 收据确认邮件（正文与业务提供模板一致；附件另挂 PDF） */
+export function receiptConfirmMailContent(
+  locale: MailLocale,
+  params: { name: string; date: string; receiptnum: string },
+): { subject: string; text: string } {
+  const name = String(params.name || '').trim() || (locale === 'en' ? 'Customer' : '客戶')
+  const date = String(params.date || '').trim() || '—'
+  const receiptnum = String(params.receiptnum || '').trim() || '—'
+  if (locale === 'en') {
+    return {
+      subject: `Receipt confirmation — ${receiptnum}`,
+      text: [
+        `Dear ${name}, we received your payment on ${date}. This email confirms it.`,
+        '',
+        `Reference no.: ${receiptnum}`,
+      ].join('\n'),
+    }
+  }
+  return {
+    subject: `收據確認 — ${receiptnum}`,
+    text: [
+      `尊敬的 ${name} ，我們于 ${date} 已收到您支付的款項，特此確認。`,
+      '',
+      `參考編號： ${receiptnum}`,
+    ].join('\n'),
+  }
+}
+
+/** 逾期手续费提醒邮件（正文与业务提供模板一致） */
+export function overdueHandlingFeeMailContent(
+  locale: MailLocale,
+  params: {
+    name: string
+    room: string
+    daysLate: string
+    lateFeeAmount: string
+    lateFeeBaseAmount: string
+    invoiceCode?: string
+  },
+): { subject: string; text: string } {
+  const name = String(params.name || '').trim() || (locale === 'en' ? 'Customer' : '客戶')
+  const room = String(params.room || '').trim() || '—'
+  const daysLate = String(params.daysLate || '').trim() || '0'
+  const fee = String(params.lateFeeAmount || '').trim() || '0'
+  const base = String(params.lateFeeBaseAmount || '').trim() || '100'
+  const code = String(params.invoiceCode || '').trim()
+  if (locale === 'en') {
+    return {
+      subject: code ? `Overdue handling fee — ${code}` : `Overdue handling fee — ${room}`,
+      text: [
+        `Dear ${name}, the rent invoice for room ${room} is ${daysLate} day(s) overdue.`,
+        `A handling fee of $${fee} has been applied ($${base}/day). Please pay soon to avoid further fees.`,
+        `If you have already sent payment proof, please ignore this message.`,
+      ].join('\n'),
+    }
+  }
+  return {
+    subject: code ? `逾期手續費提醒 — ${code}` : `逾期手續費提醒 — ${room}`,
+    text: [
+      `尊敬的 ${name} ，房號為 ${room} 的租金賬單已逾期 ${daysLate} 天，已加收$${fee} 手續費（$${base}/天），為了避免產生更多不必要的手續費，請盡快進行繳費。如已發送付款憑證，請忽略此訊息。`,
+    ].join('\n'),
+  }
+}
+
+/** 最后缴费日提醒邮件（正文与业务提供模板一致） */
+export function paymentReminderMailContent(
+  locale: MailLocale,
+  params: {
+    name: string
+    room: string
+    daynum: string
+    lateFeeBaseAmount: string
+    invoiceCode?: string
+  },
+): { subject: string; text: string } {
+  const name = String(params.name || '').trim() || (locale === 'en' ? 'Customer' : '客戶')
+  const room = String(params.room || '').trim() || '—'
+  const daynum = String(params.daynum || '').trim() || (locale === 'en' ? 'today' : '今')
+  const fee = String(params.lateFeeBaseAmount || '').trim() || '100'
+  const code = String(params.invoiceCode || '').trim()
+  if (locale === 'en') {
+    return {
+      subject: code ? `Final payment day — ${code}` : `Final payment day — ${room}`,
+      text: [
+        `Dear ${name}, the rent invoice for room ${room} is due. Please pay within ${daynum} day(s).`,
+        `If payment is still outstanding today, a handling fee of $${fee}/day will apply from tomorrow.`,
+        `If you have already sent payment proof, please ignore this message.`,
+      ].join('\n'),
+    }
+  }
+  return {
+    subject: code ? `最後繳費日提醒 — ${code}` : `最後繳費日提醒 — ${room}`,
+    text: [
+      `尊敬的 ${name}，房號為 ${room} 的租金賬單已到期，請您在 ${daynum} 天內進行繳費。`,
+      `如今天仍未完成繳費，則會從明天開始加收手續費 $${fee}/天。`,
+      `如已發送付款憑證，請忽略此訊息。`,
+    ].join('\n'),
+  }
+}
+
+/** 租金发票邮件（正文与业务提供模板一致；附件另挂 PDF） */
+export function invoiceRentMailContent(
+  locale: MailLocale,
+  params: { name: string; room: string; limitdate: string; invoiceCode?: string },
+): { subject: string; text: string } {
+  const name = String(params.name || '').trim() || (locale === 'en' ? 'Customer' : '客戶')
+  const room = String(params.room || '').trim() || '—'
+  const limitdate = String(params.limitdate || '').trim() || '—'
+  const code = String(params.invoiceCode || '').trim()
+  if (locale === 'en') {
+    return {
+      subject: code ? `Rent invoice — ${code}` : `Rent invoice — ${room}`,
+      text: [
+        `Dear ${name},`,
+        `This is the rent invoice for room ${room}. Please complete payment by ${limitdate}.`,
+        `If you have already paid, please send us the payment proof.`,
+      ].join('\n'),
+    }
+  }
+  return {
+    subject: code ? `租金賬單 — ${code}` : `租金賬單 — ${room}`,
+    text: [
+      `尊敬的 ${name} ，`,
+      `這是房號 ${room} 的本月租金賬單，請在`,
+      `${limitdate} 前完成繳費。如已繳費，`,
+      `請發送付款憑證給我們。`,
+    ].join('\n'),
+  }
 }
 
 export function passwordResetMailContent(

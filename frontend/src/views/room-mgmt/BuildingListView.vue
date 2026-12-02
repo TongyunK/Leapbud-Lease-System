@@ -6,9 +6,10 @@ import {
   createBuildingApi,
   deleteBuildingApi,
   batchDeleteBuildingsApi,
+  batchUpdateBuildingsApi,
   importBuildingsApi,
 } from '@/api/buildings'
-import type { BuildingListQuery, BuildingWritePayload } from '@/api/buildings'
+import type { BuildingBatchUpdatePayload, BuildingListQuery, BuildingWritePayload } from '@/api/buildings'
 import { fetchWhatsappBusinessNumbers } from '@/api/whatsapp-business-numbers'
 import type { BuildingRecord } from '@/types/building'
 import type { WhatsappBusinessNumber } from '@/types/whatsapp'
@@ -37,6 +38,7 @@ import {
   rowToBuildingIoPayload,
 } from '@/utils/buildingExport'
 import { useBuildingScopeStore } from '@/stores/buildingScope'
+import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
@@ -53,6 +55,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
 
 const { t } = useI18n()
+const userStore = useUserStore()
 const buildingScope = useBuildingScopeStore()
 const perms = useResourcePermissions('buildings')
 
@@ -186,6 +189,38 @@ const {
   selectRows,
 } = useTableSelection<BuildingRecord>()
 const batchDeleting = ref(false)
+const batchEditVisible = ref(false)
+const batchEditing = ref(false)
+const batchEditEnable = reactive({
+  name: false,
+  address: false,
+  addressEn: false,
+  manager: false,
+  managerPhone: false,
+  email: false,
+  workingHours: false,
+  fpsId: false,
+  bankAccountHolder: false,
+  bankAccount: false,
+  chequePaymentBy: false,
+  paymentAdvice: false,
+  active: false,
+})
+const batchEditForm = reactive({
+  name: '',
+  address: '',
+  addressEn: '',
+  manager: '',
+  managerPhone: '',
+  email: '',
+  workingHours: '',
+  fpsId: '',
+  bankAccountHolder: '',
+  bankAccount: '',
+  chequePaymentBy: '',
+  paymentAdvice: '',
+  active: true,
+})
 const selectAllLoading = ref(false)
 const {
   state: batchState,
@@ -235,6 +270,89 @@ async function onBatchDelete() {
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false
+  }
+}
+
+function resetBatchEditForm() {
+  for (const key of Object.keys(batchEditEnable) as (keyof typeof batchEditEnable)[]) {
+    batchEditEnable[key] = false
+  }
+  batchEditForm.name = ''
+  batchEditForm.address = ''
+  batchEditForm.addressEn = ''
+  batchEditForm.manager = ''
+  batchEditForm.managerPhone = ''
+  batchEditForm.email = ''
+  batchEditForm.workingHours = ''
+  batchEditForm.fpsId = ''
+  batchEditForm.bankAccountHolder = ''
+  batchEditForm.bankAccount = ''
+  batchEditForm.chequePaymentBy = ''
+  batchEditForm.paymentAdvice = ''
+  batchEditForm.active = true
+}
+
+function openBatchEdit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  resetBatchEditForm()
+  batchEditVisible.value = true
+}
+
+function buildBatchUpdatePayload(ids: string[]): BuildingBatchUpdatePayload {
+  const payload: BuildingBatchUpdatePayload = { ids }
+  if (batchEditEnable.name) payload.name = batchEditForm.name
+  if (batchEditEnable.address) payload.address = batchEditForm.address
+  if (batchEditEnable.addressEn) payload.addressEn = batchEditForm.addressEn
+  if (batchEditEnable.manager) payload.manager = batchEditForm.manager
+  if (batchEditEnable.managerPhone) payload.managerPhone = batchEditForm.managerPhone
+  if (batchEditEnable.email) payload.email = batchEditForm.email
+  if (batchEditEnable.workingHours) payload.workingHours = batchEditForm.workingHours
+  if (batchEditEnable.fpsId) payload.fpsId = batchEditForm.fpsId
+  if (batchEditEnable.bankAccountHolder) payload.bankAccountHolder = batchEditForm.bankAccountHolder
+  if (batchEditEnable.bankAccount) payload.bankAccount = batchEditForm.bankAccount
+  if (batchEditEnable.chequePaymentBy) payload.chequePaymentBy = batchEditForm.chequePaymentBy
+  if (batchEditEnable.paymentAdvice) payload.paymentAdvice = batchEditForm.paymentAdvice
+  if (batchEditEnable.active) payload.active = batchEditForm.active
+  return payload
+}
+
+async function onBatchEditSubmit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  const enabled = Object.values(batchEditEnable).some(Boolean)
+  if (!enabled) {
+    await ElMessageBox.alert(t('building.batchEdit.needField'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  const ids = [...selectedIds.value]
+  batchEditing.value = true
+  try {
+    let updated = 0
+    const chunkSize = 100
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize)
+      const { data } = await batchUpdateBuildingsApi(buildBatchUpdatePayload(chunk))
+      updated += data.updated || 0
+    }
+    batchEditVisible.value = false
+    clearSelection()
+    await loadList()
+    refreshHeaderBuildingOptions()
+    if (updated === ids.length) {
+      await ElMessageBox.alert(t('building.batchEdit.done', { n: updated }), t('common.success'), {
+        type: 'success',
+      })
+    } else {
+      await ElMessageBox.alert(
+        t('building.batchEdit.partial', { ok: updated, req: ids.length }),
+        t('common.tip'),
+        { type: 'warning' },
+      )
+    }
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e)
+    await ElMessageBox.alert(message, t('common.error'), { type: 'error' })
+  } finally {
+    batchEditing.value = false
   }
 }
 
@@ -903,12 +1021,22 @@ async function saveForm() {
           @select-all="onSelectAll"
           @clear-selection="clearSelection"
         >
-          <template v-if="perms.batchDelete" #batch>
+          <template v-if="perms.batchDelete || userStore.isSuperAdmin" #batch>
             <button
+              v-if="userStore.isSuperAdmin"
+              type="button"
+              class="lb-pager__batch-btn lb-pager__batch-btn--primary"
+              :disabled="batchEditing || batchDeleting || selectAllLoading"
+              @click="openBatchEdit"
+            >
+              {{ t('building.batchEdit.action') }}
+            </button>
+            <button
+              v-if="perms.batchDelete"
               v-admin-glow="perms.codes.batchDelete"
               type="button"
               class="lb-pager__batch-btn"
-              :disabled="batchDeleting || selectAllLoading"
+              :disabled="batchDeleting || batchEditing || selectAllLoading"
               @click="onBatchDelete"
             >
               {{ t('common.batchDelete') }}
@@ -1108,10 +1236,139 @@ async function saveForm() {
       :result-tone="batchState.resultTone"
       @close="closeBatch"
     />
+
+    <el-dialog
+      v-model="batchEditVisible"
+      :title="t('building.batchEdit.title')"
+      width="560px"
+      class="lb-dialog"
+      destroy-on-close
+    >
+      <p class="form-hint" style="margin-top: 0">
+        {{ t('building.batchEdit.hint', { n: selectedCount }) }}
+      </p>
+      <div class="batch-edit-fields">
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.name">{{ t('building.fields.name') }}</el-checkbox>
+          <el-input v-model="batchEditForm.name" :disabled="!batchEditEnable.name" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.address">{{ t('building.fields.address') }}</el-checkbox>
+          <el-input v-model="batchEditForm.address" :disabled="!batchEditEnable.address" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.addressEn">{{ t('building.fields.addressEn') }}</el-checkbox>
+          <el-input v-model="batchEditForm.addressEn" :disabled="!batchEditEnable.addressEn" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.manager">{{ t('building.fields.manager') }}</el-checkbox>
+          <el-input v-model="batchEditForm.manager" :disabled="!batchEditEnable.manager" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.managerPhone">{{ t('building.fields.managerPhone') }}</el-checkbox>
+          <el-input v-model="batchEditForm.managerPhone" :disabled="!batchEditEnable.managerPhone" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.email">{{ t('building.fields.email') }}</el-checkbox>
+          <el-input v-model="batchEditForm.email" :disabled="!batchEditEnable.email" />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.workingHours">
+            {{ t('building.fields.workingHours') }}
+          </el-checkbox>
+          <div :class="{ 'batch-edit-field--off': !batchEditEnable.workingHours }">
+            <WorkingHoursField v-model="batchEditForm.workingHours" />
+          </div>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.fpsId">{{ t('building.fields.fpsId') }}</el-checkbox>
+          <el-input v-model="batchEditForm.fpsId" :disabled="!batchEditEnable.fpsId" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.bankAccountHolder">
+            {{ t('building.fields.bankAccountHolder') }}
+          </el-checkbox>
+          <el-input v-model="batchEditForm.bankAccountHolder" :disabled="!batchEditEnable.bankAccountHolder" />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.bankAccount">{{ t('building.fields.bankAccount') }}</el-checkbox>
+          <el-input v-model="batchEditForm.bankAccount" :disabled="!batchEditEnable.bankAccount" />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.chequePaymentBy">
+            {{ t('building.fields.chequePaymentBy') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.chequePaymentBy"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.chequePaymentBy"
+          />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.paymentAdvice">
+            {{ t('building.fields.paymentAdvice') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.paymentAdvice"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.paymentAdvice"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.active">{{ t('building.fields.active') }}</el-checkbox>
+          <el-switch v-model="batchEditForm.active" :disabled="!batchEditEnable.active" />
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="batchEditing" @click="batchEditVisible = false">
+          {{ t('common.cancel') }}
+        </el-button>
+        <el-button type="primary" :loading="batchEditing" @click="onBatchEditSubmit">
+          {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
+.batch-edit-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 12px;
+  margin-top: 12px;
+}
+
+.batch-edit-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.batch-edit-row--top {
+  align-items: start;
+}
+
+.batch-edit-row--top :deep(.el-checkbox) {
+  padding-top: 6px;
+}
+
+.batch-edit-field--off {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .building-table--clickable :deep(.el-table__body tr) {
   cursor: pointer;
 }

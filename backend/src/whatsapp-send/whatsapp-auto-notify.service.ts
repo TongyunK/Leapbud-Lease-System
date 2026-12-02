@@ -26,9 +26,26 @@ import {
   resolveWhatsappCategoryCode,
   type ScheduledJobTaskParams,
 } from '../scheduled-jobs/scheduled-job-task-params'
-import { parseWhatsappParamRecipe } from './whatsapp-param-recipe'
+import { parseWhatsappParamRecipe, pickWhatsappTemplateByLanguage } from './whatsapp-param-recipe'
 import { WhatsappSendDocumentService } from './whatsapp-send-document.service'
 import { WhatsappSendService } from './whatsapp-send.service'
+import { MailService } from '../mail/mail.service'
+import { MailTemplatesService } from '../mail-templates/mail-templates.service'
+import {
+  MAIL_TEMPLATE_MONTHLY_INVOICE,
+  MAIL_TEMPLATE_OVERDUE_HANDLING_FEE,
+  MAIL_TEMPLATE_PAYMENT_REMINDER,
+  MAIL_TEMPLATE_RECEIPT_CONFIRM,
+} from '../mail/mail-template.codes'
+import { formatMailDateYmd } from '../mail/mail-template-render'
+import { ReceiptPrintService } from '../document-templates/receipt-print.service'
+import { InvoicePrintService } from '../document-templates/invoice-print.service'
+import {
+  classifyNotifyOutcome,
+  formatNotifyReasonEntry,
+  isNotifySkipReason,
+  summarizeNotifyChannelResults,
+} from './notify-result'
 
 export const WA_CAT_RECEIPT = 'receipt_confirm'
 export const WA_CAT_MONTHLY = 'monthly_invoice'
@@ -143,6 +160,11 @@ function formatCaughtError(e: unknown): string {
   return String(e || '未知错误')
 }
 
+/** 大厦未开通知：属预期跳过，勿打 WARN */
+function isBuildingNotifyOffMessage(msg: string): boolean {
+  return msg.includes('未啟用通知') || msg.includes('未启用通知')
+}
+
 @Injectable()
 export class WhatsappAutoNotifyService {
   private readonly logger = new Logger(WhatsappAutoNotifyService.name)
@@ -154,6 +176,10 @@ export class WhatsappAutoNotifyService {
     private readonly numberingRules: NumberingRulesService,
     private readonly config: ConfigService,
     private readonly sendDocuments: WhatsappSendDocumentService,
+    private readonly mail: MailService,
+    private readonly mailTemplates: MailTemplatesService,
+    private readonly receiptPrint: ReceiptPrintService,
+    private readonly invoicePrint: InvoicePrintService,
   ) {}
 
   /**
@@ -236,9 +262,13 @@ export class WhatsappAutoNotifyService {
     }
   }
 
-  /** 读取大厦在指定分类下已选的启用模板 */
-  private async resolveBuildingCategoryTemplate(buildingId: string, categoryCode: string) {
-    const binding = await this.prisma.buildingWhatsappCategoryTemplate.findFirst({
+  /** 读取大厦在指定分类下已选的启用模板（按语言选型，无英文回退中文） */
+  private async resolveBuildingCategoryTemplate(
+    buildingId: string,
+    categoryCode: string,
+    locale?: string | null,
+  ) {
+    const bindings = await this.prisma.buildingWhatsappCategoryTemplate.findMany({
       where: {
         buildingId,
         category: { code: categoryCode, active: true },
@@ -247,17 +277,20 @@ export class WhatsappAutoNotifyService {
       select: {
         template: {
           select: {
-            templateName: true,
+            code: true,
+            languageCode: true,
             category: { select: { paramRecipe: true, label: true } },
           },
         },
       },
     })
-    return binding?.template || null
+    const candidates = bindings.map((b) => b.template).filter(Boolean)
+    return pickWhatsappTemplateByLanguage(candidates, locale)
   }
 
   /**
-   * 读取自动任务发送门控（任务启用 + sendEnabled + 渠道）。
+   * 读取自动任务发送门控（任务启用 + sendEnabled）。
+   * 具体渠道由调用方按 hasChannel 自行判断（收据已接通 Email）。
    * 无对应任务行时回退为允许（兼容未迁移环境），由调用方再叠系统／大厦开关。
    */
   private async resolveAutoTaskSendGate(handlerKey: string): Promise<{
@@ -270,14 +303,17 @@ export class WhatsappAutoNotifyService {
       select: { enabled: true, taskParams: true },
       orderBy: { sortOrder: 'asc' },
     })
-    if (!job) return { allowed: true }
+    if (!job) return { allowed: true, params: { sendEnabled: true, channels: ['whatsapp'] } }
     if (!job.enabled) return { allowed: false, reason: 'job_disabled' }
     const params = parseTaskParamsJson(job.taskParams)
     if (!isSendEnabled(params)) return { allowed: false, reason: 'send_off', params }
-    if (!hasChannel(params, 'whatsapp')) {
-      return { allowed: false, reason: 'channel_off', params }
-    }
     return { allowed: true, params }
+  }
+
+  private isPlausibleEmail(raw?: string | null): string {
+    const email = String(raw || '').trim()
+    if (!email || !email.includes('@') || email.length < 5) return ''
+    return email
   }
 
   /** 月度账单开票成功后尝试发送（门控由租金自动开票任务负责；此处再校验任务行） */
@@ -287,8 +323,94 @@ export class WhatsappAutoNotifyService {
   ) {
     const gate = await this.resolveAutoTaskSendGate(HANDLER_RENT_INVOICE_DUE)
     if (!gate.allowed) return { skipped: true as const, reason: gate.reason || 'job_off' }
+    const wantWa = hasChannel(gate.params, 'whatsapp')
+    const wantEmail = hasChannel(gate.params, 'email')
+    if (!wantWa && !wantEmail) {
+      return { skipped: true as const, reason: 'channel_off' }
+    }
+    // 大厦未开通知：静默跳过，避免每张发票打 WARN
+    const invGate = await this.prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      select: {
+        room: { select: { building: { select: { whatsappAutoSendEnabled: true } } } },
+      },
+    })
+    if (!invGate?.room?.building?.whatsappAutoSendEnabled) {
+      return { skipped: true as const, reason: 'building_off' }
+    }
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_MONTHLY
-    return this.sendForInvoice(invoiceId, categoryCode, 'monthly', {})
+    const results: {
+      whatsapp?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }
+      email?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string; to?: string }
+    } = {}
+    await Promise.all([
+      (async () => {
+        if (!wantWa) return
+        try {
+          const r = await this.sendForInvoice(invoiceId, categoryCode, 'monthly', {})
+          if (r && typeof r === 'object' && 'skipped' in r && r.skipped) {
+            results.whatsapp = { ok: false, skipped: true, reason: String((r as { reason?: string }).reason || 'skipped') }
+          } else {
+            results.whatsapp = { ok: true }
+          }
+        } catch (e) {
+          const msg = formatCaughtError(e)
+          if (isBuildingNotifyOffMessage(msg)) {
+            results.whatsapp = { ok: false, skipped: true, reason: 'building_off' }
+            return
+          }
+          this.logger.warn(`Monthly invoice WhatsApp failed ${invoiceId}: ${msg}`)
+          results.whatsapp = { ok: false, error: msg }
+        }
+      })(),
+      (async () => {
+        if (!wantEmail) return
+        const externalId = `email:${categoryCode}:${invoiceId}`
+        if (await this.alreadySent(externalId)) {
+          results.email = { ok: true, skipped: true, reason: 'already_sent' }
+          return
+        }
+        try {
+          const r = await this.sendInvoiceEmailManual(invoiceId, {
+            actorId: null,
+            externalId,
+          })
+          results.email = { ok: true, to: r.to }
+        } catch (e) {
+          const msg = formatCaughtError(e)
+          if (isBuildingNotifyOffMessage(msg)) {
+            results.email = { ok: false, skipped: true, reason: 'building_off' }
+            return
+          }
+          this.logger.warn(`Monthly invoice Email failed ${invoiceId}: ${msg}`)
+          results.email = { ok: false, error: msg }
+        }
+      })(),
+    ])
+    const anyOk = results.whatsapp?.ok === true || results.email?.ok === true
+    if (anyOk) return { ok: true as const, results }
+
+    const hardError =
+      results.whatsapp?.error ||
+      results.email?.error ||
+      ''
+    const softReason =
+      results.whatsapp?.reason ||
+      results.email?.reason ||
+      ''
+    const primary = String(hardError || softReason || 'send_failed').trim() || 'send_failed'
+    // 大厦关闭／已发送等：跳过，不记任务失败
+    if (!hardError && isNotifySkipReason(primary)) {
+      return { skipped: true as const, reason: primary, results }
+    }
+    if (hardError && isBuildingNotifyOffMessage(hardError)) {
+      return { skipped: true as const, reason: 'building_off', results }
+    }
+    return {
+      ok: false as const,
+      error: primary,
+      results,
+    }
   }
 
   /**
@@ -300,10 +422,15 @@ export class WhatsappAutoNotifyService {
    */
   async sendInvoiceManual(
     invoiceId: string,
-    opts?: { documentUrl?: string; categoryCode?: string; actorId?: string | null },
-  ): Promise<{ ok: true; to: string; categoryCode: string; templateName?: string }> {
+    opts?: {
+      documentUrl?: string
+      categoryCode?: string
+      actorId?: string | null
+      locale?: string | null
+    },
+  ): Promise<{ ok: true; to: string; categoryCode: string; templateCode?: string }> {
     const id = String(invoiceId || '').trim()
-    if (!id) throw new BadRequestException('发票 ID 无效')
+    if (!id) throw new BadRequestException('發票 ID 無效')
 
     const inv = await this.prisma.invoice.findUnique({
       where: { id },
@@ -349,14 +476,14 @@ export class WhatsappAutoNotifyService {
         },
       },
     })
-    if (!inv) throw new NotFoundException('发票不存在')
+    if (!inv) throw new NotFoundException('發票不存在')
     if (inv.status === '已取消') {
-      throw new BadRequestException('已取消的发票不可发送')
+      throw new BadRequestException('已取消的發票不可發送')
     }
     const building = inv.room?.building
-    if (!building) throw new BadRequestException('发票未关联大厦，无法发送')
+    if (!building) throw new BadRequestException('發票未關聯大廈，無法發送')
     if (!building.whatsappAutoSendEnabled) {
-      throw new BadRequestException(`大厦「${building.name}」未启用通知`)
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
     }
 
     const occupant = inv.customer.primaryOccupant
@@ -368,7 +495,7 @@ export class WhatsappAutoNotifyService {
     )
     if (!to) {
       throw new BadRequestException(
-        '未找到可发送的 WhatsApp 号码（请检查客户主使用者 WhatsApp 或发票上的号码）',
+        '未找到可發送的 WhatsApp 號碼（請檢查客戶主使用者 WhatsApp 或發票上的號碼）',
       )
     }
 
@@ -378,20 +505,21 @@ export class WhatsappAutoNotifyService {
     const forced = String(opts?.categoryCode || '').trim()
     if (forced && !allowedCats.has(forced)) {
       throw new BadRequestException(
-        `不支持的模板分类：${forced}（可选 ${[...allowedCats].join('／')}）`,
+        `不支援的模板分類：${forced}（可選 ${[...allowedCats].join('／')}）`,
       )
     }
     const categoryCode =
       forced || (isLateFeeInvoice ? WA_CAT_LATE_FEE : WA_CAT_MONTHLY)
 
-    // 模板若启用了页眉媒体，必须带可访问的 PDF／图片 URL
+    // 模板若啟用了頁眉媒體，必須帶可訪問的 PDF／圖片 URL
     const boundTemplate = await this.resolveBuildingCategoryTemplate(
       building.id,
       categoryCode,
+      opts?.locale,
     )
     if (!boundTemplate) {
       throw new NotFoundException(
-        `大厦「${building.name}」在分类「${categoryCode}」下未选择发送模板`,
+        `大廈「${building.name}」在分類「${categoryCode}」下未選擇發送模板`,
       )
     }
     const recipe = parseWhatsappParamRecipe(boundTemplate.category?.paramRecipe)
@@ -403,8 +531,8 @@ export class WhatsappAutoNotifyService {
     })
     if (recipe.header && !documentUrl) {
       throw new BadRequestException(
-        `分类「${boundTemplate.category?.label || categoryCode}」启用了页眉媒体，但缺少 documentUrl。` +
-          `请在系统设置 → WhatsApp → 公网文件根配置站点根以归档列印 PDF，或设置 WHATSAPP_TEST_DOCUMENT_URL 测发。`,
+        `分類「${boundTemplate.category?.label || categoryCode}」啟用了頁眉媒體，但缺少 documentUrl。` +
+          `請在系統設置 → WhatsApp → 公網文件根配置站點根以歸檔列印 PDF，或設置 WHATSAPP_TEST_DOCUMENT_URL 測發。`,
       )
     }
 
@@ -425,6 +553,7 @@ export class WhatsappAutoNotifyService {
         categoryCode,
         to,
         externalId,
+        locale: opts?.locale || undefined,
         context: {
           customerName: inv.customer.name,
           invoiceCode: inv.invoiceCode || '',
@@ -461,7 +590,579 @@ export class WhatsappAutoNotifyService {
       ok: true,
       to,
       categoryCode,
-      templateName: result?.templateName,
+      templateCode: result?.templateCode,
+    }
+  }
+
+  /**
+   * 发票列表手动发送 Email：收件人取客户主使用者电邮；附件为列印 PDF。
+   * 正文取系统邮件模板 monthly_invoice（字段与列印模板对齐：customerName／roomCode／paymentDueDate）。
+   */
+  async sendInvoiceEmailManual(
+    invoiceId: string,
+    opts?: { actorId?: string | null; externalId?: string; locale?: string | null },
+  ): Promise<{ ok: true; to: string }> {
+    const id = String(invoiceId || '').trim()
+    if (!id) throw new BadRequestException('發票 ID 無效')
+
+    const inv = await this.prisma.invoice.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        invoiceCode: true,
+        status: true,
+        paymentDueDate: true,
+        roomNameText: true,
+        customerId: true,
+        contractId: true,
+        roomId: true,
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            primaryOccupant: { select: { email: true, name: true } },
+          },
+        },
+        room: {
+          select: {
+            id: true,
+            roomCode: true,
+            name: true,
+            buildingId: true,
+            building: {
+              select: { id: true, name: true, whatsappAutoSendEnabled: true },
+            },
+          },
+        },
+      },
+    })
+    if (!inv) throw new NotFoundException('發票不存在')
+    if (inv.status === '已取消') {
+      throw new BadRequestException('已取消的發票不可發送')
+    }
+    const building = inv.room?.building
+    if (!building) throw new BadRequestException('發票未關聯大廈，無法發送')
+    if (!building.whatsappAutoSendEnabled) {
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
+    }
+
+    const to = this.isPlausibleEmail(inv.customer.primaryOccupant?.email)
+    if (!to) {
+      throw new BadRequestException('未找到可發送的電郵（請檢查客戶主使用者「電郵」）')
+    }
+
+    const roomCode =
+      String(inv.room?.roomCode || '').trim() ||
+      String(inv.room?.name || '').trim() ||
+      String(inv.roomNameText || '').trim() ||
+      '—'
+    const paymentDueDate = inv.paymentDueDate ? formatMailDateYmd(inv.paymentDueDate) : ''
+
+    await this.dispatchInvoiceRentEmail({
+      invoiceId: inv.id,
+      invoiceCode: inv.invoiceCode || '',
+      customerName: inv.customer.name,
+      customerId: inv.customerId || inv.customer.id,
+      contractId: inv.contractId || null,
+      roomId: inv.roomId || inv.room?.id || null,
+      buildingId: building.id,
+      roomCode,
+      paymentDueDate,
+      buildingName: building.name || '',
+      to,
+      externalId:
+        String(opts?.externalId || '').trim() ||
+        `email:manual:${WA_CAT_MONTHLY}:${inv.id}:${Date.now()}`,
+      actorId: opts?.actorId || null,
+      locale: opts?.locale,
+    })
+
+    return { ok: true, to }
+  }
+
+  private async dispatchInvoiceRentEmail(input: {
+    invoiceId: string
+    invoiceCode: string
+    customerName: string
+    customerId: string
+    contractId: string | null
+    roomId: string | null
+    buildingId: string
+    roomCode: string
+    paymentDueDate: string
+    buildingName: string
+    to: string
+    externalId: string
+    actorId?: string | null
+    locale?: string | null
+  }) {
+    const printed = await this.invoicePrint.print({
+      invoiceId: input.invoiceId,
+      format: 'pdf',
+    })
+    if (printed.format !== 'pdf' || !printed.buffer?.length) {
+      throw new BadRequestException(
+        '發票 PDF 生成失敗（請確認本機已配置 LibreOffice／列印轉 PDF）',
+      )
+    }
+    const { subject, text, languageCode } = await this.mailTemplates.resolveRendered(
+      MAIL_TEMPLATE_MONTHLY_INVOICE,
+      {
+        customerName: input.customerName,
+        roomCode: input.roomCode,
+        paymentDueDate: input.paymentDueDate,
+        invoiceCode: input.invoiceCode,
+        buildingName: input.buildingName,
+      },
+      { locale: input.locale },
+    )
+    const fileName = printed.fileName || `${input.invoiceCode || input.invoiceId}.pdf`
+
+    await this.mail.sendMail({
+      to: input.to,
+      subject,
+      text,
+      locale: languageCode,
+      attachments: [
+        {
+          filename: fileName,
+          content: printed.buffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    })
+
+    try {
+      const sendCode = await this.numberingRules.nextCode(NumberingBizKey.whatsappSend, {
+        isTaken: async (code) =>
+          !!(await this.prisma.whatsappSendLog.findFirst({
+            where: { sendCode: code },
+            select: { id: true },
+          })),
+      })
+      await this.prisma.whatsappSendLog.create({
+        data: {
+          sendCode,
+          buildingId: input.buildingId,
+          templateCode: 'monthly_invoice_email',
+          categoryCode: WA_CAT_MONTHLY,
+          sendType: 'Email',
+          toNumber: input.to,
+          content: text,
+          attachment: fileName,
+          customerName: input.customerName,
+          customerId: input.customerId || null,
+          contractId: input.contractId,
+          roomId: input.roomId,
+          invoiceId: input.invoiceId,
+          externalId: input.externalId,
+          sendMode: 'direct',
+          status: 'sent',
+          createdById: input.actorId || null,
+        },
+      })
+    } catch (e) {
+      this.logger.warn(
+        `Invoice email log failed ${input.invoiceId}: ${e instanceof Error ? e.message : String(e)}`,
+      )
+    }
+  }
+
+  /**
+   * 最後繳費日提醒 Email：正文取系統郵件模板 payment_reminder（customerName／roomCode／daynum／lateFeeBaseAmount）。
+   */
+  async sendInvoicePaymentReminderEmail(
+    invoiceId: string,
+    opts?: {
+      actorId?: string | null
+      externalId?: string
+      lateFeeBaseAmount?: number
+      locale?: string | null
+    },
+  ): Promise<{ ok: true; to: string }> {
+    const id = String(invoiceId || '').trim()
+    if (!id) throw new BadRequestException('發票 ID 無效')
+
+    const inv = await this.prisma.invoice.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        invoiceCode: true,
+        status: true,
+        paymentDueDate: true,
+        roomNameText: true,
+        customerId: true,
+        contractId: true,
+        roomId: true,
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            primaryOccupant: { select: { email: true, name: true } },
+          },
+        },
+        room: {
+          select: {
+            id: true,
+            roomCode: true,
+            name: true,
+            buildingId: true,
+            building: {
+              select: { id: true, name: true, whatsappAutoSendEnabled: true },
+            },
+          },
+        },
+      },
+    })
+    if (!inv) throw new NotFoundException('發票不存在')
+    if (inv.status === '已取消') {
+      throw new BadRequestException('已取消的發票不可發送')
+    }
+    const building = inv.room?.building
+    if (!building) throw new BadRequestException('發票未關聯大廈，無法發送')
+    if (!building.whatsappAutoSendEnabled) {
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
+    }
+
+    const to = this.isPlausibleEmail(inv.customer.primaryOccupant?.email)
+    if (!to) {
+      throw new BadRequestException('未找到可發送的電郵（請檢查客戶主使用者「電郵」）')
+    }
+
+    const cfg = await this.settings.getWhatsappAutoNotify()
+    const feeRaw =
+      opts?.lateFeeBaseAmount != null && Number.isFinite(Number(opts.lateFeeBaseAmount))
+        ? Number(opts.lateFeeBaseAmount)
+        : cfg.lateFeeBaseAmount
+    const lateFeeBaseAmount = Number.isFinite(feeRaw) ? String(feeRaw) : '100'
+    const roomCode =
+      String(inv.room?.roomCode || '').trim() ||
+      String(inv.room?.name || '').trim() ||
+      String(inv.roomNameText || '').trim() ||
+      '—'
+
+    await this.dispatchPaymentReminderEmail({
+      invoiceId: inv.id,
+      invoiceCode: inv.invoiceCode || '',
+      customerName: inv.customer.name,
+      customerId: inv.customerId || inv.customer.id,
+      contractId: inv.contractId || null,
+      roomId: inv.roomId || inv.room?.id || null,
+      buildingId: building.id,
+      buildingName: building.name || '',
+      roomCode,
+      daynum: formatWhatsappDaynum(inv.paymentDueDate),
+      lateFeeBaseAmount,
+      paymentDueDate: inv.paymentDueDate ? formatMailDateYmd(inv.paymentDueDate) : '',
+      to,
+      externalId:
+        String(opts?.externalId || '').trim() ||
+        `email:manual:${WA_CAT_REMINDER}:${inv.id}:${Date.now()}`,
+      actorId: opts?.actorId || null,
+      locale: opts?.locale,
+    })
+
+    return { ok: true, to }
+  }
+
+  private async dispatchPaymentReminderEmail(input: {
+    invoiceId: string
+    invoiceCode: string
+    customerName: string
+    customerId: string
+    contractId: string | null
+    roomId: string | null
+    buildingId: string
+    buildingName: string
+    roomCode: string
+    daynum: string
+    lateFeeBaseAmount: string
+    paymentDueDate: string
+    to: string
+    externalId: string
+    actorId?: string | null
+    locale?: string | null
+  }) {
+    const printed = await this.invoicePrint.print({
+      invoiceId: input.invoiceId,
+      format: 'pdf',
+    })
+    if (printed.format !== 'pdf' || !printed.buffer?.length) {
+      throw new BadRequestException(
+        '發票 PDF 生成失敗（請確認本機已配置 LibreOffice／列印轉 PDF）',
+      )
+    }
+    const { subject, text, languageCode } = await this.mailTemplates.resolveRendered(
+      MAIL_TEMPLATE_PAYMENT_REMINDER,
+      {
+        customerName: input.customerName,
+        roomCode: input.roomCode,
+        daynum: input.daynum,
+        lateFeeBaseAmount: input.lateFeeBaseAmount,
+        paymentDueDate: input.paymentDueDate,
+        invoiceCode: input.invoiceCode,
+        buildingName: input.buildingName,
+      },
+      { locale: input.locale },
+    )
+    const fileName = printed.fileName || `${input.invoiceCode || input.invoiceId}.pdf`
+
+    await this.mail.sendMail({
+      to: input.to,
+      subject,
+      text,
+      locale: languageCode,
+      attachments: [
+        {
+          filename: fileName,
+          content: printed.buffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    })
+
+    try {
+      const sendCode = await this.numberingRules.nextCode(NumberingBizKey.whatsappSend, {
+        isTaken: async (code) =>
+          !!(await this.prisma.whatsappSendLog.findFirst({
+            where: { sendCode: code },
+            select: { id: true },
+          })),
+      })
+      await this.prisma.whatsappSendLog.create({
+        data: {
+          sendCode,
+          buildingId: input.buildingId,
+          templateCode: 'payment_reminder_email',
+          categoryCode: WA_CAT_REMINDER,
+          sendType: 'Email',
+          toNumber: input.to,
+          content: text,
+          attachment: fileName,
+          customerName: input.customerName,
+          customerId: input.customerId || null,
+          contractId: input.contractId,
+          roomId: input.roomId,
+          invoiceId: input.invoiceId,
+          externalId: input.externalId,
+          sendMode: 'direct',
+          status: 'sent',
+          createdById: input.actorId || null,
+        },
+      })
+    } catch (e) {
+      this.logger.warn(
+        `Payment reminder email log failed ${input.invoiceId}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      )
+    }
+  }
+
+  /**
+   * 逾期手续费提醒 Email：正文取系统邮件模板 overdue_handling_fee。
+   * 通常对新建的手续费票发送；vars 含 daysLate／lateFeeAmount／lateFeeBaseAmount。
+   */
+  async sendInvoiceLateFeeEmail(
+    invoiceId: string,
+    opts?: {
+      actorId?: string | null
+      externalId?: string
+      daysLate?: number
+      lateFeeBaseAmount?: number
+      locale?: string | null
+    },
+  ): Promise<{ ok: true; to: string }> {
+    const id = String(invoiceId || '').trim()
+    if (!id) throw new BadRequestException('發票 ID 無效')
+
+    const inv = await this.prisma.invoice.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        invoiceCode: true,
+        status: true,
+        amount: true,
+        lateFeeDays: true,
+        paymentDueDate: true,
+        roomNameText: true,
+        customerId: true,
+        contractId: true,
+        roomId: true,
+        lateFeeSourceInvoiceId: true,
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            primaryOccupant: { select: { email: true, name: true } },
+          },
+        },
+        room: {
+          select: {
+            id: true,
+            roomCode: true,
+            name: true,
+            buildingId: true,
+            building: {
+              select: { id: true, name: true, whatsappAutoSendEnabled: true },
+            },
+          },
+        },
+      },
+    })
+    if (!inv) throw new NotFoundException('發票不存在')
+    if (inv.status === '已取消') {
+      throw new BadRequestException('已取消的發票不可發送')
+    }
+    const building = inv.room?.building
+    if (!building) throw new BadRequestException('發票未關聯大廈，無法發送')
+    if (!building.whatsappAutoSendEnabled) {
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
+    }
+
+    const to = this.isPlausibleEmail(inv.customer.primaryOccupant?.email)
+    if (!to) {
+      throw new BadRequestException('未找到可發送的電郵（請檢查客戶主使用者「電郵」）')
+    }
+
+    const cfg = await this.settings.getWhatsappAutoNotify()
+    const baseRaw =
+      opts?.lateFeeBaseAmount != null && Number.isFinite(Number(opts.lateFeeBaseAmount))
+        ? Number(opts.lateFeeBaseAmount)
+        : cfg.lateFeeBaseAmount
+    const lateFeeBaseAmount = Number.isFinite(baseRaw) ? String(baseRaw) : '100'
+    const daysLateText = formatWhatsappDaysLate({
+      lateFeeDays: opts?.daysLate ?? inv.lateFeeDays,
+      paymentDueDate: inv.paymentDueDate,
+    })
+    const lateFeeAmount = formatWhatsappLateFeeAmount({
+      invoiceAmount: inv.amount != null ? String(inv.amount) : null,
+      lateFeeDays: opts?.daysLate ?? inv.lateFeeDays,
+      baseAmount: Number.isFinite(baseRaw) ? baseRaw : 100,
+      isLateFeeInvoice: true,
+    })
+    const roomCode =
+      String(inv.room?.roomCode || '').trim() ||
+      String(inv.room?.name || '').trim() ||
+      String(inv.roomNameText || '').trim() ||
+      '—'
+
+    await this.dispatchLateFeeEmail({
+      invoiceId: inv.id,
+      invoiceCode: inv.invoiceCode || '',
+      customerName: inv.customer.name,
+      customerId: inv.customerId || inv.customer.id,
+      contractId: inv.contractId || null,
+      roomId: inv.roomId || inv.room?.id || null,
+      buildingId: building.id,
+      buildingName: building.name || '',
+      roomCode,
+      daysLate: daysLateText,
+      lateFeeAmount,
+      lateFeeBaseAmount,
+      to,
+      externalId:
+        String(opts?.externalId || '').trim() ||
+        `email:manual:${WA_CAT_LATE_FEE}:${inv.id}:${Date.now()}`,
+      actorId: opts?.actorId || null,
+      locale: opts?.locale,
+    })
+
+    return { ok: true, to }
+  }
+
+  private async dispatchLateFeeEmail(input: {
+    invoiceId: string
+    invoiceCode: string
+    customerName: string
+    customerId: string
+    contractId: string | null
+    roomId: string | null
+    buildingId: string
+    buildingName: string
+    roomCode: string
+    daysLate: string
+    lateFeeAmount: string
+    lateFeeBaseAmount: string
+    to: string
+    externalId: string
+    actorId?: string | null
+    locale?: string | null
+  }) {
+    const printed = await this.invoicePrint.print({
+      invoiceId: input.invoiceId,
+      format: 'pdf',
+    })
+    if (printed.format !== 'pdf' || !printed.buffer?.length) {
+      throw new BadRequestException(
+        '發票 PDF 生成失敗（請確認本機已配置 LibreOffice／列印轉 PDF）',
+      )
+    }
+    const { subject, text, languageCode } = await this.mailTemplates.resolveRendered(
+      MAIL_TEMPLATE_OVERDUE_HANDLING_FEE,
+      {
+        customerName: input.customerName,
+        roomCode: input.roomCode,
+        daysLate: input.daysLate,
+        daynum: input.daysLate,
+        lateFeeAmount: input.lateFeeAmount,
+        lateFeeBaseAmount: input.lateFeeBaseAmount,
+        invoiceCode: input.invoiceCode,
+        buildingName: input.buildingName,
+      },
+      { locale: input.locale },
+    )
+    const fileName = printed.fileName || `${input.invoiceCode || input.invoiceId}.pdf`
+
+    await this.mail.sendMail({
+      to: input.to,
+      subject,
+      text,
+      locale: languageCode,
+      attachments: [
+        {
+          filename: fileName,
+          content: printed.buffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    })
+
+    try {
+      const sendCode = await this.numberingRules.nextCode(NumberingBizKey.whatsappSend, {
+        isTaken: async (code) =>
+          !!(await this.prisma.whatsappSendLog.findFirst({
+            where: { sendCode: code },
+            select: { id: true },
+          })),
+      })
+      await this.prisma.whatsappSendLog.create({
+        data: {
+          sendCode,
+          buildingId: input.buildingId,
+          templateCode: 'overdue_handling_fee_email',
+          categoryCode: WA_CAT_LATE_FEE,
+          sendType: 'Email',
+          toNumber: input.to,
+          content: text,
+          attachment: fileName,
+          customerName: input.customerName,
+          customerId: input.customerId || null,
+          contractId: input.contractId,
+          roomId: input.roomId,
+          invoiceId: input.invoiceId,
+          externalId: input.externalId,
+          sendMode: 'direct',
+          status: 'sent',
+          createdById: input.actorId || null,
+        },
+      })
+    } catch (e) {
+      this.logger.warn(
+        `Late fee email log failed ${input.invoiceId}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      )
     }
   }
 
@@ -472,10 +1173,10 @@ export class WhatsappAutoNotifyService {
    */
   async sendReceiptManual(
     receiptId: string,
-    opts?: { documentUrl?: string; actorId?: string | null },
-  ): Promise<{ ok: true; to: string; categoryCode: string; templateName?: string }> {
+    opts?: { documentUrl?: string; actorId?: string | null; locale?: string | null },
+  ): Promise<{ ok: true; to: string; categoryCode: string; templateCode?: string }> {
     const id = String(receiptId || '').trim()
-    if (!id) throw new BadRequestException('收据 ID 无效')
+    if (!id) throw new BadRequestException('收據 ID 無效')
 
     const receipt = await this.prisma.receipt.findUnique({
       where: { id },
@@ -531,14 +1232,14 @@ export class WhatsappAutoNotifyService {
         },
       },
     })
-    if (!receipt) throw new NotFoundException('收据不存在')
+    if (!receipt) throw new NotFoundException('收據不存在')
 
     const buildingId =
       receipt.invoice?.room?.buildingId ||
       receipt.contract?.room?.buildingId ||
       receipt.customer.buildingId ||
       ''
-    if (!buildingId) throw new BadRequestException('收据未关联大厦，无法发送')
+    if (!buildingId) throw new BadRequestException('收據未關聯大廈，無法發送')
 
     const building =
       receipt.invoice?.room?.building ||
@@ -547,9 +1248,9 @@ export class WhatsappAutoNotifyService {
         where: { id: buildingId },
         select: { id: true, name: true, whatsappAutoSendEnabled: true },
       }))
-    if (!building) throw new BadRequestException('收据未关联大厦，无法发送')
+    if (!building) throw new BadRequestException('收據未關聯大廈，無法發送')
     if (!building.whatsappAutoSendEnabled) {
-      throw new BadRequestException(`大厦「${building.name}」未启用通知`)
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
     }
 
     const occupant = receipt.customer.primaryOccupant
@@ -561,7 +1262,7 @@ export class WhatsappAutoNotifyService {
     )
     if (!to) {
       throw new BadRequestException(
-        '未找到可发送的 WhatsApp 号码（请检查客户主使用者 WhatsApp 或关联发票上的号码）',
+        '未找到可發送的 WhatsApp 號碼（請檢查客戶主使用者 WhatsApp 或關聯發票上的號碼）',
       )
     }
 
@@ -570,10 +1271,11 @@ export class WhatsappAutoNotifyService {
     const boundTemplate = await this.resolveBuildingCategoryTemplate(
       building.id,
       categoryCode,
+      opts?.locale,
     )
     if (!boundTemplate) {
       throw new NotFoundException(
-        `大厦「${building.name}」在分类「${categoryCode}」下未选择发送模板`,
+        `大廈「${building.name}」在分類「${categoryCode}」下未選擇發送模板`,
       )
     }
     const recipe = parseWhatsappParamRecipe(boundTemplate.category?.paramRecipe)
@@ -585,8 +1287,8 @@ export class WhatsappAutoNotifyService {
     })
     if (recipe.header && !documentUrl) {
       throw new BadRequestException(
-        `分类「${boundTemplate.category?.label || categoryCode}」启用了页眉媒体，但缺少 documentUrl。` +
-          `请在系统设置 → WhatsApp → 公网文件根配置站点根以归档列印 PDF，或设置 WHATSAPP_TEST_DOCUMENT_URL 测发。`,
+        `分類「${boundTemplate.category?.label || categoryCode}」啟用了頁眉媒體，但缺少 documentUrl。` +
+          `請在系統設置 → WhatsApp → 公網文件根配置站點根以歸檔列印 PDF，或設置 WHATSAPP_TEST_DOCUMENT_URL 測發。`,
       )
     }
 
@@ -601,6 +1303,7 @@ export class WhatsappAutoNotifyService {
         categoryCode,
         to,
         externalId,
+        locale: opts?.locale || undefined,
         context: {
           customerName: receipt.customer.name,
           receiptCode: receipt.receiptCode || '',
@@ -633,14 +1336,127 @@ export class WhatsappAutoNotifyService {
       ok: true,
       to,
       categoryCode,
-      templateName: result?.templateName,
+      templateCode: result?.templateCode,
     }
   }
 
-  /** 收据确认发送（门控：自动任务 whatsapp_receipt_confirm + 大厦开关） */
+  /**
+   * 收据列表手动发送 Email：收件人取客户主使用者电邮；附件为列印 PDF。
+   * 正文取系统邮件模板 receipt_confirm（字段与列印模板对齐：customerName／paymentDate／receiptCode）。
+   */
+  async sendReceiptEmailManual(
+    receiptId: string,
+    opts?: { actorId?: string | null; locale?: string | null },
+  ): Promise<{ ok: true; to: string }> {
+    const id = String(receiptId || '').trim()
+    if (!id) throw new BadRequestException('收據 ID 無效')
+
+    const receipt = await this.prisma.receipt.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        receiptCode: true,
+        paymentDate: true,
+        customerId: true,
+        contractId: true,
+        invoiceId: true,
+        customer: {
+          select: {
+            id: true,
+            name: true,
+            buildingId: true,
+            primaryOccupant: { select: { email: true, name: true } },
+          },
+        },
+        invoice: {
+          select: {
+            id: true,
+            roomId: true,
+            room: {
+              select: {
+                id: true,
+                buildingId: true,
+                building: { select: { id: true, name: true, whatsappAutoSendEnabled: true } },
+              },
+            },
+          },
+        },
+        contract: {
+          select: {
+            id: true,
+            roomId: true,
+            room: {
+              select: {
+                id: true,
+                buildingId: true,
+                building: { select: { id: true, name: true, whatsappAutoSendEnabled: true } },
+              },
+            },
+          },
+        },
+      },
+    })
+    if (!receipt) throw new NotFoundException('收據不存在')
+
+    const buildingId =
+      receipt.invoice?.room?.buildingId ||
+      receipt.contract?.room?.buildingId ||
+      receipt.customer.buildingId ||
+      ''
+    if (!buildingId) throw new BadRequestException('收據未關聯大廈，無法發送')
+
+    const building =
+      receipt.invoice?.room?.building ||
+      receipt.contract?.room?.building ||
+      (await this.prisma.building.findUnique({
+        where: { id: buildingId },
+        select: { id: true, name: true, whatsappAutoSendEnabled: true },
+      }))
+    if (!building) throw new BadRequestException('收據未關聯大廈，無法發送')
+    if (!building.whatsappAutoSendEnabled) {
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
+    }
+
+    const to = this.isPlausibleEmail(receipt.customer.primaryOccupant?.email)
+    if (!to) {
+      throw new BadRequestException('未找到可發送的電郵（請檢查客戶主使用者「電郵」）')
+    }
+
+    await this.dispatchReceiptConfirmEmail({
+      receiptId: receipt.id,
+      receiptCode: receipt.receiptCode || '',
+      paymentDate: receipt.paymentDate,
+      customerName: receipt.customer.name,
+      customerId: receipt.customerId || receipt.customer.id,
+      contractId: receipt.contractId || receipt.contract?.id || null,
+      invoiceId: receipt.invoiceId || receipt.invoice?.id || null,
+      roomId:
+        receipt.invoice?.roomId ||
+        receipt.invoice?.room?.id ||
+        receipt.contract?.roomId ||
+        receipt.contract?.room?.id ||
+        null,
+      buildingId: building.id,
+      to,
+      externalId: `email:manual:${WA_CAT_RECEIPT}:${receipt.id}:${Date.now()}`,
+      actorId: opts?.actorId || null,
+      locale: opts?.locale,
+    })
+
+    return { ok: true, to }
+  }
+
+  /** 收据确认发送（门控：自动任务 whatsapp_receipt_confirm + 大厦开关；按渠道发 WhatsApp／Email） */
   async notifyReceiptConfirm(receiptId: string) {
     const gate = await this.resolveAutoTaskSendGate(HANDLER_WHATSAPP_RECEIPT_CONFIRM)
     if (!gate.allowed) return { skipped: true as const, reason: gate.reason || 'job_off' }
+
+    const wantWa = hasChannel(gate.params, 'whatsapp')
+    const wantEmail = hasChannel(gate.params, 'email')
+    if (!wantWa && !wantEmail) {
+      return { skipped: true as const, reason: 'channel_off' }
+    }
+
     const categoryCode =
       resolveWhatsappCategoryCode(HANDLER_WHATSAPP_RECEIPT_CONFIRM, gate.params) || WA_CAT_RECEIPT
 
@@ -661,7 +1477,13 @@ export class WhatsappAutoNotifyService {
             status: true,
             buildingId: true,
             primaryOccupant: {
-              select: { whatsapp: true, mobilePhone: true, contactPhone: true },
+              select: {
+                whatsapp: true,
+                mobilePhone: true,
+                contactPhone: true,
+                email: true,
+                name: true,
+              },
             },
           },
         },
@@ -721,19 +1543,6 @@ export class WhatsappAutoNotifyService {
       return { skipped: true as const, reason: 'building_off' }
     }
 
-    const to = this.resolvePhone(
-      receipt.invoice?.whatsappNumber,
-      receipt.customer.primaryOccupant?.whatsapp,
-      receipt.customer.primaryOccupant?.mobilePhone,
-      receipt.customer.primaryOccupant?.contactPhone,
-    )
-    if (!to) return { skipped: true as const, reason: 'no_phone' }
-
-    const externalId = `wa:${categoryCode}:${receipt.id}`
-    if (await this.alreadySent(externalId)) {
-      return { skipped: true as const, reason: 'already_sent' }
-    }
-
     const roomCode =
       receipt.invoice?.room?.roomCode || receipt.contract?.room?.roomCode || ''
     const roomName = receipt.invoice?.room?.name || receipt.contract?.room?.name || ''
@@ -741,51 +1550,213 @@ export class WhatsappAutoNotifyService {
       receipt.invoice?.room?.building?.name ||
       receipt.contract?.room?.building?.name ||
       building.name
+    const meta = {
+      customerId: receipt.customerId || receipt.customer.id,
+      contractId: receipt.contractId || receipt.contract?.id || undefined,
+      roomId:
+        receipt.invoice?.roomId ||
+        receipt.invoice?.room?.id ||
+        receipt.contract?.roomId ||
+        receipt.contract?.room?.id ||
+        undefined,
+      invoiceId: receipt.invoiceId || receipt.invoice?.id || undefined,
+      receiptId: receipt.id,
+      customerName: receipt.customer.name,
+    }
 
-    try {
-      const { documentUrl, documentFileName } = await this.resolveReceiptDocument({
-        receiptId: receipt.id,
-        receiptCode: receipt.receiptCode,
-        needHeader: true,
-      })
-      await this.send.sendByBuildingCategory(
-        {
-          buildingId,
-          categoryCode,
-          to,
-          externalId,
-          context: {
-            customerName: receipt.customer.name,
-            receiptCode: receipt.receiptCode || '',
-            receiptDate: receipt.paymentDate ? ymd(receipt.paymentDate) : '',
-            amount: String(receipt.amount ?? ''),
-            buildingName,
-            roomCode,
-            roomName,
-            documentUrl,
-            documentFileName,
-          },
-          meta: {
-            customerId: receipt.customerId || receipt.customer.id,
-            contractId: receipt.contractId || receipt.contract?.id || undefined,
-            roomId:
-              receipt.invoice?.roomId ||
-              receipt.invoice?.room?.id ||
-              receipt.contract?.roomId ||
-              receipt.contract?.room?.id ||
-              undefined,
-            invoiceId: receipt.invoiceId || receipt.invoice?.id || undefined,
+    const results: {
+      whatsapp?: { ok: boolean; skipped?: boolean; reason?: string; error?: string }
+      email?: { ok: boolean; skipped?: boolean; reason?: string; error?: string; to?: string }
+    } = {}
+
+    // WhatsApp／Email 并行，缩短收款后双渠道通知耗时
+    await Promise.all([
+      (async () => {
+        if (!wantWa) return
+        const to = this.resolvePhone(
+          receipt.invoice?.whatsappNumber,
+          receipt.customer.primaryOccupant?.whatsapp,
+          receipt.customer.primaryOccupant?.mobilePhone,
+          receipt.customer.primaryOccupant?.contactPhone,
+        )
+        if (!to) {
+          results.whatsapp = { ok: false, skipped: true, reason: 'no_phone' }
+          return
+        }
+        const externalId = `wa:${categoryCode}:${receipt.id}`
+        if (await this.alreadySent(externalId)) {
+          results.whatsapp = { ok: true, skipped: true, reason: 'already_sent' }
+          return
+        }
+        try {
+          const { documentUrl, documentFileName } = await this.resolveReceiptDocument({
             receiptId: receipt.id,
+            receiptCode: receipt.receiptCode,
+            needHeader: true,
+          })
+          await this.send.sendByBuildingCategory(
+            {
+              buildingId,
+              categoryCode,
+              to,
+              externalId,
+              context: {
+                customerName: receipt.customer.name,
+                receiptCode: receipt.receiptCode || '',
+                receiptDate: receipt.paymentDate ? ymd(receipt.paymentDate) : '',
+                amount: String(receipt.amount ?? ''),
+                buildingName,
+                roomCode,
+                roomName,
+                documentUrl,
+                documentFileName,
+              },
+              meta,
+            },
+            null,
+          )
+          results.whatsapp = { ok: true }
+        } catch (e) {
+          const msg = formatCaughtError(e)
+          this.logger.warn(`Receipt WhatsApp failed ${receipt.id}: ${msg}`)
+          results.whatsapp = { ok: false, error: msg }
+        }
+      })(),
+      (async () => {
+        if (!wantEmail) return
+        const to = this.isPlausibleEmail(receipt.customer.primaryOccupant?.email)
+        if (!to) {
+          results.email = { ok: false, skipped: true, reason: 'no_email' }
+          return
+        }
+        const externalId = `email:${categoryCode}:${receipt.id}`
+        if (await this.alreadySent(externalId)) {
+          results.email = { ok: true, skipped: true, reason: 'already_sent', to }
+          return
+        }
+        try {
+          await this.dispatchReceiptConfirmEmail({
+            receiptId: receipt.id,
+            receiptCode: receipt.receiptCode || '',
+            paymentDate: receipt.paymentDate,
             customerName: receipt.customer.name,
-          },
-        },
-        null,
+            customerId: meta.customerId,
+            contractId: meta.contractId || null,
+            invoiceId: meta.invoiceId || null,
+            roomId: meta.roomId || null,
+            buildingId,
+            to,
+            externalId,
+            actorId: null,
+          })
+          results.email = { ok: true, to }
+        } catch (e) {
+          const msg = formatCaughtError(e)
+          this.logger.warn(`Receipt Email failed ${receipt.id}: ${msg}`)
+          results.email = { ok: false, error: msg, to }
+        }
+      })(),
+    ])
+
+    const anyAttempted = wantWa || wantEmail
+    if (!anyAttempted) return { skipped: true as const, reason: 'channel_off' }
+    const summary = summarizeNotifyChannelResults([
+      ...(results.whatsapp ? [results.whatsapp] : []),
+      ...(results.email ? [results.email] : []),
+    ])
+    if (summary.kind === 'ok') return { ok: true as const, results }
+    if (summary.kind === 'skip') {
+      return { skipped: true as const, reason: summary.reason || 'skipped', results }
+    }
+    return { ok: false as const, error: summary.reason || 'send_failed', results }
+  }
+
+  private async dispatchReceiptConfirmEmail(input: {
+    receiptId: string
+    receiptCode: string
+    paymentDate: Date | null
+    customerName: string
+    customerId: string
+    contractId: string | null
+    invoiceId: string | null
+    roomId: string | null
+    buildingId: string
+    to: string
+    externalId: string
+    actorId?: string | null
+    locale?: string | null
+  }) {
+    const printed = await this.receiptPrint.print({
+      receiptId: input.receiptId,
+      format: 'pdf',
+    })
+    if (printed.format !== 'pdf' || !printed.buffer?.length) {
+      throw new BadRequestException(
+        '收據 PDF 生成失敗（請確認本機已配置 LibreOffice／列印轉 PDF）',
       )
-      return { ok: true as const }
+    }
+    const receiptCode = input.receiptCode || input.receiptId
+    const paymentDate = input.paymentDate ? formatMailDateYmd(input.paymentDate) : ''
+    const { subject, text, languageCode } = await this.mailTemplates.resolveRendered(
+      MAIL_TEMPLATE_RECEIPT_CONFIRM,
+      {
+        customerName: input.customerName,
+        paymentDate,
+        receiptCode,
+      },
+      { locale: input.locale },
+    )
+    const fileName = printed.fileName || `${receiptCode}.pdf`
+
+    await this.mail.sendMail({
+      to: input.to,
+      subject,
+      text,
+      locale: languageCode,
+      attachments: [
+        {
+          filename: fileName,
+          content: printed.buffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    })
+
+    // 复用发送日志表做幂等／审计（toNumber 存邮箱；sendType=Email）
+    try {
+      const sendCode = await this.numberingRules.nextCode(NumberingBizKey.whatsappSend, {
+        isTaken: async (code) =>
+          !!(await this.prisma.whatsappSendLog.findFirst({
+            where: { sendCode: code },
+            select: { id: true },
+          })),
+      })
+      await this.prisma.whatsappSendLog.create({
+        data: {
+          sendCode,
+          buildingId: input.buildingId,
+          templateCode: 'receipt_confirm_email',
+          categoryCode: WA_CAT_RECEIPT,
+          sendType: 'Email',
+          toNumber: input.to,
+          content: text,
+          attachment: fileName,
+          customerName: input.customerName,
+          customerId: input.customerId || null,
+          contractId: input.contractId,
+          roomId: input.roomId,
+          invoiceId: input.invoiceId,
+          receiptId: input.receiptId,
+          externalId: input.externalId,
+          sendMode: 'direct',
+          status: 'sent',
+          createdById: input.actorId || null,
+        },
+      })
     } catch (e) {
-      const msg = formatCaughtError(e)
-      this.logger.warn(`Receipt WhatsApp failed ${receipt.id}: ${msg}`)
-      return { ok: false as const, error: msg }
+      this.logger.warn(
+        `Receipt email log failed ${input.receiptId}: ${e instanceof Error ? e.message : String(e)}`,
+      )
     }
   }
 
@@ -818,7 +1789,12 @@ export class WhatsappAutoNotifyService {
             name: true,
             status: true,
             primaryOccupant: {
-              select: { whatsapp: true, mobilePhone: true, contactPhone: true },
+              select: {
+                whatsapp: true,
+                mobilePhone: true,
+                contactPhone: true,
+                email: true,
+              },
             },
           },
         },
@@ -850,20 +1826,24 @@ export class WhatsappAutoNotifyService {
 
   /**
    * 日任务：期限前催缴（不含收款日）。
-   * N = reminderDaysBeforeDue → daysToDue ∈ [1, N]，模板「周期缴费发票」。
+   * N = reminderDaysBeforeDue → daysToDue ∈ [1, N]；
+   * WhatsApp「周期缴费发票」／Email 模板 monthly_invoice + PDF。
    */
   async runBeforeDuePaymentReminders(
     today = utcToday(),
     opts?: {
       reminderDaysBeforeDue?: number
       sendWhatsapp?: boolean
+      sendEmail?: boolean
       categoryCode?: string
     },
   ) {
     const cfg = await this.settings.getWhatsappAutoNotify()
     let reminders = 0
     let failed = 0
+    let notifySkipped = 0
     const errors: string[] = []
+    const skipReasons: string[] = []
     const beforeDueDays = Math.max(
       1,
       opts?.reminderDaysBeforeDue != null && Number.isFinite(Number(opts.reminderDaysBeforeDue))
@@ -871,14 +1851,19 @@ export class WhatsappAutoNotifyService {
         : cfg.reminderDaysBeforeDue || 2,
     )
     const sendWhatsapp = opts?.sendWhatsapp !== false
+    const sendEmail = opts?.sendEmail === true
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_MONTHLY
     const unpaidInvoices = await this.listUnpaidSourceInvoicesForDailyWa()
 
     const noteFail = (invoiceCode: string | null | undefined, id: string, error?: string) => {
       failed += 1
-      const code = invoiceCode || id
-      const reason = String(error || '未知错误').trim() || '未知错误'
-      if (errors.length < 8) errors.push(`${code}：${reason}`)
+      if (errors.length < 8) errors.push(formatNotifyReasonEntry(invoiceCode, id, error))
+    }
+    const noteSkip = (invoiceCode: string | null | undefined, id: string, reason?: string) => {
+      notifySkipped += 1
+      if (skipReasons.length < 8) {
+        skipReasons.push(formatNotifyReasonEntry(invoiceCode, id, reason || 'skipped'))
+      }
     }
 
     for (const inv of unpaidInvoices) {
@@ -887,48 +1872,111 @@ export class WhatsappAutoNotifyService {
       const dueDate = inv.paymentDueDate!
       const daysToDue = diffDays(dueDate, today)
 
-      // 期限前 N 天（不含收款日）：daysToDue ∈ [1, N]；场景跟随系统任务，大厦仅总开关
-      if (!building.whatsappAutoSendEnabled || daysToDue < 1 || daysToDue > beforeDueDays) {
+      // 期限前 N 天（不含收款日）：daysToDue ∈ [1, N]
+      if (daysToDue < 1 || daysToDue > beforeDueDays) continue
+      if (!sendWhatsapp && !sendEmail) continue
+      if (!building.whatsappAutoSendEnabled) {
+        noteSkip(inv.invoiceCode, inv.id, 'building_off')
         continue
       }
-      if (!sendWhatsapp) continue
-      const r = await this.sendForInvoice(
-        inv.id,
-        categoryCode,
-        `before_due:${daysToDue}:${ymd(today)}`,
-        { preloaded: inv },
-      )
-      if ('ok' in r && r.ok) reminders += 1
-      else if ('ok' in r && r.ok === false) noteFail(inv.invoiceCode, inv.id, r.error)
+
+      const channelResults: Array<{
+        ok?: boolean
+        skipped?: boolean
+        error?: string
+        reason?: string
+      }> = []
+      await Promise.all([
+        (async () => {
+          if (!sendWhatsapp) return
+          const r = await this.sendForInvoice(
+            inv.id,
+            categoryCode,
+            `before_due:${daysToDue}:${ymd(today)}`,
+            { preloaded: inv },
+          )
+          if ('ok' in r && r.ok) channelResults.push({ ok: true })
+          else if ('skipped' in r && r.skipped) {
+            channelResults.push({ skipped: true, reason: r.reason })
+          } else if ('ok' in r && r.ok === false) {
+            channelResults.push({ ok: false, error: r.error })
+          }
+        })(),
+        (async () => {
+          if (!sendEmail) return
+          const to = this.isPlausibleEmail(
+            (inv.customer.primaryOccupant as { email?: string | null } | null)?.email,
+          )
+          if (!to) {
+            channelResults.push({ ok: false, error: 'no_email' })
+            return
+          }
+          const externalId = `email:${categoryCode}:${inv.id}:before_due:${daysToDue}:${ymd(today)}`
+          if (await this.alreadySent(externalId)) {
+            channelResults.push({ skipped: true, reason: 'already_sent' })
+            return
+          }
+          try {
+            await this.sendInvoiceEmailManual(inv.id, {
+              externalId,
+              actorId: null,
+            })
+            channelResults.push({ ok: true })
+          } catch (e) {
+            channelResults.push({ ok: false, error: formatCaughtError(e) })
+          }
+        })(),
+      ])
+
+      const summary = summarizeNotifyChannelResults(channelResults)
+      if (summary.kind === 'ok') reminders += 1
+      else if (summary.kind === 'skip') noteSkip(inv.invoiceCode, inv.id, summary.reason)
+      else noteFail(inv.invoiceCode, inv.id, summary.reason)
     }
 
-    this.logger.log(`WhatsApp before-due reminders=${reminders}, failed=${failed}`)
-    return { reminders, failed, errors }
+    this.logger.log(
+      `Before-due reminders=${reminders}, skipped=${notifySkipped}, failed=${failed}`,
+    )
+    return { reminders, failed, errors, notifySkipped, skipReasons }
   }
 
   /**
    * 日任务：最后缴费日（收款期限当天仍未缴）。
-   * daysToDue === 0，模板「最后缴费日」。
+   * daysToDue === 0；WhatsApp「最后缴费日模板」／Email 模板 payment_reminder。
    */
   async runFinalDuePaymentReminders(
     today = utcToday(),
     opts?: {
       sendWhatsapp?: boolean
+      sendEmail?: boolean
       categoryCode?: string
+      lateFeeBaseAmount?: number
     },
   ) {
     let reminders = 0
     let failed = 0
+    let notifySkipped = 0
     const errors: string[] = []
+    const skipReasons: string[] = []
     const sendWhatsapp = opts?.sendWhatsapp !== false
+    const sendEmail = opts?.sendEmail === true
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_REMINDER
     const unpaidInvoices = await this.listUnpaidSourceInvoicesForDailyWa()
+    const cfg = sendEmail ? await this.settings.getWhatsappAutoNotify() : null
+    const lateFeeBaseAmount =
+      opts?.lateFeeBaseAmount != null && Number.isFinite(Number(opts.lateFeeBaseAmount))
+        ? Number(opts.lateFeeBaseAmount)
+        : cfg?.lateFeeBaseAmount
 
     const noteFail = (invoiceCode: string | null | undefined, id: string, error?: string) => {
       failed += 1
-      const code = invoiceCode || id
-      const reason = String(error || '未知错误').trim() || '未知错误'
-      if (errors.length < 8) errors.push(`${code}：${reason}`)
+      if (errors.length < 8) errors.push(formatNotifyReasonEntry(invoiceCode, id, error))
+    }
+    const noteSkip = (invoiceCode: string | null | undefined, id: string, reason?: string) => {
+      notifySkipped += 1
+      if (skipReasons.length < 8) {
+        skipReasons.push(formatNotifyReasonEntry(invoiceCode, id, reason || 'skipped'))
+      }
     }
 
     for (const inv of unpaidInvoices) {
@@ -937,23 +1985,72 @@ export class WhatsappAutoNotifyService {
       const dueDate = inv.paymentDueDate!
       const daysToDue = diffDays(dueDate, today)
 
-      // 场景跟随系统任务，大厦仅总开关
-      if (!building.whatsappAutoSendEnabled || daysToDue !== 0) {
+      if (daysToDue !== 0) continue
+      if (!sendWhatsapp && !sendEmail) continue
+      if (!building.whatsappAutoSendEnabled) {
+        noteSkip(inv.invoiceCode, inv.id, 'building_off')
         continue
       }
-      if (!sendWhatsapp) continue
-      const r = await this.sendForInvoice(
-        inv.id,
-        categoryCode,
-        `final_due:${ymd(today)}`,
-        { preloaded: inv },
-      )
-      if ('ok' in r && r.ok) reminders += 1
-      else if ('ok' in r && r.ok === false) noteFail(inv.invoiceCode, inv.id, r.error)
+
+      const channelResults: Array<{
+        ok?: boolean
+        skipped?: boolean
+        error?: string
+        reason?: string
+      }> = []
+      await Promise.all([
+        (async () => {
+          if (!sendWhatsapp) return
+          const r = await this.sendForInvoice(
+            inv.id,
+            categoryCode,
+            `final_due:${ymd(today)}`,
+            { preloaded: inv },
+          )
+          if ('ok' in r && r.ok) channelResults.push({ ok: true })
+          else if ('skipped' in r && r.skipped) {
+            channelResults.push({ skipped: true, reason: r.reason })
+          } else if ('ok' in r && r.ok === false) {
+            channelResults.push({ ok: false, error: r.error })
+          }
+        })(),
+        (async () => {
+          if (!sendEmail) return
+          const to = this.isPlausibleEmail(
+            (inv.customer.primaryOccupant as { email?: string | null } | null)?.email,
+          )
+          if (!to) {
+            channelResults.push({ ok: false, error: 'no_email' })
+            return
+          }
+          const externalId = `email:${categoryCode}:${inv.id}:final_due:${ymd(today)}`
+          if (await this.alreadySent(externalId)) {
+            channelResults.push({ skipped: true, reason: 'already_sent' })
+            return
+          }
+          try {
+            await this.sendInvoicePaymentReminderEmail(inv.id, {
+              externalId,
+              lateFeeBaseAmount,
+              actorId: null,
+            })
+            channelResults.push({ ok: true })
+          } catch (e) {
+            channelResults.push({ ok: false, error: formatCaughtError(e) })
+          }
+        })(),
+      ])
+
+      const summary = summarizeNotifyChannelResults(channelResults)
+      if (summary.kind === 'ok') reminders += 1
+      else if (summary.kind === 'skip') noteSkip(inv.invoiceCode, inv.id, summary.reason)
+      else noteFail(inv.invoiceCode, inv.id, summary.reason)
     }
 
-    this.logger.log(`WhatsApp final-due reminders=${reminders}, failed=${failed}`)
-    return { reminders, failed, errors }
+    this.logger.log(
+      `Final-due reminders=${reminders}, skipped=${notifySkipped}, failed=${failed}`,
+    )
+    return { reminders, failed, errors, notifySkipped, skipReasons }
   }
 
   /** @deprecated 兼容旧调用：先后跑期限前 + 最后缴费日 */
@@ -972,6 +2069,8 @@ export class WhatsappAutoNotifyService {
       reminders: before.reminders + final.reminders,
       failed: before.failed + final.failed,
       errors: [...before.errors, ...final.errors].slice(0, 8),
+      notifySkipped: before.notifySkipped + final.notifySkipped,
+      skipReasons: [...before.skipReasons, ...final.skipReasons].slice(0, 8),
     }
   }
 
@@ -986,14 +2085,18 @@ export class WhatsappAutoNotifyService {
       lateFeeBaseAmount?: number
       lateFeeNotifyEnabled?: boolean
       sendWhatsapp?: boolean
+      sendEmail?: boolean
       categoryCode?: string
     },
   ) {
     const cfg = await this.settings.getWhatsappAutoNotify()
     let lateFees = 0
     let lateFeeWa = 0
+    let lateFeeEmail = 0
     let failed = 0
+    let notifySkipped = 0
     const errors: string[] = []
+    const skipReasons: string[] = []
     const intervalDays =
       opts?.lateFeeIntervalDays != null && Number.isFinite(Number(opts.lateFeeIntervalDays))
         ? Math.min(90, Math.max(1, Math.trunc(Number(opts.lateFeeIntervalDays))))
@@ -1004,15 +2107,20 @@ export class WhatsappAutoNotifyService {
         : cfg.lateFeeBaseAmount
     const notifyEnabled =
       opts?.lateFeeNotifyEnabled != null ? !!opts.lateFeeNotifyEnabled : cfg.lateFeeNotifyEnabled
-    const sendWhatsapp = opts?.sendWhatsapp !== false
+    const sendWhatsapp = opts?.sendWhatsapp === true
+    const sendEmail = opts?.sendEmail === true
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_LATE_FEE
     const unpaidInvoices = await this.listUnpaidSourceInvoicesForDailyWa()
 
     const noteFail = (invoiceCode: string | null | undefined, id: string, error?: string) => {
       failed += 1
-      const code = invoiceCode || id
-      const reason = String(error || '未知错误').trim() || '未知错误'
-      if (errors.length < 8) errors.push(`${code}：${reason}`)
+      if (errors.length < 8) errors.push(formatNotifyReasonEntry(invoiceCode, id, error))
+    }
+    const noteSkip = (invoiceCode: string | null | undefined, id: string, reason?: string) => {
+      notifySkipped += 1
+      if (skipReasons.length < 8) {
+        skipReasons.push(formatNotifyReasonEntry(invoiceCode, id, reason || 'skipped'))
+      }
     }
 
     for (const inv of unpaidInvoices) {
@@ -1022,7 +2130,6 @@ export class WhatsappAutoNotifyService {
       const dueDate = inv.paymentDueDate!
       const daysLate = diffDays(today, dueDate)
 
-      // 场景跟随系统逾期手续费任务；大厦总开关仅控制是否发 WhatsApp
       if (daysLate <= 0 || !isLateFeeScheduleDay(daysLate, intervalDays)) {
         continue
       }
@@ -1030,17 +2137,69 @@ export class WhatsappAutoNotifyService {
         const created = await this.ensureLateFeeInvoice(inv, daysLate, baseAmount, today)
         if (!created) continue
         lateFees += 1
-        if (sendWhatsapp && notifyEnabled && building.whatsappAutoSendEnabled) {
-          const wa = await this.sendForInvoice(
-            created.invoiceId,
-            categoryCode,
-            `late_fee:${daysLate}:${ymd(today)}`,
-            { daysLate },
-          )
-          if ('ok' in wa && wa.ok) lateFeeWa += 1
-          else if ('ok' in wa && wa.ok === false) {
-            noteFail(inv.invoiceCode, created.invoiceId, wa.error)
-          }
+        const channelsOn = sendWhatsapp || sendEmail
+        if (!notifyEnabled || !channelsOn) continue
+        if (!building.whatsappAutoSendEnabled) {
+          noteSkip(inv.invoiceCode, created.invoiceId, 'building_off')
+          continue
+        }
+
+        const channelResults: Array<{
+          ok?: boolean
+          skipped?: boolean
+          error?: string
+          reason?: string
+        }> = []
+        let waChannelOk = false
+        let emailChannelOk = false
+        await Promise.all([
+          (async () => {
+            if (!sendWhatsapp) return
+            const wa = await this.sendForInvoice(
+              created.invoiceId,
+              categoryCode,
+              `late_fee:${daysLate}:${ymd(today)}`,
+              { daysLate },
+            )
+            if ('ok' in wa && wa.ok) {
+              waChannelOk = true
+              channelResults.push({ ok: true })
+            } else if ('skipped' in wa && wa.skipped) {
+              channelResults.push({ skipped: true, reason: wa.reason })
+            } else if ('ok' in wa && wa.ok === false) {
+              channelResults.push({ ok: false, error: wa.error })
+            }
+          })(),
+          (async () => {
+            if (!sendEmail) return
+            const externalId = `email:${categoryCode}:${created.invoiceId}:late_fee:${daysLate}:${ymd(today)}`
+            if (await this.alreadySent(externalId)) {
+              channelResults.push({ skipped: true, reason: 'already_sent' })
+              return
+            }
+            try {
+              await this.sendInvoiceLateFeeEmail(created.invoiceId, {
+                externalId,
+                daysLate,
+                lateFeeBaseAmount: baseAmount,
+                actorId: null,
+              })
+              emailChannelOk = true
+              channelResults.push({ ok: true })
+            } catch (e) {
+              channelResults.push({ ok: false, error: formatCaughtError(e) })
+            }
+          })(),
+        ])
+
+        const summary = summarizeNotifyChannelResults(channelResults)
+        if (summary.kind === 'ok') {
+          if (waChannelOk) lateFeeWa += 1
+          if (emailChannelOk) lateFeeEmail += 1
+        } else if (summary.kind === 'skip') {
+          noteSkip(inv.invoiceCode, created.invoiceId, summary.reason)
+        } else if (channelResults.length) {
+          noteFail(inv.invoiceCode, created.invoiceId, summary.reason)
         }
       } catch (e) {
         const msg = formatCaughtError(e)
@@ -1050,9 +2209,9 @@ export class WhatsappAutoNotifyService {
     }
 
     this.logger.log(
-      `WhatsApp daily lateFees=${lateFees}, lateFeeWa=${lateFeeWa}, failed=${failed}`,
+      `Late fee daily lateFees=${lateFees}, lateFeeWa=${lateFeeWa}, lateFeeEmail=${lateFeeEmail}, skipped=${notifySkipped}, failed=${failed}`,
     )
-    return { lateFees, lateFeeWa, failed, errors }
+    return { lateFees, lateFeeWa, lateFeeEmail, failed, errors, notifySkipped, skipReasons }
   }
 
   private async sendForInvoice(

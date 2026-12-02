@@ -569,14 +569,20 @@ async function onBatchEditSubmit() {
       updated += data.updated || 0
     }
     batchEditVisible.value = false
-    if (updated === ids.length) {
-      ElMessage.success(t('room.batchEdit.done', { n: updated }))
-    } else {
-      ElMessage.warning(t('room.batchEdit.partial', { ok: updated, req: ids.length }))
-    }
     clearSelection()
     await loadLeaseCapabilityCounts()
     await loadList()
+    if (updated === ids.length) {
+      await ElMessageBox.alert(t('room.batchEdit.done', { n: updated }), t('common.tip'), {
+        type: 'success',
+      })
+    } else {
+      await ElMessageBox.alert(
+        t('room.batchEdit.partial', { ok: updated, req: ids.length }),
+        t('common.tip'),
+        { type: 'warning' },
+      )
+    }
   } finally {
     batchEditing.value = false
   }

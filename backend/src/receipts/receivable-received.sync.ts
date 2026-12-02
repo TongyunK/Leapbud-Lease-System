@@ -4,6 +4,10 @@ import {
   ReceiptKind,
   type PrismaClient,
 } from '@prisma/client'
+import {
+  isRoomDepositInvoiceType,
+  syncRoomDepositTransferAfterSourceCollection,
+} from '../contracts/contract-room-deposit'
 import { recalcSettlementCollectForReceivable } from '../contract-settlements/settlement-collect.sync'
 import { BOOKING_DEPOSIT_OFFSET_METHOD } from './booking-deposit.constants'
 
@@ -33,7 +37,13 @@ export async function syncReceivableReceivedAmount(
 
   const recv = await db.receivable.findUnique({
     where: { id },
-    select: { id: true, invoiceAmount: true, refundedAmount: true },
+    select: {
+      id: true,
+      contractId: true,
+      invoiceAmount: true,
+      refundedAmount: true,
+      invoice: { select: { invoiceType: true, description: true } },
+    },
   })
   if (!recv) return
 
@@ -128,6 +138,15 @@ export async function syncReceivableReceivedAmount(
   })
 
   await recalcSettlementCollectForReceivable(db, id)
+
+  // 续约后旧约补收按金：同步迁出台账，使新约退租「已收按金」跟上
+  if (
+    recv.contractId &&
+    (isRoomDepositInvoiceType(recv.invoice?.invoiceType) ||
+      isRoomDepositInvoiceType(recv.invoice?.description))
+  ) {
+    await syncRoomDepositTransferAfterSourceCollection(db, recv.contractId)
+  }
 }
 
 /** 累加已退金额并重算未收（不覆盖已有已退之外的部分） */
@@ -179,10 +198,7 @@ export async function syncReceivableReceivedAmounts(
 }
 
 function isDepositInvoiceType(v?: string | null) {
-  const t = (v || '').trim().toLowerCase()
-  if (!t) return false
-  if (t === 'deposit' || t === 'room_deposit' || t === 'security_deposit') return true
-  return t.includes('按金') || t.includes('押金')
+  return isRoomDepositInvoiceType(v)
 }
 
 /**
@@ -243,14 +259,14 @@ export async function incrementRefundedForDepositApplies(
  * 退租／按金退还实退：按 FIFO 把实退金额摊到合约下按金应收的「已退」
  * （容量 = 已收 − 已退，避免重复办理超记）
  */
-export async function allocateRoomDepositRefundToReceivables(
+async function allocateRoomDepositRefundOnContract(
   db: DbClient,
   contractId: string,
   refundAmount: number,
 ) {
   const cid = (contractId || '').trim()
   let remaining = round2(Math.max(0, Number(refundAmount) || 0))
-  if (!cid || remaining <= 0.009) return
+  if (!cid || remaining <= 0.009) return 0
 
   const rows = await db.receivable.findMany({
     where: {
@@ -281,6 +297,36 @@ export async function allocateRoomDepositRefundToReceivables(
     const slice = round2(Math.min(capacity, remaining))
     await incrementReceivableRefundedAmount(db, r.id, slice)
     remaining = round2(remaining - slice)
+  }
+  return remaining
+}
+
+export async function allocateRoomDepositRefundToReceivables(
+  db: DbClient,
+  contractId: string,
+  refundAmount: number,
+) {
+  const cid = (contractId || '').trim()
+  let remaining = round2(Math.max(0, Number(refundAmount) || 0))
+  if (!cid || remaining <= 0.009) return
+
+  remaining = await allocateRoomDepositRefundOnContract(db, cid, remaining)
+
+  // 续约新约无按金票：实退超额部分摊到迁出源约按金应收
+  if (remaining > 0.009) {
+    const sources = await db.contractDepositTransfer.findMany({
+      where: { toContractId: cid },
+      select: { fromContractId: true },
+      orderBy: [{ transferDate: 'asc' }, { createdAt: 'asc' }],
+    })
+    const seen = new Set<string>()
+    for (const t of sources) {
+      if (remaining <= 0.009) break
+      const fromId = (t.fromContractId || '').trim()
+      if (!fromId || seen.has(fromId)) continue
+      seen.add(fromId)
+      remaining = await allocateRoomDepositRefundOnContract(db, fromId, remaining)
+    }
   }
 }
 

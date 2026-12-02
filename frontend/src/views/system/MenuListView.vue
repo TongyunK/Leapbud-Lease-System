@@ -76,6 +76,7 @@ const tableRowClassName = computed(() => {
   const over = dragOverMenuId.value
   return ({ row }: { row: MenuRecord }) => {
     const classes = [row.type === 'directory' ? 'menu-matrix-row--dir' : 'menu-matrix-row--leaf']
+    if (!row.active) classes.push('menu-matrix-row--inactive')
     if (dragging === row.id) classes.push('menu-matrix-row--dragging')
     if (over === row.id) classes.push('menu-matrix-row--drag-over')
     return classes.join(' ')
@@ -227,6 +228,7 @@ function isIndeterminate(roleId: string, row: MenuRecord) {
 }
 
 function toggleCell(roleId: string, row: MenuRecord, checked: boolean) {
+  if (!row.active) return
   const set = new Set(matrixChecked.value[roleId] || [])
   for (const id of collectChildIds(row)) {
     if (checked) set.add(id)
@@ -363,7 +365,10 @@ async function toggleActive(row: MenuRecord) {
                 >
                   <el-icon :size="14"><Rank /></el-icon>
                 </button>
-                <span class="menu-matrix-fn" :class="{ 'is-dir': row.type === 'directory' }">
+                <span
+                  class="menu-matrix-fn"
+                  :class="{ 'is-dir': row.type === 'directory', 'is-inactive': !row.active }"
+                >
                   {{ menuLabel(row) }}
                 </span>
               </div>
@@ -376,16 +381,15 @@ async function toggleActive(row: MenuRecord) {
             align="center"
           >
             <template #header>
-              <div class="menu-matrix-colhead">
-                <span>{{ role.name }}</span>
-                <small>{{ t('role.matrixEditable') }}</small>
-              </div>
+              <span>{{ role.name }}</span>
             </template>
             <template #default="{ row }">
               <el-checkbox
                 class="menu-matrix-check"
+                :class="{ 'menu-matrix-check--off': !row.active }"
                 :model-value="isChecked(role.id, row.id)"
                 :indeterminate="isIndeterminate(role.id, row)"
+                :disabled="!row.active"
                 @change="(v: boolean | string | number) => toggleCell(role.id, row, Boolean(v))"
               />
             </template>
@@ -542,21 +546,18 @@ async function toggleActive(row: MenuRecord) {
   color: var(--lb-brand, #0f4a32);
 }
 
-.menu-matrix-colhead {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  line-height: 1.2;
+.menu-matrix-fn.is-inactive {
+  color: #9aa3a0;
+  font-weight: 500;
 }
 
-.menu-matrix-colhead small {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--lb-brand, #0f4a32);
-  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 10%, #fff);
-  border-radius: 999px;
-  padding: 2px 8px;
+.menu-matrix-table :deep(th.el-table__cell) {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+.menu-matrix-table :deep(th.el-table__cell > .cell) {
+  line-height: 1.5;
 }
 
 .menu-matrix-table :deep(.menu-matrix-row--dir > td.el-table__cell) {
@@ -639,6 +640,50 @@ async function toggleActive(row: MenuRecord) {
 .menu-matrix-check :deep(.el-checkbox__input.is-focus .el-checkbox__inner) {
   border-color: var(--lb-brand, #0f4a32);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, transparent);
+}
+
+.menu-matrix-table :deep(.menu-matrix-row--inactive > td.el-table__cell) {
+  background: color-mix(in srgb, #c5cbc8 18%, #fff) !important;
+}
+
+.menu-matrix-table :deep(.menu-matrix-row--inactive:hover > td.el-table__cell) {
+  background: color-mix(in srgb, #c5cbc8 26%, #fff) !important;
+}
+
+.menu-matrix-table :deep(.menu-matrix-row--dir.menu-matrix-row--inactive > td.el-table__cell),
+.menu-matrix-table :deep(.menu-matrix-row--dir.menu-matrix-row--inactive:hover > td.el-table__cell) {
+  background: color-mix(in srgb, #c5cbc8 22%, #fff) !important;
+}
+
+.menu-matrix-check--off {
+  cursor: not-allowed;
+  opacity: 0.42;
+  filter: grayscale(1);
+}
+
+.menu-matrix-check--off :deep(.el-checkbox__inner),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-checked .el-checkbox__inner),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-indeterminate .el-checkbox__inner),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-disabled .el-checkbox__inner),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-disabled.is-checked .el-checkbox__inner),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-disabled.is-indeterminate .el-checkbox__inner) {
+  background-color: #d8dcd9 !important;
+  border-color: #b7beb9 !important;
+  box-shadow: none !important;
+}
+
+.menu-matrix-check--off :deep(.el-checkbox__input.is-checked .el-checkbox__inner::after),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-disabled.is-checked .el-checkbox__inner::after) {
+  border-color: #8a938e !important;
+}
+
+.menu-matrix-check--off :deep(.el-checkbox__input.is-indeterminate .el-checkbox__inner::before),
+.menu-matrix-check--off :deep(.el-checkbox__input.is-disabled.is-indeterminate .el-checkbox__inner::before) {
+  background-color: #8a938e !important;
+}
+
+.menu-matrix-check--off :deep(.el-checkbox__inner:hover) {
+  border-color: #b7beb9 !important;
 }
 
 </style>

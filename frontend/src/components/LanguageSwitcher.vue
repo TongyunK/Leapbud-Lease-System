@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { setLocale, localeOptions, type AppLocale } from '@/i18n'
+import { useBrandingStore } from '@/stores/branding'
 
 withDefaults(
   defineProps<{
@@ -13,6 +14,7 @@ withDefaults(
 )
 
 const { t, locale } = useI18n()
+const brandingStore = useBrandingStore()
 const open = ref(false)
 
 const current = computed(() => locale.value as AppLocale)
@@ -25,6 +27,7 @@ const currentLabel = computed(() => {
 function onCommand(value: string) {
   if (value === 'zh-TW' || value === 'en') {
     setLocale(value)
+    brandingStore.refreshDocumentTitle()
   }
 }
 </script>

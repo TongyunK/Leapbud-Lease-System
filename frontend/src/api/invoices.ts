@@ -171,8 +171,16 @@ export function sendInvoiceWhatsappApi(
     ok: boolean
     to: string
     categoryCode: string
-    templateName?: string
+    templateCode?: string
   }>(`/invoices/${id}/send-whatsapp`, payload || {}, { silentError: true })
+}
+
+/** 手动发送发票租金账单 Email（收件人取客户主使用者电邮，附件 PDF） */
+export function sendInvoiceEmailApi(id: string) {
+  return request.post<{
+    ok: boolean
+    to: string
+  }>(`/invoices/${id}/send-email`, {}, { silentError: true })
 }
 
 export function batchDeleteInvoicesApi(ids: string[]) {
@@ -180,6 +188,23 @@ export function batchDeleteInvoicesApi(ids: string[]) {
     '/invoices/batch-delete',
     { ids },
   )
+}
+
+/** 批量修改发票字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type InvoiceBatchUpdatePayload = {
+  ids: string[]
+  invoiceType?: string
+  description?: string
+  amount?: number
+  status?: string
+  invoiceDate?: string | null
+  paymentDueDate?: string | null
+  salesManagerId?: string | null
+  remark?: string
+}
+
+export function batchUpdateInvoicesApi(payload: InvoiceBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/invoices/batch-update', payload)
 }
 
 export function importInvoicesApi(items: InvoiceImportPayload[]) {

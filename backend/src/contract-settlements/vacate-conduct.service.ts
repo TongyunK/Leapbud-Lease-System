@@ -14,6 +14,10 @@ import { PrismaService } from '../prisma/prisma.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import { INVOICE_TYPE_DEPOSIT } from '../invoices/invoice-auto.service'
 import { InvoiceAutoService } from '../invoices/invoice-auto.service'
+import {
+  calcRoomDepositPaidNet,
+  syncRoomDepositTransferAfterSourceCollection,
+} from '../contracts/contract-room-deposit'
 import { BookingDepositService } from '../receipts/booking-deposit.service'
 import { allocateRoomDepositRefundToReceivables } from '../receipts/receivable-received.sync'
 import { CustomerRequirementsService } from '../customer-requirements/customer-requirements.service'
@@ -119,6 +123,7 @@ export class VacateConductService {
         doorKeyQty: true,
         mailboxKeyQty: true,
         bookingDeposit: true,
+        renewedFromId: true,
         customer: { select: { id: true, customerCode: true, name: true } },
         room: { select: { id: true, roomCode: true, name: true } },
         periods: {
@@ -272,6 +277,12 @@ export class VacateConductService {
         loanItems.reduce((sum, f) => sum + Number(f.subtotal?.toString() ?? 0), 0),
     )
 
+    // 续约源约若有补收按金：先把迁出台账补齐，再计入迁入
+    const renewedFromId = s(contract.renewedFromId)
+    if (renewedFromId) {
+      await syncRoomDepositTransferAfterSourceCollection(this.prisma, renewedFromId)
+    }
+
     // 续约按金迁移：迁入加计、迁出扣减（不伪造收款流水）
     const [transferInAgg, transferOutAgg] = await Promise.all([
       this.prisma.contractDepositTransfer.aggregate({
@@ -290,6 +301,14 @@ export class VacateConductService {
       Number(transferOutAgg._sum.roomDepositTransferred?.toString() ?? 0),
     )
     depositPaid = round2(Math.max(0, depositPaid + transferIn - transferOut))
+
+    // 兜底：源约仍有未迁净已收（极端并发／历史脏数据）
+    if (renewedFromId) {
+      const residualOnFrom = await calcRoomDepositPaidNet(this.prisma, renewedFromId)
+      if (residualOnFrom > 0.009) {
+        depositPaid = round2(depositPaid + residualOnFrom)
+      }
+    }
 
     const booking = await this.bookingDeposit.getAccountByContractId(id)
     const endDate = dateOnlyStr(contract.endDate)

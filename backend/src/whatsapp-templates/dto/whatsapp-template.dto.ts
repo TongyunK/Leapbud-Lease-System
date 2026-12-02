@@ -19,15 +19,15 @@ export class CreateWhatsappTemplateDto {
   @MinLength(1)
   categoryId!: string
 
-  @ApiProperty({ example: '環薈月度賬單' })
+  @ApiProperty({ example: '環薈月度賬單', description: '模板名称（管理端展示用）' })
   @IsString()
   @MinLength(1)
-  label!: string
+  name!: string
 
-  @ApiProperty({ example: 'ceo06_monthly_inv', description: '发送用模板名称' })
+  @ApiProperty({ example: 'ceo06_monthly_inv', description: '模板编码（发送用 Meta／YCloud template name）' })
   @IsString()
   @MinLength(1)
-  templateName!: string
+  code!: string
 
   @ApiPropertyOptional({ example: 'zh_HK', description: '模板语言码（YCloud language.code）' })
   @IsOptional()
@@ -80,17 +80,17 @@ export class UpdateWhatsappTemplateDto {
   @MinLength(1)
   categoryId?: string
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: '模板名称（管理端展示用）' })
   @IsOptional()
   @IsString()
   @MinLength(1)
-  label?: string
+  name?: string
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: '模板编码（发送用 Meta／YCloud template name）' })
   @IsOptional()
   @IsString()
   @MinLength(1)
-  templateName?: string
+  code?: string
 
   @ApiPropertyOptional({ example: 'zh_HK', description: '模板语言码（YCloud language.code）' })
   @IsOptional()

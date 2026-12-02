@@ -11,6 +11,20 @@ export function fetchWhatsappSendLogs(params?: WhatsappSendLogListQuery) {
   if (params?.statuses) query.statuses = params.statuses
   if (params?.categoryCode) query.categoryCode = params.categoryCode
   if (params?.categoryCodes) query.categoryCodes = params.categoryCodes
+  if (params?.channels) query.channels = params.channels
+  if (params?.sendCodes) query.sendCodes = params.sendCodes
+  if (params?.toNumbers) query.toNumbers = params.toNumbers
+  if (params?.customerNames) query.customerNames = params.customerNames
+  if (params?.contractCodes) query.contractCodes = params.contractCodes
+  if (params?.templateCodes) query.templateCodes = params.templateCodes
+  if (params?.invoiceCodes) query.invoiceCodes = params.invoiceCodes
+  if (params?.receiptCodes) query.receiptCodes = params.receiptCodes
+  if (params?.createdAtFrom) query.createdAtFrom = params.createdAtFrom
+  if (params?.createdAtTo) query.createdAtTo = params.createdAtTo
+  if (params?.updatedAtFrom) query.updatedAtFrom = params.updatedAtFrom
+  if (params?.updatedAtTo) query.updatedAtTo = params.updatedAtTo
+  if (params?.sortBy) query.sortBy = params.sortBy
+  if (params?.sortDir) query.sortDir = params.sortDir
   if (params?.page != null) query.page = params.page
   if (params?.pageSize != null) query.pageSize = params.pageSize
   return request.get<PaginatedResult<WhatsappSendLogRecord>>('/whatsapp-send/logs', {

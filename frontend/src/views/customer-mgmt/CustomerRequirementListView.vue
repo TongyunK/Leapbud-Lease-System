@@ -8,6 +8,7 @@ import {
   createCustomerRequirementApi,
   deleteCustomerRequirementApi,
   batchDeleteCustomerRequirementsApi,
+  batchUpdateCustomerRequirementsApi,
   purgeCustomerRequirementApi,
   batchPurgeCustomerRequirementsApi,
   fetchCustomerRequirement,
@@ -15,7 +16,11 @@ import {
   importCustomerRequirementsApi,
   updateCustomerRequirementApi,
 } from '@/api/customer-requirements'
-import type { CustomerRequirementImportItem, CustomerRequirementListQuery } from '@/api/customer-requirements'
+import type {
+  CustomerRequirementBatchUpdatePayload,
+  CustomerRequirementImportItem,
+  CustomerRequirementListQuery,
+} from '@/api/customer-requirements'
 import { fetchCustomers } from '@/api/customers'
 import { fetchRoomConfigs } from '@/api/room-configs'
 import { fetchRooms } from '@/api/rooms'
@@ -197,6 +202,34 @@ const {
   selectRows,
 } = useTableSelection<CustomerRequirementRecord>()
 const batchDeleting = ref(false)
+const batchEditVisible = ref(false)
+const batchEditing = ref(false)
+/** 勾选才写入：未勾选字段不会出现在请求体 */
+const batchEditEnable = reactive({
+  salesManagerId: false,
+  requirementDate: false,
+  rentalType: false,
+  leaseDuration: false,
+  budget: false,
+  content: false,
+  remark: false,
+  sizeConfigId: false,
+  acConfigId: false,
+  windowConfigId: false,
+})
+const batchEditForm = reactive({
+  salesManagerId: '' as string,
+  requirementDate: '' as string,
+  rentalType: 'long' as (typeof CUSTOMER_REQUIREMENT_RENTAL_TYPES)[number],
+  leaseDurationAmount: null as number | null,
+  leaseDurationUnit: 'month' as LeaseDurationUnit,
+  budget: null as number | null,
+  content: '',
+  remark: '',
+  sizeConfigId: '' as string,
+  acConfigId: '' as string,
+  windowConfigId: '' as string,
+})
 const selectAllLoading = ref(false)
 /** 批量取消 / 批量删除共用进度弹窗，按操作切换文案前缀 */
 const batchUiKey = ref('customerRequirement.batchCancelUi')
@@ -283,6 +316,117 @@ async function onBatchPurge() {
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false
+  }
+}
+
+const batchBudgetUnitLabel = computed(() => {
+  const u = batchEditForm.leaseDurationUnit
+  if (u === 'day') return t('customerRequirement.budgetUnit.day')
+  if (u === 'hour') return t('customerRequirement.budgetUnit.hour')
+  return t('customerRequirement.budgetUnit.month')
+})
+
+function resetBatchEditForm() {
+  batchEditEnable.salesManagerId = false
+  batchEditEnable.requirementDate = false
+  batchEditEnable.rentalType = false
+  batchEditEnable.leaseDuration = false
+  batchEditEnable.budget = false
+  batchEditEnable.content = false
+  batchEditEnable.remark = false
+  batchEditEnable.sizeConfigId = false
+  batchEditEnable.acConfigId = false
+  batchEditEnable.windowConfigId = false
+  batchEditForm.salesManagerId = ''
+  batchEditForm.requirementDate = ''
+  batchEditForm.rentalType = 'long'
+  batchEditForm.leaseDurationAmount = null
+  batchEditForm.leaseDurationUnit = 'month'
+  batchEditForm.budget = null
+  batchEditForm.content = ''
+  batchEditForm.remark = ''
+  batchEditForm.sizeConfigId = ''
+  batchEditForm.acConfigId = ''
+  batchEditForm.windowConfigId = ''
+}
+
+function openBatchEdit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  resetBatchEditForm()
+  batchEditVisible.value = true
+}
+
+function buildBatchUpdatePayload(ids: string[]): CustomerRequirementBatchUpdatePayload {
+  const payload: CustomerRequirementBatchUpdatePayload = { ids }
+  if (batchEditEnable.salesManagerId) {
+    payload.salesManagerId = String(batchEditForm.salesManagerId ?? '').trim() || null
+  }
+  if (batchEditEnable.requirementDate) {
+    payload.requirementDate = batchEditForm.requirementDate?.trim() || null
+  }
+  if (batchEditEnable.rentalType) payload.rentalType = batchEditForm.rentalType
+  if (batchEditEnable.leaseDuration) {
+    payload.leaseDuration = formatLeaseDuration(
+      batchEditForm.leaseDurationAmount,
+      batchEditForm.leaseDurationUnit,
+    )
+  }
+  if (batchEditEnable.budget) payload.budget = batchEditForm.budget
+  if (batchEditEnable.content) payload.content = batchEditForm.content
+  if (batchEditEnable.remark) payload.remark = batchEditForm.remark
+  if (batchEditEnable.sizeConfigId) {
+    payload.sizeConfigId = String(batchEditForm.sizeConfigId ?? '').trim() || null
+  }
+  if (batchEditEnable.acConfigId) {
+    payload.acConfigId = String(batchEditForm.acConfigId ?? '').trim() || null
+  }
+  if (batchEditEnable.windowConfigId) {
+    payload.windowConfigId = String(batchEditForm.windowConfigId ?? '').trim() || null
+  }
+  return payload
+}
+
+async function onBatchEditSubmit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  const enabled = Object.values(batchEditEnable).some(Boolean)
+  if (!enabled) {
+    await ElMessageBox.alert(t('customerRequirement.batchEdit.needField'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  if (batchEditEnable.leaseDuration && (batchEditForm.leaseDurationAmount == null || batchEditForm.leaseDurationAmount < 1)) {
+    await ElMessageBox.alert(t('customerRequirement.fields.leaseDuration'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  const ids = [...selectedIds.value]
+  batchEditing.value = true
+  try {
+    let updated = 0
+    const chunkSize = 100
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize)
+      const { data } = await batchUpdateCustomerRequirementsApi(buildBatchUpdatePayload(chunk))
+      updated += data.updated || 0
+    }
+    batchEditVisible.value = false
+    clearSelection()
+    await loadList()
+    if (updated === ids.length) {
+      await ElMessageBox.alert(t('customerRequirement.batchEdit.done', { n: updated }), t('common.tip'), {
+        type: 'success',
+      })
+    } else {
+      await ElMessageBox.alert(
+        t('customerRequirement.batchEdit.partial', { ok: updated, req: ids.length }),
+        t('common.tip'),
+        { type: 'warning' },
+      )
+    }
+  } finally {
+    batchEditing.value = false
   }
 }
 
@@ -1526,13 +1670,22 @@ async function onImportFile(ev: Event) {
           @select-all="onSelectAll"
           @clear-selection="clearSelection"
         >
-          <template v-if="perms.batchDelete || perms.batchPurge" #batch>
+          <template v-if="perms.batchDelete || perms.batchPurge || userStore.isSuperAdmin" #batch>
+            <button
+              v-if="userStore.isSuperAdmin"
+              type="button"
+              class="lb-pager__batch-btn lb-pager__batch-btn--primary"
+              :disabled="batchEditing || batchDeleting || selectAllLoading"
+              @click="openBatchEdit"
+            >
+              {{ t('customerRequirement.batchEdit.action') }}
+            </button>
             <button
               v-if="perms.batchDelete"
               v-admin-glow="perms.codes.batchDelete"
               type="button"
               class="lb-pager__batch-btn"
-              :disabled="batchDeleting || selectAllLoading"
+              :disabled="batchDeleting || batchEditing || selectAllLoading"
               @click="onBatchCancel"
             >
               {{ t('customerRequirement.batchCancel') }}
@@ -1542,7 +1695,7 @@ async function onImportFile(ev: Event) {
               v-admin-glow="perms.codes.batchPurge"
               type="button"
               class="lb-pager__batch-btn"
-              :disabled="batchDeleting || selectAllLoading"
+              :disabled="batchDeleting || batchEditing || selectAllLoading"
               @click="onBatchPurge"
             >
               {{ t('common.batchDelete') }}
@@ -1951,6 +2104,204 @@ async function onImportFile(ev: Event) {
       @embed-created="onContractCreateEmbedCreated"
     />
 
+    <el-dialog
+      v-model="batchEditVisible"
+      :title="t('customerRequirement.batchEdit.title')"
+      width="560px"
+      class="lb-dialog"
+      destroy-on-close
+    >
+      <p class="form-hint" style="margin-top: 0">
+        {{ t('customerRequirement.batchEdit.hint', { n: selectedCount }) }}
+      </p>
+      <div class="batch-edit-fields">
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.salesManagerId">
+            {{ t('customerRequirement.fields.salesManager') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.salesManagerId"
+            filterable
+            clearable
+            value-on-clear=""
+            fit-input-width
+            :disabled="!batchEditEnable.salesManagerId"
+            :placeholder="t('common.pleaseSelect')"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="u in salesManagerOptions"
+              :key="u.id"
+              :label="userLabel(u)"
+              :value="u.id"
+              :title="userLabel(u)"
+            />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.requirementDate">
+            {{ t('customerRequirement.fields.requirementDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.requirementDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :disabled="!batchEditEnable.requirementDate"
+            :teleported="false"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.rentalType">
+            {{ t('customerRequirement.fields.rentalType') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.rentalType"
+            fit-input-width
+            clearable
+            value-on-clear=""
+            :disabled="!batchEditEnable.rentalType"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="rt in CUSTOMER_REQUIREMENT_RENTAL_TYPES"
+              :key="rt"
+              :label="t(`customerRequirement.rentalType.${rt}`)"
+              :value="rt"
+            />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.leaseDuration">
+            {{ t('customerRequirement.fields.leaseDuration') }}
+          </el-checkbox>
+          <div class="lease-duration-row">
+            <el-input-number
+              v-model="batchEditForm.leaseDurationAmount"
+              :min="1"
+              :precision="0"
+              :disabled="!batchEditEnable.leaseDuration"
+              controls-position="right"
+              class="lease-duration-row__amount"
+            />
+            <el-select
+              v-model="batchEditForm.leaseDurationUnit"
+              clearable
+              value-on-clear=""
+              fit-input-width
+              :disabled="!batchEditEnable.leaseDuration"
+              :teleported="false"
+              class="lease-duration-row__unit"
+            >
+              <el-option value="year" :label="t('customerRequirement.leaseUnit.year')" />
+              <el-option value="month" :label="t('customerRequirement.leaseUnit.month')" />
+              <el-option value="day" :label="t('customerRequirement.leaseUnit.day')" />
+              <el-option value="hour" :label="t('customerRequirement.leaseUnit.hour')" />
+            </el-select>
+          </div>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.budget">
+            {{ t('customerRequirement.fields.budget') }}
+          </el-checkbox>
+          <div class="budget-row">
+            <el-input-number
+              v-model="batchEditForm.budget"
+              :min="0"
+              :precision="2"
+              :disabled="!batchEditEnable.budget"
+              controls-position="right"
+              class="budget-row__amount"
+            />
+            <span class="budget-row__unit">{{ batchBudgetUnitLabel }}</span>
+          </div>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.sizeConfigId">
+            {{ t('customerRequirement.fields.sizeConfig') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.sizeConfigId"
+            fit-input-width
+            clearable
+            filterable
+            value-on-clear=""
+            :disabled="!batchEditEnable.sizeConfigId"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option v-for="o in sizeOptions" :key="o.id" :label="o.label" :value="o.id" />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.acConfigId">
+            {{ t('customerRequirement.fields.acConfig') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.acConfigId"
+            fit-input-width
+            clearable
+            filterable
+            value-on-clear=""
+            :disabled="!batchEditEnable.acConfigId"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option v-for="o in acOptions" :key="o.id" :label="o.label" :value="o.id" />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.windowConfigId">
+            {{ t('customerRequirement.fields.windowConfig') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.windowConfigId"
+            fit-input-width
+            clearable
+            filterable
+            value-on-clear=""
+            :disabled="!batchEditEnable.windowConfigId"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option v-for="o in windowOptions" :key="o.id" :label="o.label" :value="o.id" />
+          </el-select>
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.content">
+            {{ t('customerRequirement.fields.content') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.content"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.content"
+          />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.remark">
+            {{ t('customerRequirement.fields.remark') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.remark"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.remark"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="batchEditing" @click="batchEditVisible = false">
+          {{ t('common.cancel') }}
+        </el-button>
+        <el-button type="primary" :loading="batchEditing" @click="onBatchEditSubmit">
+          {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
     <BatchProgressDialog
       v-model="batchState.visible"
       :ui-key="batchUiKey"
@@ -2115,6 +2466,36 @@ async function onImportFile(ev: Event) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
+.batch-edit-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 12px;
+  margin-top: 12px;
+}
+
+.batch-edit-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.batch-edit-row--top {
+  align-items: start;
+}
+
+.batch-edit-row--top :deep(.el-checkbox) {
+  padding-top: 6px;
 }
 
 @media (max-width: 640px) {

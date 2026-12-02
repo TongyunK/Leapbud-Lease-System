@@ -8,11 +8,14 @@ import { NumberingBizKey, Prisma } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import {
+  dateRangeFilter,
   paginateArgs,
   parsePage,
   parsePageSize,
+  parseSortDir,
   type PaginatedResult,
 } from '../common/pagination'
+import { stringFieldInOrEmpty } from '../common/column-filter'
 import { auditActorLabel, auditUserSelect } from '../common/audit'
 import {
   pushImportIssue,
@@ -24,6 +27,7 @@ import { assembleWhatsappTemplateComponents } from './whatsapp-component-assembl
 import { listWhatsappFields, type WhatsappFieldDomain } from './whatsapp-field-catalog'
 import {
   normalizeWhatsappLanguageCode,
+  pickWhatsappTemplateByLanguage,
   parseWhatsappParamRecipe,
 } from './whatsapp-param-recipe'
 import { YCloudWhatsappClient } from './ycloud-whatsapp.client'
@@ -99,7 +103,7 @@ export class WhatsappSendService {
 
     const to = normalizeWhatsappPhone(toRaw)
     if (!to.startsWith('+') || to.length < 8) {
-      throw new BadRequestException('接收方号码格式无效，请使用含区号的国际格式')
+      throw new BadRequestException('接收方號碼格式無效，請使用含區號的國際格式')
     }
 
     const building = await this.prisma.building.findUnique({
@@ -114,18 +118,18 @@ export class WhatsappSendService {
         },
       },
     })
-    if (!building) throw new NotFoundException(`大厦不存在：${buildingId}`)
+    if (!building) throw new NotFoundException(`大廈不存在：${buildingId}`)
     if (!building.whatsappAutoSendEnabled) {
-      throw new BadRequestException(`大厦「${building.name}」未启用通知`)
+      throw new BadRequestException(`大廈「${building.name}」未啟用通知`)
     }
     const fromNumber = normalizeWhatsappPhone(
       building.whatsappBusinessNumberRef?.phoneNumber || '',
     )
     if (!fromNumber || !building.whatsappBusinessNumberRef?.active) {
-      throw new BadRequestException(`大厦「${building.name}」未配置启用的 WhatsApp 发送号码`)
+      throw new BadRequestException(`大廈「${building.name}」未配置啟用的 WhatsApp 發送號碼`)
     }
 
-    const binding = await this.prisma.buildingWhatsappCategoryTemplate.findFirst({
+    const bindings = await this.prisma.buildingWhatsappCategoryTemplate.findMany({
       where: {
         buildingId,
         category: { code: categoryCode, active: true },
@@ -138,7 +142,6 @@ export class WhatsappSendService {
               select: {
                 code: true,
                 label: true,
-                languageCode: true,
                 paramRecipe: true,
               },
             },
@@ -146,23 +149,24 @@ export class WhatsappSendService {
         },
       },
     })
-    const template = binding?.template
+    const candidates = bindings.map((b) => b.template).filter(Boolean)
+    const template = pickWhatsappTemplateByLanguage(candidates, dto.locale)
     if (!template) {
       throw new NotFoundException(
-        `大厦「${building.name}」在分类「${categoryCode}」下未选择发送模板`,
+        `大廈「${building.name}」在分類「${categoryCode}」下未選擇發送模板`,
       )
     }
     const cat = template.category
 
     const recipe = parseWhatsappParamRecipe(cat?.paramRecipe)
-    const languageCode = normalizeWhatsappLanguageCode(cat?.languageCode)
+    const languageCode = normalizeWhatsappLanguageCode(template.languageCode)
     const sendMode = 'direct' as const
     const components = assembleWhatsappTemplateComponents(recipe, dto.context || {})
     const externalId = s(dto.externalId)
     const meta = dto.meta || {}
     const attachment = s(dto.context?.documentUrl)
     const content = JSON.stringify({
-      template: template.templateName,
+      template: template.code,
       language: languageCode,
       components,
       context: dto.context || {},
@@ -175,7 +179,7 @@ export class WhatsappSendService {
       to,
       type: 'template',
       template: {
-        name: template.templateName,
+        name: template.code,
         language: { code: languageCode },
         components,
       },
@@ -195,7 +199,7 @@ export class WhatsappSendService {
       {
         from: fromNumber,
         to,
-        templateName: template.templateName,
+        code: template.code,
         languageCode,
         components,
         externalId: externalId || undefined,
@@ -205,7 +209,7 @@ export class WhatsappSendService {
 
     const providerMessageId = s(result.providerMessageId)
     const status = result.ok ? result.status || 'accepted' : 'failed'
-    const failMsg = result.ok ? '' : s(result.errorMessage) || 'WhatsApp 发送失败'
+    const failMsg = result.ok ? '' : s(result.errorMessage) || 'WhatsApp 發送失敗'
     const responseData = JSON.stringify(result.raw ?? {})
     const responseStatus = String(result.statusCode || (result.ok ? 200 : 0))
 
@@ -214,7 +218,7 @@ export class WhatsappSendService {
         sendCode,
         buildingId,
         templateId: template.id,
-        templateName: template.templateName,
+        templateCode: template.code,
         categoryCode: cat?.code || categoryCode,
         sendType,
         fromNumber,
@@ -241,7 +245,7 @@ export class WhatsappSendService {
 
     if (!result.ok) {
       throw new BadRequestException(
-        failMsg || `WhatsApp 发送失败（log=${log.id}）`,
+        failMsg || `WhatsApp 發送失敗（log=${log.id}）`,
       )
     }
 
@@ -252,7 +256,7 @@ export class WhatsappSendService {
       status: result.status,
       sendMode,
       templateId: template.id,
-      templateName: template.templateName,
+      templateCode: template.code,
       from: fromNumber,
       to,
     }
@@ -311,6 +315,21 @@ export class WhatsappSendService {
     statuses?: string[]
     categoryCode?: string
     categoryCodes?: string[]
+    /** whatsapp | email */
+    channels?: string[]
+    sendCodes?: string[]
+    toNumbers?: string[]
+    customerNames?: string[]
+    contractCodes?: string[]
+    templateCodes?: string[]
+    invoiceCodes?: string[]
+    receiptCodes?: string[]
+    createdAtFrom?: string
+    createdAtTo?: string
+    updatedAtFrom?: string
+    updatedAtTo?: string
+    sortBy?: string
+    sortDir?: 'asc' | 'desc' | string
     page?: number | string
     pageSize?: number | string
   }): Promise<PaginatedResult<Record<string, unknown>>> {
@@ -318,39 +337,91 @@ export class WhatsappSendService {
     const pageSize = parsePageSize(params.pageSize, { allowAll: false, defaultSize: 30 })
     const { skip, take } = paginateArgs(page, pageSize)
     const where: Prisma.WhatsappSendLogWhereInput = {}
+    const and: Prisma.WhatsappSendLogWhereInput[] = []
+
     const kw = s(params.keyword)
     if (kw) {
-      where.OR = [
-        { sendCode: { contains: kw, mode: 'insensitive' } },
-        { toNumber: { contains: kw, mode: 'insensitive' } },
-        { customerName: { contains: kw, mode: 'insensitive' } },
-        { templateName: { contains: kw, mode: 'insensitive' } },
-        { sendType: { contains: kw, mode: 'insensitive' } },
-        { categoryCode: { contains: kw, mode: 'insensitive' } },
-        { providerMessageId: { contains: kw, mode: 'insensitive' } },
-        { responseJson: { contains: kw, mode: 'insensitive' } },
-        { invoice: { invoiceCode: { contains: kw, mode: 'insensitive' } } },
-        { receipt: { receiptCode: { contains: kw, mode: 'insensitive' } } },
-        { contract: { contractCode: { contains: kw, mode: 'insensitive' } } },
-        { room: { roomCode: { contains: kw, mode: 'insensitive' } } },
-      ]
+      and.push({
+        OR: [
+          { sendCode: { contains: kw, mode: 'insensitive' } },
+          { toNumber: { contains: kw, mode: 'insensitive' } },
+          { customerName: { contains: kw, mode: 'insensitive' } },
+          { templateCode: { contains: kw, mode: 'insensitive' } },
+          { sendType: { contains: kw, mode: 'insensitive' } },
+          { categoryCode: { contains: kw, mode: 'insensitive' } },
+          { providerMessageId: { contains: kw, mode: 'insensitive' } },
+          { responseJson: { contains: kw, mode: 'insensitive' } },
+          { invoice: { invoiceCode: { contains: kw, mode: 'insensitive' } } },
+          { receipt: { receiptCode: { contains: kw, mode: 'insensitive' } } },
+          { contract: { contractCode: { contains: kw, mode: 'insensitive' } } },
+          { room: { roomCode: { contains: kw, mode: 'insensitive' } } },
+        ],
+      })
     }
+
     const statuses =
       params.statuses?.map((x) => s(x)).filter(Boolean) ||
       (s(params.status) ? [s(params.status)] : [])
-    if (statuses.length === 1) where.status = statuses[0]
-    else if (statuses.length > 1) where.status = { in: statuses }
+    if (statuses.length === 1) and.push({ status: statuses[0] })
+    else if (statuses.length > 1) and.push({ status: { in: statuses } })
+
     const categoryCodes =
       params.categoryCodes?.map((x) => s(x)).filter(Boolean) ||
       (s(params.categoryCode) ? [s(params.categoryCode)] : [])
-    if (categoryCodes.length === 1) where.categoryCode = categoryCodes[0]
-    else if (categoryCodes.length > 1) where.categoryCode = { in: categoryCodes }
+    if (categoryCodes.length === 1) and.push({ categoryCode: categoryCodes[0] })
+    else if (categoryCodes.length > 1) and.push({ categoryCode: { in: categoryCodes } })
+
+    // Email 复用本表：sendType=Email；其余视为 WhatsApp
+    const channels = [
+      ...new Set(
+        (params.channels || [])
+          .map((x) => s(x).toLowerCase())
+          .filter((x): x is 'whatsapp' | 'email' => x === 'whatsapp' || x === 'email'),
+      ),
+    ]
+    if (channels.length === 1) {
+      if (channels[0] === 'email') {
+        and.push({ sendType: { equals: 'Email', mode: 'insensitive' } })
+      } else {
+        and.push({ NOT: { sendType: { equals: 'Email', mode: 'insensitive' } } })
+      }
+    }
+
+    const sendCodeClause = stringFieldInOrEmpty('sendCode', params.sendCodes)
+    if (sendCodeClause) and.push(sendCodeClause as Prisma.WhatsappSendLogWhereInput)
+    const toNumberClause = stringFieldInOrEmpty('toNumber', params.toNumbers)
+    if (toNumberClause) and.push(toNumberClause as Prisma.WhatsappSendLogWhereInput)
+    const customerNameClause = stringFieldInOrEmpty('customerName', params.customerNames)
+    if (customerNameClause) and.push(customerNameClause as Prisma.WhatsappSendLogWhereInput)
+    const templateCodeClause = stringFieldInOrEmpty('templateCode', params.templateCodes)
+    if (templateCodeClause) and.push(templateCodeClause as Prisma.WhatsappSendLogWhereInput)
+
+    const contractCodeClause = stringFieldInOrEmpty('contractCode', params.contractCodes)
+    if (contractCodeClause) {
+      and.push({ contract: contractCodeClause } as Prisma.WhatsappSendLogWhereInput)
+    }
+    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes)
+    if (invoiceCodeClause) {
+      and.push({ invoice: invoiceCodeClause } as Prisma.WhatsappSendLogWhereInput)
+    }
+    const receiptCodeClause = stringFieldInOrEmpty('receiptCode', params.receiptCodes)
+    if (receiptCodeClause) {
+      and.push({ receipt: receiptCodeClause } as Prisma.WhatsappSendLogWhereInput)
+    }
+
+    const createdRange = dateRangeFilter(params.createdAtFrom, params.createdAtTo, true)
+    if (createdRange) and.push({ createdAt: createdRange })
+    const updatedRange = dateRangeFilter(params.updatedAtFrom, params.updatedAtTo, true)
+    if (updatedRange) and.push({ updatedAt: updatedRange })
+
+    if (and.length === 1) Object.assign(where, and[0])
+    else if (and.length > 1) where.AND = and
 
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.whatsappSendLog.count({ where }),
       this.prisma.whatsappSendLog.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: this.buildLogListOrderBy(params.sortBy, params.sortDir),
         skip,
         take: take ?? 30,
         include: this.logInclude(),
@@ -365,12 +436,37 @@ export class WhatsappSendService {
     }
   }
 
+  private buildLogListOrderBy(
+    sortBy?: string,
+    sortDir?: string,
+  ): Prisma.WhatsappSendLogOrderByWithRelationInput[] {
+    const dir = parseSortDir(sortDir) ?? 'desc'
+    const key = s(sortBy)
+    if (key === 'sendCode') return [{ sendCode: dir }]
+    if (key === 'sendContent' || key === 'categoryCode') {
+      return [{ categoryCode: dir }, { createdAt: 'desc' }]
+    }
+    if (key === 'channel' || key === 'sendType') {
+      return [{ sendType: dir }, { createdAt: 'desc' }]
+    }
+    if (key === 'status') return [{ status: dir }, { createdAt: 'desc' }]
+    if (key === 'toNumber') return [{ toNumber: dir }]
+    if (key === 'customerName') return [{ customerName: dir }]
+    if (key === 'contractCode') return [{ contract: { contractCode: dir } }]
+    if (key === 'templateCode') return [{ templateCode: dir }]
+    if (key === 'invoiceCode') return [{ invoice: { invoiceCode: dir } }]
+    if (key === 'receiptCode') return [{ receipt: { receiptCode: dir } }]
+    if (key === 'createdAt') return [{ createdAt: dir }]
+    if (key === 'updatedAt') return [{ updatedAt: dir }]
+    return [{ createdAt: 'desc' }, { sendCode: 'desc' }]
+  }
+
   async findLog(id: string) {
     const row = await this.prisma.whatsappSendLog.findUnique({
       where: { id },
       include: this.logInclude(),
     })
-    if (!row) throw new NotFoundException('发送记录不存在')
+    if (!row) throw new NotFoundException('發送記錄不存在')
     return this.toLogDto(row)
   }
 
@@ -379,18 +475,18 @@ export class WhatsappSendService {
    */
   async refreshLogStatus(id: string) {
     const logId = s(id)
-    if (!logId) throw new BadRequestException('发送记录 ID 无效')
+    if (!logId) throw new BadRequestException('發送記錄 ID 無效')
     const row = await this.prisma.whatsappSendLog.findUnique({ where: { id: logId } })
-    if (!row) throw new NotFoundException('发送记录不存在')
+    if (!row) throw new NotFoundException('發送記錄不存在')
     const providerMessageId = s(row.providerMessageId)
     if (!providerMessageId) {
-      throw new BadRequestException('该记录无发送 ID，无法向 YCloud 检索状态')
+      throw new BadRequestException('該記錄無發送 ID，無法向 YCloud 檢索狀態')
     }
 
     const result = await this.ycloud.retrieveMessage(providerMessageId)
     if (!result.ok) {
       throw new BadRequestException(
-        result.errorMessage || `检索发送状态失败（HTTP ${result.statusCode || 0}）`,
+        result.errorMessage || `檢索發送狀態失敗（HTTP ${result.statusCode || 0}）`,
       )
     }
 
@@ -483,7 +579,7 @@ export class WhatsappSendService {
   ): Promise<'created' | 'updated' | 'skipped'> {
     const toNumber = normalizeWhatsappPhone(s(item.toNumber)) || s(item.toNumber)
     if (!toNumber || toNumber.length < 5) {
-      throw new BadRequestException('接收方号码无效')
+      throw new BadRequestException('接收方號碼無效')
     }
 
     const sendCode = s(item.sendCode)
@@ -535,7 +631,7 @@ export class WhatsappSendService {
       fromNumber: s(item.fromNumber),
       providerMessageId: s(item.providerMessageId),
       status,
-      templateName: s(item.templateName),
+      templateCode: s(item.templateCode),
       categoryCode: s(item.categoryCode),
       sendType: s(item.sendType),
       sendMode,
@@ -622,7 +718,7 @@ export class WhatsappSendService {
     sendCode: string
     buildingId: string | null
     templateId: string | null
-    templateName: string
+    templateCode: string
     categoryCode: string
     sendType: string
     fromNumber: string
@@ -664,7 +760,7 @@ export class WhatsappSendService {
       sendCode: row.sendCode || row.id,
       buildingId: row.buildingId || '',
       templateId: row.templateId || '',
-      templateName: row.templateName,
+      templateCode: row.templateCode,
       categoryCode: row.categoryCode,
       sendType: row.sendType,
       /** 发送内容（业务用途：發送收據／提前开票／催缴等） */

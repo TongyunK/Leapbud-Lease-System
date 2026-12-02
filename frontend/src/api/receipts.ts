@@ -132,8 +132,16 @@ export function sendReceiptWhatsappApi(
     ok: boolean
     to: string
     categoryCode: string
-    templateName?: string
+    templateCode?: string
   }>(`/receipts/${id}/send-whatsapp`, payload || {}, { silentError: true })
+}
+
+/** 手动发送收据确认 Email（收件人取客户主使用者电邮，附件 PDF） */
+export function sendReceiptEmailApi(id: string) {
+  return request.post<{
+    ok: boolean
+    to: string
+  }>(`/receipts/${id}/send-email`, {}, { silentError: true })
 }
 
 export function batchDeleteReceiptsApi(ids: string[]) {
@@ -142,6 +150,18 @@ export function batchDeleteReceiptsApi(ids: string[]) {
     failed: number
     failures: Array<{ id: string; message: string }>
   }>('/receipts/batch-delete', { ids })
+}
+
+/** 批量修改收据字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type ReceiptBatchUpdatePayload = {
+  ids: string[]
+  paymentDate?: string | null
+  paymentMethod?: string
+  remark?: string
+}
+
+export function batchUpdateReceiptsApi(payload: ReceiptBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/receipts/batch-update', payload)
 }
 
 export function importReceiptsApi(items: ReceiptImportPayload[]) {

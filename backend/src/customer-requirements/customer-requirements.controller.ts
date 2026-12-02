@@ -13,6 +13,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger
 import { UserRole } from '@prisma/client';
 import { CustomerRequirementsService } from './customer-requirements.service';
 import {
+  BatchUpdateCustomerRequirementsDto,
   CreateCustomerRequirementDto,
   ImportCustomerRequirementsDto,
   UpdateCustomerRequirementDto,
@@ -20,6 +21,7 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator';
@@ -140,6 +142,18 @@ export class CustomerRequirementsController {
   @ApiOkResponse({ description: 'Batch cancel customer requirements (set status to 已取消)' })
   removeMany(@Body() dto: BatchDeleteDto, @CurrentUser() user?: JwtPayload) {
     return this.customerRequirementsService.removeMany(dto.ids, actorUserId(user));
+  }
+
+  /** 批量修改客户需求字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update customer requirements (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateCustomerRequirementsDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.customerRequirementsService.batchUpdate(dto, actorUserId(user));
   }
 
   @RequirePermissions('customerRequirements:batchPurge')

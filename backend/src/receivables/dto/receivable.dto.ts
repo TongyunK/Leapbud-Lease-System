@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsNumber,
   IsOptional,
@@ -206,4 +207,30 @@ export class ImportReceivablesDto {
   @ValidateNested({ each: true })
   @Type(() => CreateReceivableDto)
   items!: CreateReceivableDto[]
+}
+
+/** 批量修改应收字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateReceivablesDto {
+  @ApiProperty({ type: [String], description: '要修改的应收 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[]
+
+  @ApiPropertyOptional({ description: 'YYYY-MM-DD' })
+  @IsOptional()
+  @IsString()
+  invoiceDate?: string | null
+
+  @ApiPropertyOptional({ description: 'YYYY-MM-DD' })
+  @IsOptional()
+  @IsString()
+  paymentDueDate?: string | null
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remark?: string
 }

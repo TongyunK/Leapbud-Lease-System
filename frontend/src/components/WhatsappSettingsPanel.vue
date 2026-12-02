@@ -64,9 +64,6 @@ const perms = useResourcePermissions('systemSettings')
 
 const WHATSAPP_LANGUAGE_OPTIONS = [
   { value: 'zh_HK', label: 'zh_HK' },
-  { value: 'zh_TW', label: 'zh_TW' },
-  { value: 'zh_CN', label: 'zh_CN' },
-  { value: 'en', label: 'en' },
   { value: 'en_US', label: 'en_US' },
 ] as const
 const { colW, textColW, statusColW, tableLayoutKey } = useTableColWidth()
@@ -203,8 +200,9 @@ const numberForm = reactive({
 
 const templateForm = reactive({
   categoryId: '',
-  label: '',
-  templateName: '',
+  name: '',
+  code: '',
+  languageCode: 'zh_HK',
   remark: '',
   diagramKey: '',
   diagramUrl: '',
@@ -249,7 +247,6 @@ function removeBodyField(index: number) {
 }
 
 function resetCategoryRecipeForm() {
-  categoryForm.languageCode = 'zh_HK'
   categoryForm.bodyFields = []
   categoryForm.headerEnabled = false
   categoryForm.headerType = 'document'
@@ -257,7 +254,6 @@ function resetCategoryRecipeForm() {
 }
 
 function applyCategoryRecipeFromRow(row: WhatsappTemplateCategory) {
-  categoryForm.languageCode = row.languageCode || 'zh_HK'
   const recipe = row.paramRecipe || { body: [], header: null }
   categoryForm.bodyFields = Array.isArray(recipe.body) ? [...recipe.body] : []
   const header = recipe.header
@@ -290,7 +286,6 @@ const categoryForm = reactive({
   code: '',
   label: '',
   badgeTone: 'neutral' as WhatsappCategoryBadgeTone | string,
-  languageCode: 'zh_HK',
   bodyFields: [] as string[],
   headerEnabled: false,
   headerType: 'document' as 'document' | 'image',
@@ -330,7 +325,7 @@ const filteredTemplates = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   if (!q) return templates.value
   return templates.value.filter((n) =>
-    [n.label, n.templateName, n.categoryLabel, n.categoryCode, n.remark]
+    [n.name, n.code, n.languageCode, n.categoryLabel, n.categoryCode, n.remark]
       .join(' ')
       .toLowerCase()
       .includes(q),
@@ -341,7 +336,7 @@ const filteredCategories = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   if (!q) return categories.value
   return categories.value.filter((n) =>
-    [n.label, n.code, n.languageCode, n.remark].join(' ').toLowerCase().includes(q),
+    [n.label, n.code, n.remark].join(' ').toLowerCase().includes(q),
   )
 })
 
@@ -360,7 +355,7 @@ const categorySelectOptions = computed(() => {
       code: editingTemplate.value.categoryCode || '',
       label: editingTemplate.value.categoryLabel || id,
       badgeTone: editingTemplate.value.categoryBadgeTone || 'neutral',
-      languageCode: editingTemplate.value.languageCode || 'zh_HK',
+      languageCode: 'zh_HK',
       paramRecipe: editingTemplate.value.paramRecipe || { body: [], header: null },
       remark: '',
       sortOrder: 0,
@@ -733,8 +728,9 @@ async function onToggleNumberActive(row: WhatsappBusinessNumber, active: boolean
 function openCreateTemplate() {
   editingTemplate.value = null
   templateForm.categoryId = ''
-  templateForm.label = ''
-  templateForm.templateName = ''
+  templateForm.name = ''
+  templateForm.code = ''
+  templateForm.languageCode = 'zh_HK'
   templateForm.remark = ''
   templateForm.diagramKey = ''
   templateForm.diagramUrl = ''
@@ -746,8 +742,9 @@ function openCreateTemplate() {
 function openEditTemplate(row: WhatsappTemplate) {
   editingTemplate.value = row
   templateForm.categoryId = row.categoryId
-  templateForm.label = row.label
-  templateForm.templateName = row.templateName
+  templateForm.name = row.name
+  templateForm.code = row.code
+  templateForm.languageCode = row.languageCode || 'zh_HK'
   templateForm.remark = row.remark ?? ''
   templateForm.diagramKey = row.diagramKey ?? ''
   templateForm.diagramUrl = row.diagramUrl || attachmentPublicUrl(row.diagramKey) || ''
@@ -789,7 +786,7 @@ function openDiagramViewer(url?: string, title?: string) {
   const src = (url || diagramPreviewUrl.value || '').trim()
   if (!src || diagramViewerVisible.value) return
   diagramViewerUrl.value = src
-  diagramViewerTitle.value = (title || templateForm.label || '').trim()
+  diagramViewerTitle.value = (title || templateForm.name || '').trim()
   // 延后挂载：避免同一次 click 落到刚出现的 image-viewer 遮罩上，立刻 hide-on-click-modal 关掉
   void nextTick(() => {
     window.setTimeout(() => {
@@ -851,8 +848,9 @@ async function onDiagramFileChange(ev: Event) {
 
 async function saveTemplate() {
   const categoryId = templateForm.categoryId.trim()
-  const label = templateForm.label.trim()
-  const templateName = templateForm.templateName.trim()
+  const name = templateForm.name.trim()
+  const code = templateForm.code.trim()
+  const languageCode = templateForm.languageCode.trim() || 'zh_HK'
   if (!categoryId) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.categoryRequired'), t('common.tip'), {
       type: 'warning',
@@ -860,15 +858,22 @@ async function saveTemplate() {
     })
     return
   }
-  if (!label) {
-    await ElMessageBox.alert(t('systemSettings.whatsapp.labelRequired'), t('common.tip'), {
+  if (!name) {
+    await ElMessageBox.alert(t('systemSettings.whatsapp.templateLabelRequired'), t('common.tip'), {
       type: 'warning',
       confirmButtonText: t('common.confirm'),
     })
     return
   }
-  if (!templateName) {
+  if (!code) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.templateNameRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  if (!languageCode) {
+    await ElMessageBox.alert(t('systemSettings.whatsapp.languageCodeRequired'), t('common.tip'), {
       type: 'warning',
       confirmButtonText: t('common.confirm'),
     })
@@ -879,8 +884,9 @@ async function saveTemplate() {
   try {
     const payload = {
       categoryId,
-      label,
-      templateName,
+      name,
+      code,
+      languageCode,
       remark: templateForm.remark.trim(),
       diagramKey: templateForm.diagramKey.trim(),
       active: !!templateForm.active,
@@ -907,7 +913,6 @@ async function saveTemplate() {
 async function saveCategory() {
   const code = categoryForm.code.trim().toLowerCase()
   const label = categoryForm.label.trim()
-  const languageCode = categoryForm.languageCode.trim()
   if (!code) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.categoryCodeRequired'), t('common.tip'), {
       type: 'warning',
@@ -917,13 +922,6 @@ async function saveCategory() {
   }
   if (!label) {
     await ElMessageBox.alert(t('systemSettings.whatsapp.categoryLabelRequired'), t('common.tip'), {
-      type: 'warning',
-      confirmButtonText: t('common.confirm'),
-    })
-    return
-  }
-  if (!languageCode) {
-    await ElMessageBox.alert(t('systemSettings.whatsapp.languageCodeRequired'), t('common.tip'), {
       type: 'warning',
       confirmButtonText: t('common.confirm'),
     })
@@ -943,7 +941,6 @@ async function saveCategory() {
     const payload = {
       code,
       label,
-      languageCode,
       paramRecipe,
       badgeTone: whatsappTemplateCategoryTone(categoryForm.badgeTone),
       remark: categoryForm.remark.trim(),
@@ -1078,7 +1075,7 @@ function addButtonLabel() {
 async function onDeleteTemplate(row: WhatsappTemplate) {
   try {
     await ElMessageBox.confirm(
-      t('systemSettings.whatsapp.deleteTemplateConfirm', { label: row.label }),
+      t('systemSettings.whatsapp.deleteTemplateConfirm', { label: row.name }),
       t('common.tip'),
       { type: 'warning', confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel') },
     )
@@ -1412,12 +1409,6 @@ onUnmounted(() => {
                   show-overflow-tooltip
                 />
                 <el-table-column
-                  prop="languageCode"
-                  :label="t('systemSettings.fields.whatsappTemplateLanguage')"
-                  :min-width="colW(t('systemSettings.fields.whatsappTemplateLanguage'), { contentMin: 88 })"
-                  show-overflow-tooltip
-                />
-                <el-table-column
                   prop="remark"
                   :label="t('systemSettings.fields.whatsappRemark')"
                   :min-width="textColW(t('systemSettings.fields.whatsappRemark'), { kind: 'long' })"
@@ -1571,17 +1562,23 @@ onUnmounted(() => {
                   </template>
                 </el-table-column>
                 <el-table-column
-                  prop="label"
+                  prop="code"
+                  :label="t('systemSettings.fields.whatsappTemplateName')"
+                  :min-width="templateNameColW"
+                  class-name="col-code"
+                  label-class-name="col-code"
+                  show-overflow-tooltip
+                />
+                <el-table-column
+                  prop="name"
                   :label="t('systemSettings.fields.whatsappTemplateLabel')"
                   :min-width="templateLabelColW"
                   show-overflow-tooltip
                 />
                 <el-table-column
-                  prop="templateName"
-                  :label="t('systemSettings.fields.whatsappTemplateName')"
-                  :min-width="templateNameColW"
-                  class-name="col-code"
-                  label-class-name="col-code"
+                  prop="languageCode"
+                  :label="t('systemSettings.fields.whatsappTemplateLanguage')"
+                  :min-width="colW(t('systemSettings.fields.whatsappTemplateLanguage'), { contentMin: 72 })"
                   show-overflow-tooltip
                 />
                 <el-table-column
@@ -1611,7 +1608,7 @@ onUnmounted(() => {
                       class="wa-diagram-thumb"
                       :title="t('common.preview')"
                       :aria-label="t('common.preview')"
-                      @click.stop="openDiagramViewer(diagramUrlOf(row), row.label)"
+                      @click.stop="openDiagramViewer(diagramUrlOf(row), row.name)"
                     >
                       <img :src="diagramUrlOf(row)" alt="" />
                     </button>
@@ -1785,11 +1782,28 @@ onUnmounted(() => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item :label="t('systemSettings.fields.whatsappTemplateLabel')" required>
-          <el-input v-model="templateForm.label" maxlength="80" />
-        </el-form-item>
         <el-form-item :label="t('systemSettings.fields.whatsappTemplateName')" required>
-          <el-input v-model="templateForm.templateName" maxlength="120" />
+          <el-input v-model="templateForm.code" maxlength="120" />
+        </el-form-item>
+        <el-form-item :label="t('systemSettings.fields.whatsappTemplateLabel')" required>
+          <el-input v-model="templateForm.name" maxlength="80" />
+        </el-form-item>
+        <el-form-item :label="t('systemSettings.fields.whatsappTemplateLanguage')" required>
+          <el-select
+            v-model="templateForm.languageCode"
+            filterable
+            allow-create
+            default-first-option
+            class="wa-full-select"
+            :placeholder="t('common.pleaseSelect')"
+          >
+            <el-option
+              v-for="opt in WHATSAPP_LANGUAGE_OPTIONS"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
         </el-form-item>
         <p class="wa-field-hint wa-inherit-hint">
           {{ t('systemSettings.whatsapp.templateInheritsCategoryHint') }}
@@ -1899,23 +1913,6 @@ onUnmounted(() => {
             :disabled="!!editingCategory"
             :placeholder="t('systemSettings.whatsapp.categoryCodeHint')"
           />
-        </el-form-item>
-        <el-form-item :label="t('systemSettings.fields.whatsappTemplateLanguage')" required>
-          <el-select
-            v-model="categoryForm.languageCode"
-            filterable
-            allow-create
-            default-first-option
-            class="wa-full-select"
-            :placeholder="t('common.pleaseSelect')"
-          >
-            <el-option
-              v-for="opt in WHATSAPP_LANGUAGE_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
         </el-form-item>
         <el-form-item :label="t('systemSettings.fields.whatsappParamBody')">
           <div class="wa-param-body">

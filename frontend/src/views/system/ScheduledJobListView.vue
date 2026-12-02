@@ -28,7 +28,10 @@ import RefreshListButton from '@/components/RefreshListButton.vue'
 import { measureActionColWidth } from '@/composables/useActionColWidth'
 import { useTableColWidth } from '@/composables/useTableColWidth'
 import { formatDateTime } from '@/utils/format'
-import { formatScheduledJobResultChips } from '@/utils/scheduledJobResultMessage'
+import {
+  formatScheduledJobResultChips,
+  type ScheduledJobResultChip,
+} from '@/utils/scheduledJobResultMessage'
 import {
   MONTH_DAY_VALUES,
   RECURRENCE_OPTIONS,
@@ -49,15 +52,16 @@ const HANDLER_WHATSAPP_FINAL_DUE = 'whatsapp_final_due'
 const HANDLER_WHATSAPP_LATE_FEE = 'whatsapp_late_fee'
 const HANDLER_WHATSAPP_RECEIPT_CONFIRM = 'whatsapp_receipt_confirm'
 
-const CHANNEL_OPTIONS = [
-  { value: 'whatsapp' as const, enabled: true },
-  { value: 'email' as const, enabled: false },
-  { value: 'sms' as const, enabled: false },
-]
+const CHANNEL_OPTIONS_BASE = [
+  { value: 'whatsapp' as const, always: true },
+  { value: 'email' as const, always: false },
+  { value: 'sms' as const, always: false },
+] as const
 
 function emptyTaskParams(): ScheduledJobTaskParams {
   return {
     rentInvoiceLeadDays: 7,
+    paymentDueOffsetDays: 3,
     reminderDaysBeforeDue: 2,
     lateFeeIntervalDays: 3,
     lateFeeBaseAmount: 100,
@@ -164,6 +168,19 @@ const showSendChannelsEditor = computed(() =>
     HANDLER_WHATSAPP_RECEIPT_CONFIRM,
   ].includes(editingHandlerKey.value),
 )
+/** 租金自动开票／期限前催繳／最後繳費日／收据确认／逾期手續費已接通 Email；SMS 仍为即將 */
+const channelOptions = computed(() => {
+  const emailReady =
+    editingHandlerKey.value === HANDLER_WHATSAPP_RECEIPT_CONFIRM ||
+    editingHandlerKey.value === HANDLER_RENT_INVOICE_DUE ||
+    editingHandlerKey.value === HANDLER_WHATSAPP_PAYMENT_REMINDER ||
+    editingHandlerKey.value === HANDLER_WHATSAPP_FINAL_DUE ||
+    editingHandlerKey.value === HANDLER_WHATSAPP_LATE_FEE
+  return CHANNEL_OPTIONS_BASE.map((opt) => ({
+    value: opt.value,
+    enabled: opt.always || (opt.value === 'email' && emailReady),
+  }))
+})
 const showTaskParamsEditor = computed(
   () =>
     showRentTaskParams.value ||
@@ -179,6 +196,14 @@ const editingWhatsappCategoryCode = computed({
   set: (v: string) => {
     form.taskParams.whatsappCategoryCode = v || ''
   },
+})
+
+/** 关闭发送时 filterable 下拉禁用常不显示已选名，改用只读框展示 */
+const editingWhatsappCategoryLabel = computed(() => {
+  const code = String(form.taskParams.whatsappCategoryCode || '').trim()
+  if (!code) return ''
+  const hit = waCategoryOptions.value.find((c) => c.code === code)
+  return hit?.label || editing.value?.whatsappCategoryLabel || code
 })
 
 async function loadWaCategories() {
@@ -247,6 +272,7 @@ function taskParamsSummary(row: ScheduledJobRecord): string {
   if (row.handlerKey === HANDLER_RENT_INVOICE_DUE) {
     return t('scheduledJob.paramsSummaryLead', {
       n: p?.rentInvoiceLeadDays ?? '—',
+      due: p?.paymentDueOffsetDays ?? '—',
       channels: ch,
     })
   }
@@ -296,8 +322,10 @@ function buildTaskParamsPayload(): ScheduledJobTaskParams {
   const whatsappCategoryCode =
     String(form.taskParams.whatsappCategoryCode || '').trim() || undefined
   if (showRentTaskParams.value) {
+    const offsetRaw = Math.trunc(Number(form.taskParams.paymentDueOffsetDays))
     return {
       rentInvoiceLeadDays: Number(form.taskParams.rentInvoiceLeadDays) || 7,
+      paymentDueOffsetDays: Number.isFinite(offsetRaw) ? Math.min(90, Math.max(0, offsetRaw)) : 3,
       sendEnabled,
       channels,
       whatsappCategoryCode,
@@ -736,7 +764,29 @@ function logResultChips(message: string | null | undefined) {
   return formatScheduledJobResultChips(message, (key, params) => t(key, params || {}))
 }
 
-/** 结果列按当前页芯片总宽估 min-width，保证一行展示并可左右滚动 */
+async function openLogResultDetail(chip: ScheduledJobResultChip) {
+  const detail = String(chip.detail || '').trim()
+  if (!detail) return
+  const lines = detail
+    .split(/[；;]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const body = lines.map((line) => escapeHtml(line)).join('<br/>')
+  await ElMessageBox.alert(body || escapeHtml(detail), chip.text || t('scheduledJob.result.reasonsDetailTitle'), {
+    type: chip.fail ? 'warning' : 'info',
+    dangerouslyUseHTMLString: true,
+  })
+}
+
+function escapeHtml(s: string) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/** 结果列按当前页芯片总宽估 min-width（原因明细改为按钮，不再按全文估宽） */
 const logsMessageColMinWidth = computed(() => {
   void locale.value
   const headerMin = textColW(t('scheduledJob.logFields.message'), { kind: 'long' })
@@ -744,11 +794,11 @@ const logsMessageColMinWidth = computed(() => {
   for (const row of logsPaged.value) {
     const chips = logResultChips(row.message)
     if (!chips.length) continue
-    // 芯片 padding + gap 粗估
-    const w = chips.reduce((acc, c) => acc + String(c.text).length * 13 + 28, 0) + 16
+    const w =
+      chips.reduce((acc, c) => acc + String(c.text).length * 13 + 28, 0) + 16
     if (w > contentMin) contentMin = w
   }
-  return Math.min(Math.max(headerMin, contentMin), 960)
+  return Math.min(Math.max(headerMin, contentMin), 720)
 })
 </script>
 
@@ -1168,25 +1218,49 @@ const logsMessageColMinWidth = computed(() => {
         </section>
 
         <section v-if="showTaskParamsEditor" class="task-params-card">
-          <div v-if="showRentTaskParams" class="task-param-row">
-            <div class="task-param-row__label">
-              <span>{{ t('scheduledJob.paramRentLeadDays') }}</span>
-              <el-tooltip :content="t('scheduledJob.paramRentLeadDaysHint')" placement="top">
-                <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
-              </el-tooltip>
+          <template v-if="showRentTaskParams">
+            <div class="task-param-row">
+              <div class="task-param-row__label">
+                <span>{{ t('scheduledJob.paramRentLeadDays') }}</span>
+                <el-tooltip :content="t('scheduledJob.paramRentLeadDaysHint')" placement="top">
+                  <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <div class="task-param-row__control">
+                <el-input-number
+                  v-model="form.taskParams.rentInvoiceLeadDays"
+                  :min="1"
+                  :max="90"
+                  :step="1"
+                  controls-position="right"
+                  class="task-param-number"
+                />
+                <span class="task-param-row__unit">{{ t('scheduledJob.unitDays') }}</span>
+              </div>
             </div>
-            <div class="task-param-row__control">
-              <el-input-number
-                v-model="form.taskParams.rentInvoiceLeadDays"
-                :min="1"
-                :max="90"
-                :step="1"
-                controls-position="right"
-                class="task-param-number"
-              />
-              <span class="task-param-row__unit">{{ t('scheduledJob.unitDays') }}</span>
+            <div class="task-param-row">
+              <div class="task-param-row__label">
+                <span>{{ t('scheduledJob.paramPaymentDueOffsetDays') }}</span>
+                <el-tooltip
+                  :content="t('scheduledJob.paramPaymentDueOffsetDaysHint')"
+                  placement="top"
+                >
+                  <el-icon class="form-label-tip" :size="16"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <div class="task-param-row__control">
+                <el-input-number
+                  v-model="form.taskParams.paymentDueOffsetDays"
+                  :min="0"
+                  :max="90"
+                  :step="1"
+                  controls-position="right"
+                  class="task-param-number"
+                />
+                <span class="task-param-row__unit">{{ t('scheduledJob.unitDays') }}</span>
+              </div>
             </div>
-          </div>
+          </template>
 
           <div v-if="showReminderTaskParams" class="task-param-row">
             <div class="task-param-row__label">
@@ -1273,7 +1347,7 @@ const logsMessageColMinWidth = computed(() => {
                 :disabled="form.taskParams.sendEnabled === false"
               >
                 <el-checkbox
-                  v-for="opt in CHANNEL_OPTIONS"
+                  v-for="opt in channelOptions"
                   :key="opt.value"
                   :value="opt.value"
                   :disabled="!opt.enabled || form.taskParams.sendEnabled === false"
@@ -1288,7 +1362,10 @@ const logsMessageColMinWidth = computed(() => {
           </div>
 
           <div
-            v-if="showSendChannelsEditor"
+            v-if="
+              showSendChannelsEditor &&
+              (form.taskParams.channels || []).includes('whatsapp')
+            "
             class="task-param-row"
           >
             <div class="task-param-row__label">
@@ -1300,12 +1377,12 @@ const logsMessageColMinWidth = computed(() => {
             </div>
             <div class="task-param-row__control">
               <el-select
+                v-if="form.taskParams.sendEnabled !== false"
                 v-model="editingWhatsappCategoryCode"
                 filterable
                 clearable
                 value-on-clear=""
                 :loading="waCategoryLoading"
-                :disabled="form.taskParams.sendEnabled === false"
                 class="task-category-select"
                 :placeholder="t('scheduledJob.paramWhatsappCategoryPlaceholder')"
               >
@@ -1319,6 +1396,12 @@ const logsMessageColMinWidth = computed(() => {
                   <span class="task-category-option-code">{{ cat.code }}</span>
                 </el-option>
               </el-select>
+              <el-input
+                v-else
+                :model-value="editingWhatsappCategoryLabel"
+                disabled
+                class="task-category-select"
+              />
             </div>
           </div>
         </section>
@@ -1458,14 +1541,24 @@ const logsMessageColMinWidth = computed(() => {
                     :key="`${row.id}-parts`"
                   >
                     <div v-if="chips.length" class="job-logs__parts">
-                      <span
-                        v-for="(chip, idx) in chips"
-                        :key="`${row.id}-part-${idx}`"
-                        class="job-logs__part"
-                        :class="{ 'job-logs__part--fail': !!chip.fail }"
-                      >
-                        {{ chip.text }}
-                      </span>
+                      <template v-for="(chip, idx) in chips" :key="`${row.id}-part-${idx}`">
+                        <button
+                          v-if="chip.detail"
+                          type="button"
+                          class="job-logs__part job-logs__part--btn"
+                          :class="{ 'job-logs__part--fail': !!chip.fail }"
+                          @click="openLogResultDetail(chip)"
+                        >
+                          {{ chip.text }}
+                        </button>
+                        <span
+                          v-else
+                          class="job-logs__part"
+                          :class="{ 'job-logs__part--fail': !!chip.fail }"
+                        >
+                          {{ chip.text }}
+                        </span>
+                      </template>
                     </div>
                     <span v-else class="job-logs__empty-msg">—</span>
                   </template>
@@ -1574,7 +1667,7 @@ const logsMessageColMinWidth = computed(() => {
 .scheduled-job-form {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 10px;
   font-size: 14.5px;
 }
 
@@ -1602,6 +1695,10 @@ const logsMessageColMinWidth = computed(() => {
 
 .job-form-grid :deep(.el-form-item) {
   margin-bottom: 14px;
+}
+
+.job-form-grid :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
 }
 
 .handler-readonly {
@@ -1664,7 +1761,6 @@ const logsMessageColMinWidth = computed(() => {
 }
 
 .task-params-card {
-  margin-top: 14px;
   border: 1px solid #e3ebe7;
   border-radius: 12px;
   background: #fff;
@@ -2186,6 +2282,18 @@ const logsMessageColMinWidth = computed(() => {
   color: #b33a32;
   background: color-mix(in srgb, #c0453c 10%, #fff);
   border-color: color-mix(in srgb, #c0453c 22%, #e6e6e6);
+}
+
+button.job-logs__part--btn {
+  margin: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.job-logs__part--btn:hover {
+  filter: brightness(0.97);
 }
 
 .job-logs__empty-msg {

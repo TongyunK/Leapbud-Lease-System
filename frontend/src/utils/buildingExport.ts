@@ -40,7 +40,7 @@ function formatWhatsappTemplatesBound(b: BuildingRecord): string {
   const list = b.whatsappTemplates || []
   if (!list.length) return ''
   return list
-    .map((x) => `${x.categoryLabel || x.categoryCode}:${x.templateName || x.label}`)
+    .map((x) => `${x.categoryLabel || x.categoryCode}:${x.code || x.name}`)
     .join('；')
 }
 

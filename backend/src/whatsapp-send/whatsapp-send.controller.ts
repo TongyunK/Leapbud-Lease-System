@@ -41,15 +41,47 @@ export class WhatsappSendController {
   @ApiQuery({ name: 'statuses', required: false, description: 'Comma-separated statuses' })
   @ApiQuery({ name: 'categoryCode', required: false })
   @ApiQuery({ name: 'categoryCodes', required: false, description: 'Comma-separated category codes' })
+  @ApiQuery({
+    name: 'channels',
+    required: false,
+    description: 'Comma-separated: whatsapp | email（发送渠道；Email 记在 sendType=Email）',
+  })
+  @ApiQuery({ name: 'sendCodes', required: false })
+  @ApiQuery({ name: 'toNumbers', required: false })
+  @ApiQuery({ name: 'customerNames', required: false })
+  @ApiQuery({ name: 'contractCodes', required: false })
+  @ApiQuery({ name: 'templateCodes', required: false })
+  @ApiQuery({ name: 'invoiceCodes', required: false })
+  @ApiQuery({ name: 'receiptCodes', required: false })
+  @ApiQuery({ name: 'createdAtFrom', required: false })
+  @ApiQuery({ name: 'createdAtTo', required: false })
+  @ApiQuery({ name: 'updatedAtFrom', required: false })
+  @ApiQuery({ name: 'updatedAtTo', required: false })
+  @ApiQuery({ name: 'sortBy', required: false })
+  @ApiQuery({ name: 'sortDir', required: false })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'pageSize', required: false })
-  @ApiOkResponse({ description: 'WhatsApp 发送记录列表' })
+  @ApiOkResponse({ description: '发送记录列表（WhatsApp／Email）' })
   logs(
     @Query('keyword') keyword?: string,
     @Query('status') status?: string,
     @Query('statuses') statuses?: string,
     @Query('categoryCode') categoryCode?: string,
     @Query('categoryCodes') categoryCodes?: string,
+    @Query('channels') channels?: string,
+    @Query('sendCodes') sendCodes?: string,
+    @Query('toNumbers') toNumbers?: string,
+    @Query('customerNames') customerNames?: string,
+    @Query('contractCodes') contractCodes?: string,
+    @Query('templateCodes') templateCodes?: string,
+    @Query('invoiceCodes') invoiceCodes?: string,
+    @Query('receiptCodes') receiptCodes?: string,
+    @Query('createdAtFrom') createdAtFrom?: string,
+    @Query('createdAtTo') createdAtTo?: string,
+    @Query('updatedAtFrom') updatedAtFrom?: string,
+    @Query('updatedAtTo') updatedAtTo?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortDir') sortDir?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
@@ -59,6 +91,20 @@ export class WhatsappSendController {
       statuses: splitCsv(statuses),
       categoryCode,
       categoryCodes: splitCsv(categoryCodes),
+      channels: splitCsv(channels),
+      sendCodes: splitCsv(sendCodes),
+      toNumbers: splitCsv(toNumbers),
+      customerNames: splitCsv(customerNames),
+      contractCodes: splitCsv(contractCodes),
+      templateCodes: splitCsv(templateCodes),
+      invoiceCodes: splitCsv(invoiceCodes),
+      receiptCodes: splitCsv(receiptCodes),
+      createdAtFrom,
+      createdAtTo,
+      updatedAtFrom,
+      updatedAtTo,
+      sortBy,
+      sortDir,
       page,
       pageSize,
     })

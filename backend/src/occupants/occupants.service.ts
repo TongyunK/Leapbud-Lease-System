@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { BuildingAccessService } from '../building-access/building-access.service';
 import {
+  BatchUpdateOccupantsDto,
   CreateOccupantDto,
   ImportOccupantsDto,
   UpdateOccupantDto,
@@ -385,6 +386,37 @@ export class OccupantsService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id));
+  }
+
+  /** 批量修改使用者字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateOccupantsDto, actor = '') {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))];
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一个使用者');
+    }
+
+    const data: Prisma.OccupantUncheckedUpdateManyInput = {};
+    if (dto.name !== undefined) data.name = s(dto.name);
+    if (dto.whatsapp !== undefined) data.whatsapp = s(dto.whatsapp);
+    if (dto.mobilePhone !== undefined) data.mobilePhone = s(dto.mobilePhone);
+    if (dto.contactPhone !== undefined) data.contactPhone = s(dto.contactPhone);
+    if (dto.email !== undefined) data.email = s(dto.email);
+    if (dto.fax !== undefined) data.fax = s(dto.fax);
+    if (dto.address !== undefined) data.address = s(dto.address);
+    if (dto.idCardNo !== undefined) data.idCardNo = s(dto.idCardNo);
+    if (dto.remark !== undefined) data.remark = s(dto.remark);
+
+    const businessKeys = Object.keys(data);
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段');
+    }
+    if (actor) data.updatedById = actor;
+
+    const where: Prisma.OccupantWhereInput = { id: { in: ids } };
+    await this.access.constrain(where, 'viaCustomer');
+
+    const result = await this.prisma.occupant.updateMany({ where, data });
+    return { updated: result.count, requested: ids.length };
   }
 
   /** 批量导入：重复跳过；按客户编号优先，否则按关联客户名称（唯一）关联 */

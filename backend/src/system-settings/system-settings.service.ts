@@ -10,6 +10,7 @@ import {
   DEFAULT_CONTRACT_EXPIRING_SOON,
   DEFAULT_MAIL_SMTP,
   DEFAULT_RENT_INVOICE_LEAD_DAYS,
+  DEFAULT_RENT_PAYMENT_DUE_OFFSET_DAYS,
   LOGIN_SETTING_KEYS,
   LOGIN_SETTING_META,
   MAIL_SETTING_KEYS,
@@ -28,6 +29,7 @@ import {
   whatsappApiFromValueMap,
   SETTING_BRAND_LOGO,
   SETTING_BRAND_SUBTITLE,
+  SETTING_BRAND_SUBTITLE_EN,
   SETTING_BRAND_THEME_COLOR,
   SETTING_BRAND_TITLE,
   SETTING_CONTRACT_EXPIRING_SOON,
@@ -40,8 +42,10 @@ import {
   SETTING_MAIL_SENDING_EMAIL_PORT,
   SETTING_MAIL_SENDING_EMAIL_SECURE,
   SETTING_MAIL_SENDING_FROM_NAME,
+  SETTING_MAIL_SENDING_FROM_NAME_EN,
   SETTING_MAIL_SMTP_LEGACY,
   SETTING_RENT_INVOICE_LEAD_DAYS,
+  SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS,
   brandingFromValueMap,
   mailSmtpFromValueMap,
   normalizeThemeColor,
@@ -74,6 +78,8 @@ import {
 
 export type SystemSettingsView = {
   rentInvoiceLeadDays: number
+  /** 收款期限相对发票日期／缴费期起日的延后天数（与自动开票任务参数同步） */
+  rentPaymentDueOffsetDays: number
   loginMaxFailedAttempts: number
   loginLockoutMinutes: number
   loginCaptchaEnabled: boolean
@@ -95,6 +101,12 @@ export class SystemSettingsService {
   private parseLeadDays(raw: string | null | undefined): number {
     const n = Number.parseInt(String(raw ?? '').trim(), 10)
     if (!Number.isFinite(n) || n < 1) return DEFAULT_RENT_INVOICE_LEAD_DAYS
+    return Math.min(90, n)
+  }
+
+  private parsePaymentDueOffsetDays(raw: string | null | undefined): number {
+    const n = Number.parseInt(String(raw ?? '').trim(), 10)
+    if (!Number.isFinite(n) || n < 0) return DEFAULT_RENT_PAYMENT_DUE_OFFSET_DAYS
     return Math.min(90, n)
   }
 
@@ -138,6 +150,7 @@ export class SystemSettingsService {
       secure: cfg.secure,
       email: cfg.email,
       fromName: cfg.fromName,
+      fromNameEn: cfg.fromNameEn,
       hasPassword,
       password,
     }
@@ -175,6 +188,40 @@ export class SystemSettingsService {
         label: '租金自動開票提前天數',
         remark: '距下一繳費週期開始日還有多少天時，自動開立該期租金發票（含當天）。預設 7。',
         sortOrder: 10,
+        createdById: actorId || null,
+        updatedById: actorId || null,
+      },
+      update: {
+        value: String(n),
+        updatedById: actorId || null,
+      },
+    })
+    return n
+  }
+
+  /** 业务侧读取：租金发票收款期限相对缴费期起日的偏移天数 */
+  async getRentPaymentDueOffsetDays(): Promise<number> {
+    const row = await this.prisma.systemSetting.findUnique({
+      where: { key: SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS },
+      select: { value: true },
+    })
+    return this.parsePaymentDueOffsetDays(row?.value)
+  }
+
+  /** 业务侧写入：收款期限偏移天数（由租金自动开票任务维护） */
+  async updateRentPaymentDueOffsetDays(days: number, actorId?: string | null): Promise<number> {
+    const n = Math.trunc(Number(days))
+    if (!Number.isFinite(n) || n < 0 || n > 90) {
+      throw new BadRequestException('paymentDueOffsetDays must be an integer between 0 and 90')
+    }
+    await this.prisma.systemSetting.upsert({
+      where: { key: SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS },
+      create: {
+        key: SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS,
+        value: String(n),
+        label: '租金發票收款期限偏移天數',
+        remark: '相對繳費期起日（發票日期）向後延遲多少天作為收款期限。預設 3。',
+        sortOrder: 11,
         createdById: actorId || null,
         updatedById: actorId || null,
       },
@@ -342,10 +389,14 @@ export class SystemSettingsService {
   }
 
   async getView(): Promise<SystemSettingsView> {
-    const [leadRow, expiringRow, mailRows, brandRows, loginRows, waRows, autoNotifyRow] =
+    const [leadRow, dueOffsetRow, expiringRow, mailRows, brandRows, loginRows, waRows, autoNotifyRow] =
       await Promise.all([
       this.prisma.systemSetting.findUnique({
         where: { key: SETTING_RENT_INVOICE_LEAD_DAYS },
+        include: { updatedByUser: { select: auditUserSelect } },
+      }),
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS },
         include: { updatedByUser: { select: auditUserSelect } },
       }),
       this.prisma.systemSetting.findUnique({
@@ -385,6 +436,7 @@ export class SystemSettingsService {
 
     const candidates = [
       leadRow,
+      dueOffsetRow,
       expiringRow,
       autoNotifyRow,
       ...mailRows,
@@ -399,11 +451,13 @@ export class SystemSettingsService {
     }, null)
 
     const rentInvoiceLeadDays = this.parseLeadDays(leadRow?.value)
+    const rentPaymentDueOffsetDays = this.parsePaymentDueOffsetDays(dueOffsetRow?.value)
     const whatsappAutoNotify = parseWhatsappAutoNotifyConfig(autoNotifyRow?.value)
     // 开票提前天数以 rent_invoice_lead_days 为准；发送任务 UI 编辑后会回写该键
     whatsappAutoNotify.monthlyLeadDays = rentInvoiceLeadDays
     return {
       rentInvoiceLeadDays,
+      rentPaymentDueOffsetDays,
       loginMaxFailedAttempts: parseLoginMaxFailedAttempts(
         loginMap[SETTING_LOGIN_MAX_FAILED_ATTEMPTS],
       ),
@@ -588,6 +642,7 @@ export class SystemSettingsService {
     }
     const title = String(dto.title || '').trim()
     const subtitle = String(dto.subtitle || '').trim()
+    const subtitleEn = String(dto.subtitleEn ?? '').trim()
     if (!title) throw new BadRequestException('請填寫公司名稱')
     if (!subtitle) throw new BadRequestException('請填寫系統名稱')
 
@@ -605,6 +660,11 @@ export class SystemSettingsService {
       this.upsertOneSetting(SETTING_BRAND_THEME_COLOR, themeColor, actorId),
       this.upsertOneSetting(SETTING_BRAND_TITLE, title || DEFAULT_BRANDING.title, actorId),
       this.upsertOneSetting(SETTING_BRAND_SUBTITLE, subtitle || DEFAULT_BRANDING.subtitle, actorId),
+      this.upsertOneSetting(
+        SETTING_BRAND_SUBTITLE_EN,
+        subtitleEn || DEFAULT_BRANDING.subtitleEn,
+        actorId,
+      ),
     ])
   }
 
@@ -612,6 +672,7 @@ export class SystemSettingsService {
     const host = String(dto.host || '').trim()
     const email = String(dto.email || '').trim()
     const fromName = String(dto.fromName || '').trim()
+    const fromNameEn = String(dto.fromNameEn || '').trim()
     const port = Math.trunc(Number(dto.port))
     if (!host) throw new BadRequestException('請填寫 SMTP 主機')
     if (!email || !email.includes('@')) {
@@ -650,6 +711,11 @@ export class SystemSettingsService {
       this.upsertOneSetting(
         SETTING_MAIL_SENDING_FROM_NAME,
         fromName || DEFAULT_MAIL_SMTP.fromName,
+        actorId,
+      ),
+      this.upsertOneSetting(
+        SETTING_MAIL_SENDING_FROM_NAME_EN,
+        fromNameEn || DEFAULT_MAIL_SMTP.fromNameEn,
         actorId,
       ),
     ])

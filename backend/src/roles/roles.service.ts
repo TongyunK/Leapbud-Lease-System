@@ -184,8 +184,8 @@ export class RolesService {
         orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
         select: { id: true, code: true, name: true, isSystem: true },
       }),
+      // 菜单管理需展示禁用项以便再启用；侧栏仍由 findNavTreeForRole 仅返回 active
       this.prisma.menu.findMany({
-        where: { active: true },
         include: menuAuditInclude,
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       }),

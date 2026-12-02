@@ -8,6 +8,7 @@ import {
   createReceivableApi,
   deleteReceivableApi,
   batchDeleteReceivablesApi,
+  batchUpdateReceivablesApi,
   fetchReceivable,
   fetchReceivableQuickCounts,
   fetchReceivables,
@@ -15,6 +16,7 @@ import {
   updateReceivableApi,
 } from '@/api/receivables'
 import type {
+  ReceivableBatchUpdatePayload,
   ReceivableWritePayload,
   ReceivableListQuery,
   ReceivableQuickCounts,
@@ -417,6 +419,18 @@ const {
   selectRows,
 } = useTableSelection<ReceivableRecord>()
 const batchDeleting = ref(false)
+const batchEditVisible = ref(false)
+const batchEditing = ref(false)
+const batchEditEnable = reactive({
+  invoiceDate: false,
+  paymentDueDate: false,
+  remark: false,
+})
+const batchEditForm = reactive({
+  invoiceDate: '' as string,
+  paymentDueDate: '' as string,
+  remark: '',
+})
 const selectAllLoading = ref(false)
 const {
   state: batchState,
@@ -469,6 +483,72 @@ async function onBatchDelete() {
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false
+  }
+}
+
+function resetBatchEditForm() {
+  batchEditEnable.invoiceDate = false
+  batchEditEnable.paymentDueDate = false
+  batchEditEnable.remark = false
+  batchEditForm.invoiceDate = ''
+  batchEditForm.paymentDueDate = ''
+  batchEditForm.remark = ''
+}
+
+function openBatchEdit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  resetBatchEditForm()
+  batchEditVisible.value = true
+}
+
+function buildBatchUpdatePayload(ids: string[]): ReceivableBatchUpdatePayload {
+  const payload: ReceivableBatchUpdatePayload = { ids }
+  if (batchEditEnable.invoiceDate) {
+    payload.invoiceDate = batchEditForm.invoiceDate?.trim() || null
+  }
+  if (batchEditEnable.paymentDueDate) {
+    payload.paymentDueDate = batchEditForm.paymentDueDate?.trim() || null
+  }
+  if (batchEditEnable.remark) payload.remark = batchEditForm.remark
+  return payload
+}
+
+async function onBatchEditSubmit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  const enabled = Object.values(batchEditEnable).some(Boolean)
+  if (!enabled) {
+    await ElMessageBox.alert(t('receivable.batchEdit.needField'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  const ids = [...selectedIds.value]
+  batchEditing.value = true
+  try {
+    let updated = 0
+    const chunkSize = 100
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize)
+      const { data } = await batchUpdateReceivablesApi(buildBatchUpdatePayload(chunk))
+      updated += data.updated || 0
+    }
+    batchEditVisible.value = false
+    clearSelection()
+    await reloadListAndCounts()
+    if (updated === ids.length) {
+      await ElMessageBox.alert(t('receivable.batchEdit.done', { n: updated }), t('common.tip'), {
+        type: 'success',
+      })
+    } else {
+      await ElMessageBox.alert(
+        t('receivable.batchEdit.partial', { ok: updated, req: ids.length }),
+        t('common.tip'),
+        { type: 'warning' },
+      )
+    }
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e)
+    await ElMessageBox.alert(message, t('common.error'), { type: 'error' })
+  } finally {
+    batchEditing.value = false
   }
 }
 
@@ -1978,12 +2058,22 @@ async function onImportFile(ev: Event) {
           @select-all="onSelectAll"
           @clear-selection="clearSelection"
         >
-          <template v-if="perms.batchDelete" #batch>
+          <template v-if="perms.batchDelete || userStore.isSuperAdmin" #batch>
             <button
+              v-if="userStore.isSuperAdmin"
+              type="button"
+              class="lb-pager__batch-btn lb-pager__batch-btn--primary"
+              :disabled="batchEditing || batchDeleting || selectAllLoading"
+              @click="openBatchEdit"
+            >
+              {{ t('receivable.batchEdit.action') }}
+            </button>
+            <button
+              v-if="perms.batchDelete"
               v-admin-glow="perms.codes.batchDelete"
               type="button"
               class="lb-pager__batch-btn"
-              :disabled="batchDeleting || selectAllLoading"
+              :disabled="batchDeleting || batchEditing || selectAllLoading"
               @click="onBatchDelete"
             >
               {{ t('common.batchDelete') }}
@@ -2345,6 +2435,66 @@ async function onImportFile(ev: Event) {
       :result-tone="batchState.resultTone"
       @close="closeBatch"
     />
+
+    <el-dialog
+      v-model="batchEditVisible"
+      :title="t('receivable.batchEdit.title')"
+      width="560px"
+      class="lb-dialog"
+      destroy-on-close
+    >
+      <p class="form-hint" style="margin-top: 0">
+        {{ t('receivable.batchEdit.hint', { n: selectedCount }) }}
+      </p>
+      <div class="batch-edit-fields">
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.invoiceDate">
+            {{ t('receivable.fields.invoiceDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.invoiceDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :teleported="false"
+            :disabled="!batchEditEnable.invoiceDate"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.paymentDueDate">
+            {{ t('receivable.fields.paymentDueDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.paymentDueDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :teleported="false"
+            :disabled="!batchEditEnable.paymentDueDate"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.remark">
+            {{ t('receivable.fields.remark') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.remark"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.remark"
+            :placeholder="t('receivable.fields.remark')"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="batchEditing" @click="batchEditVisible = false">
+          {{ t('common.cancel') }}
+        </el-button>
+        <el-button type="primary" :loading="batchEditing" @click="onBatchEditSubmit">
+          {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -2680,5 +2830,35 @@ async function onImportFile(ev: Event) {
 
 .receipt-att-dialog-body {
   min-height: 72px;
+}
+
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
+.batch-edit-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 12px;
+  margin-top: 12px;
+}
+
+.batch-edit-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.batch-edit-row--top {
+  align-items: start;
+}
+
+.batch-edit-row--top :deep(.el-checkbox) {
+  padding-top: 6px;
 }
 </style>

@@ -438,24 +438,28 @@ function emitIfCount(
             <dt>{{ t('contract.fields.renewedFrom') }}</dt>
             <dd>
               <button
+                v-if="contract.renewedFromId !== contract.id"
                 type="button"
                 class="fk-link"
                 @click="emit('openContract', contract.renewedFromId!)"
               >
                 {{ contract.renewedFromCode || contract.renewedFromId }}
               </button>
+              <template v-else>{{ contract.renewedFromCode || contract.renewedFromId }}</template>
             </dd>
           </div>
           <div v-if="contract.renewedToId">
             <dt>{{ t('contract.fields.renewedTo') }}</dt>
             <dd>
               <button
+                v-if="contract.renewedToId !== contract.id"
                 type="button"
                 class="fk-link"
                 @click="emit('openContract', contract.renewedToId!)"
               >
                 {{ contract.renewedToCode || contract.renewedToId }}
               </button>
+              <template v-else>{{ contract.renewedToCode || contract.renewedToId }}</template>
             </dd>
           </div>
         </dl>
@@ -475,20 +479,24 @@ function emitIfCount(
             <span>{{ tr.transferDate }}</span>
             <span>
               <button
+                v-if="tr.fromContractId !== contract.id"
                 type="button"
                 class="fk-link"
                 @click="emit('openContract', tr.fromContractId)"
               >
                 {{ tr.fromContractCode }}
               </button>
+              <template v-else>{{ tr.fromContractCode }}</template>
               →
               <button
+                v-if="tr.toContractId !== contract.id"
                 type="button"
                 class="fk-link"
                 @click="emit('openContract', tr.toContractId)"
               >
                 {{ tr.toContractCode }}
               </button>
+              <template v-else>{{ tr.toContractCode }}</template>
             </span>
             <span>
               {{ t('contract.fields.transferRoomDeposit') }}

@@ -1,10 +1,12 @@
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsNumber,
   IsOptional,
   IsString,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator'
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
@@ -324,4 +326,57 @@ export class ImportInvoicesDto {
   @ValidateNested({ each: true })
   @Type(() => CreateInvoiceDto)
   items!: CreateInvoiceDto[]
+}
+
+/** 批量修改发票字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateInvoicesDto {
+  @ApiProperty({ type: [String], description: '要修改的发票 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[]
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  invoiceType?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  description?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  amount?: number
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  status?: string
+
+  @ApiPropertyOptional({ description: 'YYYY-MM-DD' })
+  @IsOptional()
+  @IsString()
+  invoiceDate?: string | null
+
+  @ApiPropertyOptional({ description: 'YYYY-MM-DD' })
+  @IsOptional()
+  @IsString()
+  paymentDueDate?: string | null
+
+  @ApiPropertyOptional({ description: '销售经理 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  salesManagerId?: string | null
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remark?: string
 }

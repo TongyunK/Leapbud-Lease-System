@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsEnum,
   IsIn,
@@ -188,6 +189,32 @@ export class ImportReceiptsDto {
   @ValidateNested({ each: true })
   @Type(() => CreateReceiptDto)
   items!: CreateReceiptDto[]
+}
+
+/** 批量修改收据字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateReceiptsDto {
+  @ApiProperty({ type: [String], description: '要修改的收据 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[]
+
+  @ApiPropertyOptional({ description: 'YYYY-MM-DD' })
+  @IsOptional()
+  @IsString()
+  paymentDate?: string | null
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  paymentMethod?: string
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remark?: string
 }
 
 /** 合约收款：自选应收 + 定金抵扣 */

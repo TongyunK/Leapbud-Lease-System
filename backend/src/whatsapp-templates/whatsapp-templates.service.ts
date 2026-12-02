@@ -41,7 +41,7 @@ export class WhatsappTemplatesService {
     const rows = await this.prisma.whatsappTemplate.findMany({
       where,
       include: whatsappTemplateAuditInclude,
-      orderBy: [{ sortOrder: 'asc' }, { label: 'asc' }],
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     })
     return rows.map(toWhatsappTemplateDto)
   }
@@ -62,7 +62,6 @@ export class WhatsappTemplatesService {
         id: true,
         label: true,
         active: true,
-        languageCode: true,
         paramRecipe: true,
       },
     })
@@ -70,38 +69,35 @@ export class WhatsappTemplatesService {
     return category
   }
 
-  /** 兼容列：从分类复制语言／配方；投递固定 direct */
-  private legacyFieldsFromCategory(category: {
-    languageCode: string
-    paramRecipe: unknown
-  }) {
+  /** 分类参数配方快照到模板兼容列；投递固定 direct */
+  private recipeFieldsFromCategory(category: { paramRecipe: unknown }) {
     return {
-      languageCode: normalizeWhatsappLanguageCode(category.languageCode),
       sendMode: 'direct' as const,
       paramRecipe: parseWhatsappParamRecipe(category.paramRecipe),
     }
   }
 
   async create(dto: CreateWhatsappTemplateDto, actor = '') {
-    const label = s(dto.label)
-    const templateName = s(dto.templateName)
+    const name = s(dto.name)
+    const code = s(dto.code)
     const categoryId = s(dto.categoryId)
     if (!categoryId) throw new BadRequestException('Category is required')
-    if (!label) throw new BadRequestException('Label is required')
-    if (!templateName) throw new BadRequestException('Template name is required')
+    if (!name) throw new BadRequestException('請填寫模板名稱')
+    if (!code) throw new BadRequestException('請填寫模板編碼')
     const category = await this.assertCategory(categoryId)
-    const legacy = this.legacyFieldsFromCategory(category)
+    const recipeFields = this.recipeFieldsFromCategory(category)
+    const languageCode = normalizeWhatsappLanguageCode(dto.languageCode)
     const actorId = actor || null
 
     try {
       const row = await this.prisma.whatsappTemplate.create({
         data: {
           categoryId,
-          label,
-          templateName,
-          languageCode: legacy.languageCode,
-          sendMode: legacy.sendMode,
-          paramRecipe: legacy.paramRecipe,
+          name,
+          code,
+          languageCode,
+          sendMode: recipeFields.sendMode,
+          paramRecipe: recipeFields.paramRecipe,
           remark: s(dto.remark),
           diagramKey: sanitizeWhatsappDiagramKey(dto.diagramKey),
           sortOrder: dto.sortOrder ?? 0,
@@ -114,7 +110,7 @@ export class WhatsappTemplatesService {
       return toWhatsappTemplateDto(row)
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        throw new ConflictException('WhatsApp 模板顯示名或模板名稱已存在')
+        throw new ConflictException('WhatsApp 模板編碼或模板名稱已存在')
       }
       throw e
     }
@@ -130,20 +126,23 @@ export class WhatsappTemplatesService {
 
     const category =
       dto.categoryId !== undefined ? await this.assertCategory(nextCategoryId) : null
-    const legacy = category ? this.legacyFieldsFromCategory(category) : null
+    const recipeFields = category ? this.recipeFieldsFromCategory(category) : null
 
     try {
       const row = await this.prisma.whatsappTemplate.update({
         where: { id },
         data: {
           categoryId: dto.categoryId !== undefined ? nextCategoryId : undefined,
-          label: dto.label !== undefined ? s(dto.label) : undefined,
-          templateName: dto.templateName !== undefined ? s(dto.templateName) : undefined,
-          ...(legacy
+          name: dto.name !== undefined ? s(dto.name) : undefined,
+          code: dto.code !== undefined ? s(dto.code) : undefined,
+          languageCode:
+            dto.languageCode !== undefined
+              ? normalizeWhatsappLanguageCode(dto.languageCode)
+              : undefined,
+          ...(recipeFields
             ? {
-                languageCode: legacy.languageCode,
-                sendMode: legacy.sendMode,
-                paramRecipe: legacy.paramRecipe,
+                sendMode: recipeFields.sendMode,
+                paramRecipe: recipeFields.paramRecipe,
               }
             : {}),
           remark: dto.remark !== undefined ? s(dto.remark) : undefined,
@@ -160,7 +159,7 @@ export class WhatsappTemplatesService {
       return toWhatsappTemplateDto(row)
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        throw new ConflictException('WhatsApp 模板顯示名或模板名稱已存在')
+        throw new ConflictException('WhatsApp 模板編碼或模板名稱已存在')
       }
       throw e
     }

@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Plus, QuestionFilled, Search, Download, Upload } from '@element-plus/icons-vue'
+import {
+  Plus,
+  QuestionFilled,
+  Search,
+  Download,
+  Upload,
+  ChatDotRound,
+  Loading,
+} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
 import {
   createReceiptApi,
   deleteReceiptApi,
   batchDeleteReceiptsApi,
+  batchUpdateReceiptsApi,
   deleteReceiptAttachmentApi,
   fetchReceipt,
   fetchReceiptKindCounts,
@@ -16,10 +25,17 @@ import {
   fetchReceiptAttachmentBlob,
   previewReceiptCodeApi,
   sendReceiptWhatsappApi,
+  sendReceiptEmailApi,
   updateReceiptApi,
   uploadReceiptAttachmentsApi,
 } from '@/api/receipts'
-import type { ReceiptKindCounts, ReceiptWritePayload, ReceiptListQuery } from '@/api/receipts'
+import { mapPool } from '@/utils/asyncPool'
+import type {
+  ReceiptBatchUpdatePayload,
+  ReceiptKindCounts,
+  ReceiptWritePayload,
+  ReceiptListQuery,
+} from '@/api/receipts'
 import { fetchCustomers } from '@/api/customers'
 import { fetchContracts } from '@/api/contracts'
 import { fetchInvoices } from '@/api/invoices'
@@ -56,6 +72,7 @@ import ExportIcon from '@/components/icons/ExportIcon.vue'
 import RefreshListButton from '@/components/RefreshListButton.vue'
 import ImportProgressDialog from '@/components/ImportProgressDialog.vue'
 import BatchProgressDialog from '@/components/BatchProgressDialog.vue'
+import type { BatchFailureItem } from '@/components/BatchProgressDialog.vue'
 import { useUserStore } from '@/stores/user'
 import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
@@ -109,40 +126,151 @@ function receiptApiErrorMessage(e: unknown, fallback: string) {
   return fallback
 }
 
-async function onSendReceipt(row: ReceiptRecord) {
-  if (!row?.id || sendingWhatsappId.value) return
-  try {
-    await ElMessageBox.confirm(
-      t('receipt.sendReceiptConfirm', {
-        code: row.receiptCode || row.id,
-        customer: row.customerName || '—',
-      }),
-      t('common.tip'),
-      {
-        type: 'info',
-        confirmButtonText: t('receipt.sendReceipt'),
-        cancelButtonText: t('common.cancel'),
-      },
+type ReceiptSendChannel = 'whatsapp' | 'email'
+type ReceiptSendChannelResult = {
+  channel: ReceiptSendChannel
+  ok: boolean
+  detail: string
+}
+
+const sendChannelDialogVisible = ref(false)
+const sendChannelMode = ref<'single' | 'batch'>('single')
+const sendChannelPhase = ref<'pick' | 'sending' | 'result'>('pick')
+const sendChannelTarget = ref<ReceiptRecord | null>(null)
+const sendChannelSelected = ref<ReceiptSendChannel[]>([])
+const sendChannelResults = ref<ReceiptSendChannelResult[]>([])
+const sendChannelBusy = ref(false)
+
+const sendChannelDialogTitle = computed(() => {
+  if (sendChannelPhase.value === 'result') return t('receipt.sendResultTitle')
+  if (sendChannelPhase.value === 'sending') return t('receipt.sendSendingTitle')
+  return sendChannelMode.value === 'batch' ? t('receipt.batchSend') : t('receipt.sendReceipt')
+})
+
+const sendChannelResultTone = computed(() => {
+  const list = sendChannelResults.value
+  if (!list.length) return 'info' as const
+  const ok = list.filter((r) => r.ok).length
+  const fail = list.length - ok
+  if (fail === 0) return 'success' as const
+  if (ok === 0) return 'error' as const
+  return 'warning' as const
+})
+
+function openSendChannelDialog(mode: 'single' | 'batch', row?: ReceiptRecord | null) {
+  sendChannelMode.value = mode
+  sendChannelTarget.value = row || null
+  sendChannelSelected.value = []
+  sendChannelPhase.value = 'pick'
+  sendChannelResults.value = []
+  sendChannelBusy.value = false
+  sendChannelDialogVisible.value = true
+}
+
+function closeSendChannelDialog() {
+  if (sendChannelBusy.value) return
+  sendChannelDialogVisible.value = false
+}
+
+function onSendChannelDialogClosed() {
+  sendChannelTarget.value = null
+  sendChannelPhase.value = 'pick'
+  sendChannelResults.value = []
+  sendChannelBusy.value = false
+}
+
+/** 批量收据并发数：兼顾 SMTP／PDF 与 WhatsApp 限流 */
+const RECEIPT_BATCH_SEND_CONCURRENCY = 3
+
+/** 按所选渠道发送；同收据多渠道并行；返回各渠道明细 */
+async function sendReceiptViaChannels(
+  id: string,
+  channels: ReceiptSendChannel[],
+): Promise<{ results: ReceiptSendChannelResult[]; anyOk: boolean }> {
+  const tasks: Array<Promise<ReceiptSendChannelResult>> = []
+  if (channels.includes('whatsapp')) {
+    tasks.push(
+      (async () => {
+        try {
+          const { data } = await sendReceiptWhatsappApi(id)
+          return {
+            channel: 'whatsapp' as const,
+            ok: true,
+            detail: t('receipt.sendReceiptChannelWa', { to: data.to || '—' }),
+          }
+        } catch (e) {
+          return {
+            channel: 'whatsapp' as const,
+            ok: false,
+            detail: t('receipt.sendReceiptChannelWaFail', {
+              msg: receiptApiErrorMessage(e, t('receipt.sendReceiptFailed')),
+            }),
+          }
+        }
+      })(),
     )
-  } catch {
+  }
+  if (channels.includes('email')) {
+    tasks.push(
+      (async () => {
+        try {
+          const { data } = await sendReceiptEmailApi(id)
+          return {
+            channel: 'email' as const,
+            ok: true,
+            detail: t('receipt.sendReceiptChannelEmail', { to: data.to || '—' }),
+          }
+        } catch (e) {
+          return {
+            channel: 'email' as const,
+            ok: false,
+            detail: t('receipt.sendReceiptChannelEmailFail', {
+              msg: receiptApiErrorMessage(e, t('receipt.sendReceiptFailed')),
+            }),
+          }
+        }
+      })(),
+    )
+  }
+  const results = await Promise.all(tasks)
+  return { results, anyOk: results.some((r) => r.ok) }
+}
+
+async function onSendReceipt(row: ReceiptRecord) {
+  if (!row?.id || sendingWhatsappId.value || batchSending.value || sendChannelBusy.value) return
+  openSendChannelDialog('single', row)
+}
+
+async function confirmSendChannelDialog() {
+  if (sendChannelPhase.value === 'result') {
+    closeSendChannelDialog()
     return
   }
+  const channels = [...sendChannelSelected.value]
+  if (!channels.length) {
+    await ElMessageBox.alert(t('receipt.sendChannelRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  if (sendChannelMode.value === 'batch') {
+    sendChannelDialogVisible.value = false
+    await runBatchSendWithChannels(channels)
+    return
+  }
+  const row = sendChannelTarget.value
+  if (!row?.id) return
+  sendChannelBusy.value = true
+  sendChannelPhase.value = 'sending'
   sendingWhatsappId.value = row.id
   try {
-    const { data } = await sendReceiptWhatsappApi(row.id)
-    await ElMessageBox.alert(
-      t('receipt.sendReceiptSuccess', { to: data.to || '—' }),
-      t('common.tip'),
-      { type: 'success', confirmButtonText: t('common.confirm') },
-    )
-  } catch (e) {
-    await ElMessageBox.alert(
-      receiptApiErrorMessage(e, t('receipt.sendReceiptFailed')),
-      t('common.tip'),
-      { type: 'error', confirmButtonText: t('common.confirm') },
-    )
+    const { results } = await sendReceiptViaChannels(row.id, channels)
+    sendChannelResults.value = results
+    sendChannelPhase.value = 'result'
   } finally {
     sendingWhatsappId.value = null
+    sendChannelBusy.value = false
   }
 }
 
@@ -411,11 +539,29 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
 } = useTableSelection<ReceiptRecord>()
 const batchDeleting = ref(false)
+const batchEditVisible = ref(false)
+const batchEditing = ref(false)
+const batchEditEnable = reactive({
+  paymentDate: false,
+  paymentMethod: false,
+  remark: false,
+})
+const batchEditForm = reactive({
+  paymentDate: '' as string,
+  paymentMethod: RECEIPT_PAYMENT_METHODS[0] as string,
+  remark: '',
+})
+const batchSending = ref(false)
+const batchUiKey = ref('common.batchDeleteUi')
+const batchFailures = ref<BatchFailureItem[]>([])
+const batchResendingId = ref('')
+const batchResendingAll = ref(false)
 const selectAllLoading = ref(false)
 const {
   state: batchState,
@@ -425,6 +571,20 @@ const {
   finish: finishBatch,
   close: closeBatch,
 } = useBatchProgress()
+
+function syncBatchResultTone() {
+  const ok = batchState.ok
+  const fail = batchState.fail
+  batchState.resultTone = fail === 0 ? 'success' : ok === 0 ? 'error' : 'warning'
+}
+
+function onCloseBatch() {
+  if (batchResendingAll.value || batchResendingId.value) return
+  closeBatch()
+  batchFailures.value = []
+  batchResendingId.value = ''
+  batchResendingAll.value = false
+}
 
 watch([keyword, filters, sortKey, sortOrder, dateRanges], () => {
   clearSelection()
@@ -442,7 +602,7 @@ async function onSelectAll() {
 }
 
 async function onBatchDelete() {
-  if (!perms.batchDelete || !selectedIds.value.length) return
+  if (!perms.batchDelete || !selectedIds.value.length || batchSending.value) return
   try {
     await ElMessageBox.confirm(
       t('common.batchDeleteConfirm', { n: selectedIds.value.length }),
@@ -453,6 +613,8 @@ async function onBatchDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  batchUiKey.value = 'common.batchDeleteUi'
+  batchFailures.value = []
   batchDeleting.value = true
   beginBatch(ids.length)
   try {
@@ -468,6 +630,215 @@ async function onBatchDelete() {
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false
+  }
+}
+
+function resetBatchEditForm() {
+  batchEditEnable.paymentDate = false
+  batchEditEnable.paymentMethod = false
+  batchEditEnable.remark = false
+  batchEditForm.paymentDate = ''
+  batchEditForm.paymentMethod = RECEIPT_PAYMENT_METHODS[0]
+  batchEditForm.remark = ''
+}
+
+function openBatchEdit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  resetBatchEditForm()
+  batchEditVisible.value = true
+}
+
+function buildBatchUpdatePayload(ids: string[]): ReceiptBatchUpdatePayload {
+  const payload: ReceiptBatchUpdatePayload = { ids }
+  if (batchEditEnable.paymentDate) {
+    payload.paymentDate = batchEditForm.paymentDate?.trim() || null
+  }
+  if (batchEditEnable.paymentMethod) payload.paymentMethod = batchEditForm.paymentMethod
+  if (batchEditEnable.remark) payload.remark = batchEditForm.remark
+  return payload
+}
+
+async function onBatchEditSubmit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  const enabled = Object.values(batchEditEnable).some(Boolean)
+  if (!enabled) {
+    await ElMessageBox.alert(t('receipt.batchEdit.needField'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  if (batchEditEnable.paymentMethod && !batchEditForm.paymentMethod?.trim()) {
+    await ElMessageBox.alert(t('receivable.receivePaymentNeedMethod'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  const ids = [...selectedIds.value]
+  batchEditing.value = true
+  try {
+    let updated = 0
+    const chunkSize = 100
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize)
+      const { data } = await batchUpdateReceiptsApi(buildBatchUpdatePayload(chunk))
+      updated += data.updated || 0
+    }
+    batchEditVisible.value = false
+    clearSelection()
+    await Promise.all([loadList(), loadKindChipCounts()])
+    if (updated === ids.length) {
+      await ElMessageBox.alert(t('receipt.batchEdit.done', { n: updated }), t('common.tip'), {
+        type: 'success',
+      })
+    } else {
+      await ElMessageBox.alert(
+        t('receipt.batchEdit.partial', { ok: updated, req: ids.length }),
+        t('common.tip'),
+        { type: 'warning' },
+      )
+    }
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e)
+    await ElMessageBox.alert(message, t('common.error'), { type: 'error' })
+  } finally {
+    batchEditing.value = false
+  }
+}
+
+/** 批量重发时沿用上次所选渠道 */
+const lastBatchSendChannels = ref<ReceiptSendChannel[]>(['whatsapp'])
+
+async function onBatchSendWhatsapp() {
+  if (!perms.update || batchSending.value || batchDeleting.value || sendingWhatsappId.value) return
+  if (!selectedRows.value.length) return
+
+  const rows = selectedRows.value.filter((r) => !!r.id)
+  if (!rows.length) {
+    await ElMessageBox.alert(t('receipt.batchSendEmpty'), t('common.tip'), { type: 'info' })
+    return
+  }
+  openSendChannelDialog('batch')
+}
+
+async function runBatchSendWithChannels(channels: ReceiptSendChannel[]) {
+  const rows = selectedRows.value.filter((r) => !!r.id)
+  if (!rows.length) {
+    await ElMessageBox.alert(t('receipt.batchSendEmpty'), t('common.tip'), { type: 'info' })
+    return
+  }
+  lastBatchSendChannels.value = [...channels]
+
+  batchUiKey.value = 'receipt.batchSendUi'
+  batchFailures.value = []
+  batchResendingId.value = ''
+  batchResendingAll.value = false
+  batchSending.value = true
+  beginBatch(rows.length)
+  let ok = 0
+  let fail = 0
+  let processed = 0
+  const failures: BatchFailureItem[] = []
+  try {
+    await mapPool(rows, RECEIPT_BATCH_SEND_CONCURRENCY, async (row) => {
+      const label = String(row.receiptCode || row.id).trim() || row.id
+      try {
+        const { results, anyOk } = await sendReceiptViaChannels(row.id, channels)
+        if (anyOk) {
+          ok += 1
+        } else {
+          fail += 1
+          failures.push({
+            id: row.id,
+            label,
+            message:
+              results.map((r) => r.detail).join('\n') || t('receipt.sendReceiptFailed'),
+          })
+        }
+      } catch (e) {
+        fail += 1
+        failures.push({
+          id: row.id,
+          label,
+          message: receiptApiErrorMessage(e, t('receipt.sendReceiptFailed')),
+        })
+      }
+      processed += 1
+      setBatchProgress({ current: processed, ok, fail })
+    })
+    batchFailures.value = failures
+    finishBatch(ok, fail)
+    clearSelection()
+  } catch (e) {
+    if (!failures.length) {
+      failures.push({
+        label: '—',
+        message: receiptApiErrorMessage(e, t('receipt.sendReceiptFailed')),
+      })
+    }
+    batchFailures.value = failures
+    finishBatch(ok, fail || rows.length)
+  } finally {
+    batchSending.value = false
+  }
+}
+
+async function onBatchFailureResend(item: BatchFailureItem) {
+  const id = String(item.id || '').trim()
+  if (!id || !perms.update || batchResendingAll.value || batchResendingId.value) return
+  batchResendingId.value = id
+  try {
+    const { results, anyOk } = await sendReceiptViaChannels(id, lastBatchSendChannels.value)
+    if (anyOk) {
+      batchFailures.value = batchFailures.value.filter((f) => f.id !== id)
+      batchState.ok += 1
+      batchState.fail = Math.max(0, batchState.fail - 1)
+      syncBatchResultTone()
+    } else {
+      const msg = results.map((r) => r.detail).join('\n') || t('receipt.sendReceiptFailed')
+      batchFailures.value = batchFailures.value.map((f) =>
+        f.id === id ? { ...f, message: msg } : f,
+      )
+    }
+  } catch (e) {
+    const msg = receiptApiErrorMessage(e, t('receipt.sendReceiptFailed'))
+    batchFailures.value = batchFailures.value.map((f) =>
+      f.id === id ? { ...f, message: msg } : f,
+    )
+  } finally {
+    batchResendingId.value = ''
+  }
+}
+
+async function onBatchFailureResendAll() {
+  if (!perms.update || batchResendingAll.value || batchResendingId.value) return
+  const pending = batchFailures.value.filter((f) => !!f.id)
+  if (!pending.length) return
+  batchResendingAll.value = true
+  try {
+    await mapPool(pending, RECEIPT_BATCH_SEND_CONCURRENCY, async (item) => {
+      const id = String(item.id || '').trim()
+      if (!id) return
+      try {
+        const { results, anyOk } = await sendReceiptViaChannels(id, lastBatchSendChannels.value)
+        if (anyOk) {
+          batchFailures.value = batchFailures.value.filter((f) => f.id !== id)
+          batchState.ok += 1
+          batchState.fail = Math.max(0, batchState.fail - 1)
+          syncBatchResultTone()
+        } else {
+          const msg =
+            results.map((r) => r.detail).join('\n') || t('receipt.sendReceiptFailed')
+          batchFailures.value = batchFailures.value.map((f) =>
+            f.id === id ? { ...f, message: msg } : f,
+          )
+        }
+      } catch (e) {
+        const msg = receiptApiErrorMessage(e, t('receipt.sendReceiptFailed'))
+        batchFailures.value = batchFailures.value.map((f) =>
+          f.id === id ? { ...f, message: msg } : f,
+        )
+      }
+    })
+  } finally {
+    batchResendingAll.value = false
   }
 }
 
@@ -1722,13 +2093,30 @@ async function onImportFile(ev: Event) {
         />
         <ClearTableFiltersButton :count="receiptConditionCount" @clear="onClearReceiptFilters" />
         <el-button
-          v-if="perms.create" v-admin-glow="perms.codes.create"
+          v-if="perms.update"
+          v-admin-glow="perms.codes.update"
+          class="receipt-batch-send-btn"
+          :disabled="
+            batchSending ||
+            batchDeleting ||
+            selectAllLoading ||
+            !!sendingWhatsappId ||
+            selectedCount === 0
+          "
+          @click="onBatchSendWhatsapp"
+        >
+          <el-icon class="receipt-head-btn__icon"><ChatDotRound /></el-icon>
+          <span>{{ t('receipt.batchSend') }}</span>
+        </el-button>
+        <el-button
+          v-if="perms.create"
+          v-admin-glow="perms.codes.create"
           type="primary"
-          :icon="Plus"
-          class="lb-btn-primary"
+          class="lb-btn-primary receipt-create-btn"
           @click="openCreate"
         >
-          {{ t('receipt.create') }}
+          <el-icon class="receipt-head-btn__icon"><Plus /></el-icon>
+          <span>{{ t('receipt.create') }}</span>
         </el-button>
         <el-dropdown
           trigger="hover"
@@ -2189,7 +2577,7 @@ async function onImportFile(ev: Event) {
                   v-admin-glow="perms.codes.update"
                   type="button"
                   class="action-pill action-pill--info"
-                  :disabled="sendingWhatsappId === row.id"
+                  :disabled="batchSending || sendingWhatsappId === row.id"
                   @click.stop="onSendReceipt(row)"
                 >
                   {{ t('receipt.sendReceipt') }}
@@ -2227,12 +2615,22 @@ async function onImportFile(ev: Event) {
           @select-all="onSelectAll"
           @clear-selection="clearSelection"
         >
-          <template v-if="perms.batchDelete" #batch>
+          <template v-if="perms.batchDelete || userStore.isSuperAdmin" #batch>
             <button
+              v-if="userStore.isSuperAdmin"
+              type="button"
+              class="lb-pager__batch-btn lb-pager__batch-btn--primary"
+              :disabled="batchEditing || batchDeleting || batchSending || selectAllLoading"
+              @click="openBatchEdit"
+            >
+              {{ t('receipt.batchEdit.action') }}
+            </button>
+            <button
+              v-if="perms.batchDelete"
               v-admin-glow="perms.codes.batchDelete"
               type="button"
               class="lb-pager__batch-btn"
-              :disabled="batchDeleting || selectAllLoading"
+              :disabled="batchDeleting || batchEditing || batchSending || selectAllLoading"
               @click="onBatchDelete"
             >
               {{ t('common.batchDelete') }}
@@ -2565,6 +2963,93 @@ async function onImportFile(ev: Event) {
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="sendChannelDialogVisible"
+      class="lb-dialog receipt-send-channel-dialog"
+      :title="sendChannelDialogTitle"
+      width="440px"
+      :close-on-click-modal="!sendChannelBusy"
+      :close-on-press-escape="!sendChannelBusy"
+      :show-close="!sendChannelBusy"
+      destroy-on-close
+      @closed="onSendChannelDialogClosed"
+    >
+      <template v-if="sendChannelPhase === 'pick'">
+        <p class="receipt-send-channel__lead">
+          <template v-if="sendChannelMode === 'single'">
+            {{
+              t('receipt.sendChannelLeadSingle', {
+                code: sendChannelTarget?.receiptCode || sendChannelTarget?.id || '—',
+                customer: sendChannelTarget?.customerName || '—',
+              })
+            }}
+          </template>
+          <template v-else>
+            {{ t('receipt.sendChannelLeadBatch', { n: selectedCount }) }}
+          </template>
+        </p>
+        <div class="receipt-send-channel__label">{{ t('receipt.sendChannelLabel') }}</div>
+        <el-checkbox-group v-model="sendChannelSelected" class="receipt-send-channel__group">
+          <el-checkbox value="whatsapp">{{ t('receipt.sendChannelWhatsapp') }}</el-checkbox>
+          <el-checkbox value="email">{{ t('receipt.sendChannelEmail') }}</el-checkbox>
+        </el-checkbox-group>
+      </template>
+
+      <div v-else-if="sendChannelPhase === 'sending'" class="receipt-send-channel__sending">
+        <el-icon class="is-loading" :size="22"><Loading /></el-icon>
+        <span>{{ t('receipt.sendSendingHint') }}</span>
+      </div>
+
+      <div v-else class="receipt-send-channel__result" :data-tone="sendChannelResultTone">
+        <p class="receipt-send-channel__result-lead">
+          {{
+            sendChannelResultTone === 'success'
+              ? t('receipt.sendResultAllOk')
+              : sendChannelResultTone === 'error'
+                ? t('receipt.sendResultAllFail')
+                : t('receipt.sendResultPartial')
+          }}
+        </p>
+        <ul class="receipt-send-channel__result-list">
+          <li
+            v-for="item in sendChannelResults"
+            :key="item.channel"
+            class="receipt-send-channel__result-item"
+            :data-ok="item.ok ? '1' : '0'"
+          >
+            <span class="receipt-send-channel__result-badge">
+              {{ item.ok ? t('receipt.sendResultOk') : t('receipt.sendResultFail') }}
+            </span>
+            <span class="receipt-send-channel__result-detail">{{ item.detail }}</span>
+          </li>
+        </ul>
+      </div>
+
+      <template #footer>
+        <template v-if="sendChannelPhase === 'pick'">
+          <el-button @click="closeSendChannelDialog">{{ t('common.cancel') }}</el-button>
+          <el-button
+            type="primary"
+            class="lb-btn-primary"
+            :disabled="!sendChannelSelected.length || sendChannelBusy"
+            @click="confirmSendChannelDialog"
+          >
+            {{ t('receipt.sendReceipt') }}
+          </el-button>
+        </template>
+        <template v-else-if="sendChannelPhase === 'sending'">
+          <el-button type="primary" class="lb-btn-primary" disabled loading>
+            {{ t('receipt.sendSendingTitle') }}
+          </el-button>
+        </template>
+        <template v-else>
+          <el-button type="primary" class="lb-btn-primary" @click="closeSendChannelDialog">
+            {{ t('common.confirm') }}
+          </el-button>
+        </template>
+      </template>
+    </el-dialog>
+
     <ImportProgressDialog
       v-model="importState.visible"
       :phase="importState.phase"
@@ -2589,14 +3074,174 @@ async function onImportFile(ev: Event) {
       :ok="batchState.ok"
       :fail="batchState.fail"
       :result-tone="batchState.resultTone"
-      @close="closeBatch"
+      :ui-key="batchUiKey"
+      :failures="batchFailures"
+      :allow-resend="batchUiKey === 'receipt.batchSendUi' && perms.update"
+      :resending-id="batchResendingId"
+      :resending-all="batchResendingAll"
+      @close="onCloseBatch"
+      @resend="onBatchFailureResend"
+      @resend-all="onBatchFailureResendAll"
     />
+
+    <el-dialog
+      v-model="batchEditVisible"
+      :title="t('receipt.batchEdit.title')"
+      width="560px"
+      class="lb-dialog"
+      destroy-on-close
+    >
+      <p class="form-hint" style="margin-top: 0">
+        {{ t('receipt.batchEdit.hint', { n: selectedCount }) }}
+      </p>
+      <div class="batch-edit-fields">
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.paymentDate">
+            {{ t('receipt.fields.paymentDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.paymentDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :teleported="false"
+            :disabled="!batchEditEnable.paymentDate"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.paymentMethod">
+            {{ t('receipt.fields.paymentMethod') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.paymentMethod"
+            fit-input-width
+            :disabled="!batchEditEnable.paymentMethod"
+            :placeholder="t('common.pleaseSelect')"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="m in RECEIPT_PAYMENT_METHODS"
+              :key="m"
+              :label="m"
+              :value="m"
+            />
+          </el-select>
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.remark">
+            {{ t('receipt.fields.remark') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.remark"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.remark"
+            :placeholder="t('receipt.fields.remark')"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="batchEditing" @click="batchEditVisible = false">
+          {{ t('common.cancel') }}
+        </el-button>
+        <el-button type="primary" :loading="batchEditing" @click="onBatchEditSubmit">
+          {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
+.batch-edit-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 12px;
+  margin-top: 12px;
+}
+
+.batch-edit-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.batch-edit-row--top {
+  align-items: start;
+}
+
+.batch-edit-row--top :deep(.el-checkbox) {
+  padding-top: 6px;
+}
+
 .head-search {
   width: min(280px, 42vw);
+}
+
+.head-actions {
+  gap: 8px;
+}
+
+.head-actions :deep(.el-dropdown) {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.head-actions :deep(.el-button) {
+  margin-left: 0 !important;
+}
+
+.head-actions :deep(.el-button + .el-button) {
+  margin-left: 0 !important;
+}
+
+.receipt-head-btn__icon {
+  margin-right: 6px;
+  font-size: 16px;
+}
+
+.receipt-batch-send-btn,
+.receipt-create-btn {
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 14px !important;
+  border-radius: 8px !important;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.receipt-batch-send-btn {
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 22%, #d8d8d8) !important;
+  background: #fff !important;
+  color: color-mix(in srgb, var(--lb-brand, #0f4a32) 72%, #222) !important;
+}
+
+.receipt-batch-send-btn:hover,
+.receipt-batch-send-btn:focus {
+  border-color: var(--lb-brand, #0f4a32) !important;
+  color: var(--lb-brand, #0f4a32) !important;
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 6%, #fff) !important;
+}
+
+.receipt-batch-send-btn.is-disabled {
+  opacity: 0.55;
+}
+
+.head-actions :deep(.room-io-btn) {
+  width: 32px;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 !important;
 }
 
 .form-grid {
@@ -2798,5 +3443,130 @@ async function onImportFile(ev: Event) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.receipt-send-channel__lead {
+  margin: 0 0 14px;
+  font-size: 15.5px;
+  line-height: 1.55;
+  color: var(--el-text-color-regular);
+  white-space: pre-wrap;
+}
+
+.receipt-send-channel__label {
+  margin-bottom: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.receipt-send-channel__group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 15px;
+}
+
+.receipt-send-channel__sending {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 72px;
+  font-size: 15.5px;
+  color: var(--el-text-color-regular);
+}
+
+.receipt-send-channel__result-lead {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.receipt-send-channel__result[data-tone='success'] .receipt-send-channel__result-lead {
+  color: var(--el-color-success);
+}
+
+.receipt-send-channel__result[data-tone='warning'] .receipt-send-channel__result-lead {
+  color: var(--el-color-warning);
+}
+
+.receipt-send-channel__result[data-tone='error'] .receipt-send-channel__result-lead {
+  color: var(--el-color-danger);
+}
+
+.receipt-send-channel__result-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.receipt-send-channel__result-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--el-text-color-regular);
+}
+
+.receipt-send-channel__result-badge {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 22px;
+}
+
+.receipt-send-channel__result-item[data-ok='1'] .receipt-send-channel__result-badge {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+
+.receipt-send-channel__result-item[data-ok='0'] .receipt-send-channel__result-badge {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+}
+
+.receipt-send-channel__result-detail {
+  min-width: 0;
+  flex: 1;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
+.batch-edit-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 12px;
+  margin-top: 12px;
+}
+
+.batch-edit-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.batch-edit-row--top {
+  align-items: start;
+}
+
+.batch-edit-row--top :deep(.el-checkbox) {
+  padding-top: 6px;
 }
 </style>

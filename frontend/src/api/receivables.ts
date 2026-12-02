@@ -136,6 +136,18 @@ export function batchDeleteReceivablesApi(ids: string[]) {
   }>('/receivables/batch-delete', { ids })
 }
 
+/** 批量修改应收字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type ReceivableBatchUpdatePayload = {
+  ids: string[]
+  invoiceDate?: string | null
+  paymentDueDate?: string | null
+  remark?: string
+}
+
+export function batchUpdateReceivablesApi(payload: ReceivableBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/receivables/batch-update', payload)
+}
+
 export function importReceivablesApi(items: ReceivableImportPayload[]) {
   return request.post<ImportBatchResult>('/receivables/import', { items })
 }

@@ -6,7 +6,7 @@ export const WHATSAPP_SEND_LOG_IO_FIELD_KEYS = [
   'status',
   'sendContent',
   'sendType',
-  'templateName',
+  'templateCode',
   'categoryCode',
   'fromNumber',
   'toNumber',
@@ -39,7 +39,7 @@ const HEADER_ALIASES: Record<WhatsappSendLogIoFieldKey, string[]> = {
   status: ['狀態', '状态'],
   sendContent: ['發送內容', '发送内容'],
   sendType: ['發送類型', '发送类型'],
-  templateName: ['模板名稱', '模板名称'],
+  templateCode: ['模板編碼', '模板编码', 'Template code'],
   categoryCode: ['分類編碼', '分类编码'],
   fromNumber: ['發送方號碼', '发送方号码'],
   toNumber: ['接收方號碼', '接收方号码'],
@@ -78,7 +78,7 @@ export function whatsappSendLogToIoRow(
     [h('status')]: row.status || '',
     [h('sendContent')]: sendContentText(row, t),
     [h('sendType')]: row.sendType || '',
-    [h('templateName')]: row.templateName || '',
+    [h('templateCode')]: row.templateCode || '',
     [h('categoryCode')]: row.categoryCode || '',
     [h('fromNumber')]: row.fromNumber || '',
     [h('toNumber')]: row.toNumber || '',
@@ -107,7 +107,7 @@ export function whatsappSendLogIoTemplateExampleRow(
     [h('status')]: 'accepted',
     [h('sendContent')]: t('whatsappSendLog.sendContent.receipt_confirm'),
     [h('sendType')]: '收據確認',
-    [h('templateName')]: 'receipt_confirmation',
+    [h('templateCode')]: 'receipt_confirmation',
     [h('categoryCode')]: 'receipt_confirm',
     [h('fromNumber')]: '+85260000000',
     [h('toNumber')]: '+85265500398',
@@ -155,7 +155,7 @@ export type WhatsappSendLogImportPayload = {
   fromNumber?: string
   providerMessageId?: string
   status?: string
-  templateName?: string
+  templateCode?: string
   categoryCode?: string
   sendType?: string
   sendMode?: string
@@ -181,7 +181,7 @@ export function rowToWhatsappSendLogIoPayload(
     fromNumber: pickWhatsappSendLogIoValue(row, 'fromNumber', t) || undefined,
     providerMessageId: pickWhatsappSendLogIoValue(row, 'providerMessageId', t) || undefined,
     status: pickWhatsappSendLogIoValue(row, 'status', t) || undefined,
-    templateName: pickWhatsappSendLogIoValue(row, 'templateName', t) || undefined,
+    templateCode: pickWhatsappSendLogIoValue(row, 'templateCode', t) || undefined,
     categoryCode: pickWhatsappSendLogIoValue(row, 'categoryCode', t) || undefined,
     sendType: pickWhatsappSendLogIoValue(row, 'sendType', t) || undefined,
     sendMode: pickWhatsappSendLogIoValue(row, 'sendMode', t) || undefined,

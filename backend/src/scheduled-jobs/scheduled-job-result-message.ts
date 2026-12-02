@@ -8,12 +8,15 @@ export type ScheduledJobResultPart =
   | { k: 'rentBlockedSigning'; n: number }
   | { k: 'monthlyWa'; n: number }
   | { k: 'waFailed'; n: number }
+  | { k: 'notifySkipped'; n: number }
   | { k: 'paymentReminders'; n: number }
   | { k: 'finalDueReminders'; n: number }
   | { k: 'lateFeeInvoices'; n: number }
   | { k: 'lateFeeWa'; n: number }
+  | { k: 'lateFeeEmail'; n: number }
   | { k: 'failed'; n: number }
   | { k: 'failReasons'; text: string }
+  | { k: 'skipReasons'; text: string }
   | { k: 'eventOnly'; text: string }
 
 export type ScheduledJobResultPayload = {

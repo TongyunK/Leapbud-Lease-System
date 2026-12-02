@@ -5,6 +5,7 @@ import {
   ValidateIf,
   IsArray,
   ArrayMaxSize,
+  ArrayNotEmpty,
   ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -149,6 +150,62 @@ export class UpdateOccupantDto {
   @IsOptional()
   @IsString()
   addressProofCopy?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remark?: string;
+}
+
+/** 批量修改使用者字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateOccupantsDto {
+  @ApiProperty({ type: [String], description: '要修改的使用者 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  whatsapp?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  mobilePhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  contactPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  email?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  fax?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  idCardNo?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

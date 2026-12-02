@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import { BuildingAccessService } from '../building-access/building-access.service'
 import {
+  BatchUpdateReceivablesDto,
   CreateReceivableDto,
   ImportReceivablesDto,
   UpdateReceivableDto,
@@ -756,6 +757,35 @@ export class ReceivablesService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id))
+  }
+
+  /** 批量修改应收字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateReceivablesDto, actorId?: string | null) {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))]
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一条应收')
+    }
+
+    const data: Prisma.ReceivableUncheckedUpdateManyInput = {}
+    if (dto.invoiceDate !== undefined) {
+      data.invoiceDate = parseDateOnly(dto.invoiceDate, 'invoiceDate')
+    }
+    if (dto.paymentDueDate !== undefined) {
+      data.paymentDueDate = parseDateOnly(dto.paymentDueDate, 'paymentDueDate')
+    }
+    if (dto.remark !== undefined) data.remark = s(dto.remark)
+
+    const businessKeys = Object.keys(data)
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段')
+    }
+    if (actorId) data.updatedById = actorId
+
+    const where: Prisma.ReceivableWhereInput = { id: { in: ids } }
+    await this.access.constrain(where, 'viaCustomer')
+
+    const result = await this.prisma.receivable.updateMany({ where, data })
+    return { updated: result.count, requested: ids.length }
   }
 
   async importBatch(dto: ImportReceivablesDto, actorId?: string | null) {

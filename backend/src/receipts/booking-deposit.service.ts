@@ -18,6 +18,7 @@ import {
   syncReceivableReceivedAmounts,
 } from './receivable-received.sync'
 import { CashFlowsService } from '../contract-settlements/cash-flows.service'
+import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import { ReceiptsService } from './receipts.service'
 
 function s(v?: string | null) {
@@ -96,6 +97,7 @@ export class BookingDepositService {
     private readonly numbering: NumberingRulesService,
     private readonly receipts: ReceiptsService,
     private readonly cashFlows: CashFlowsService,
+    private readonly whatsappAutoNotify: WhatsappAutoNotifyService,
   ) {}
 
   private async nextReceiptCode() {
@@ -758,6 +760,10 @@ export class BookingDepositService {
           remark: '应收收款入账',
           actorId,
         })
+      }
+      // 与收据列表「新增收据」一致：现金开收据后触发确认通知（受自动任务／大厦总开关／渠道配置门控）
+      for (const id of createdReceiptIds) {
+        void this.whatsappAutoNotify.notifyReceiptConfirm(id).catch(() => undefined)
       }
     }
 

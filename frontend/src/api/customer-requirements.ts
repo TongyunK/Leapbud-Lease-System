@@ -114,6 +114,28 @@ export function batchDeleteCustomerRequirementsApi(ids: string[]) {
   )
 }
 
+/** 批量修改客户需求字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type CustomerRequirementBatchUpdatePayload = {
+  ids: string[]
+  salesManagerId?: string | null
+  requirementDate?: string | null
+  rentalType?: string
+  leaseDuration?: string
+  budget?: number | null
+  content?: string
+  remark?: string
+  sizeConfigId?: string | null
+  acConfigId?: string | null
+  windowConfigId?: string | null
+}
+
+export function batchUpdateCustomerRequirementsApi(payload: CustomerRequirementBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>(
+    '/customer-requirements/batch-update',
+    payload,
+  )
+}
+
 /** 物理删除 */
 export function purgeCustomerRequirementApi(id: string) {
   return request.post<{ success: boolean }>(`/customer-requirements/${id}/purge`)

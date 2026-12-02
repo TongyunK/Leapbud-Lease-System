@@ -13,7 +13,12 @@ import { PrismaService } from '../prisma/prisma.service'
 import { BuildingAccessService } from '../building-access/building-access.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import { CashFlowsService } from '../contract-settlements/cash-flows.service'
-import { CreateReceiptDto, ImportReceiptsDto, UpdateReceiptDto } from './dto/receipt.dto'
+import {
+  BatchUpdateReceiptsDto,
+  CreateReceiptDto,
+  ImportReceiptsDto,
+  UpdateReceiptDto,
+} from './dto/receipt.dto'
 import {
   isExternalReceiptAttachmentKey,
   receiptAttachmentStorageRel,
@@ -1237,6 +1242,33 @@ export class ReceiptsService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id))
+  }
+
+  /** 批量修改收据字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateReceiptsDto, actorId?: string | null) {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))]
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一张收据')
+    }
+
+    const data: Prisma.ReceiptUncheckedUpdateManyInput = {}
+    if (dto.paymentDate !== undefined) {
+      data.paymentDate = parseDateOnly(dto.paymentDate, 'paymentDate')
+    }
+    if (dto.paymentMethod !== undefined) data.paymentMethod = s(dto.paymentMethod)
+    if (dto.remark !== undefined) data.remark = s(dto.remark)
+
+    const businessKeys = Object.keys(data)
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段')
+    }
+    if (actorId) data.updatedById = actorId
+
+    const where: Prisma.ReceiptWhereInput = { id: { in: ids } }
+    await this.access.constrain(where, 'viaCustomer')
+
+    const result = await this.prisma.receipt.updateMany({ where, data })
+    return { updated: result.count, requested: ids.length }
   }
 
   async importBatch(dto: ImportReceiptsDto, actorId?: string | null) {

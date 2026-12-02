@@ -58,8 +58,9 @@ function formatDateTime(date: Date): string {
 
 export type BuildingWhatsappTemplateSummary = {
   id: string
-  label: string
-  templateName: string
+  name: string
+  code: string
+  languageCode: string
   categoryId: string
   categoryCode: string
   categoryLabel: string
@@ -79,8 +80,9 @@ export type BuildingWithRooms = Building & {
     category?: { id: string; code: string; label: string; badgeTone: string } | null
     template: {
       id: string
-      label: string
-      templateName: string
+      name: string
+      code: string
+      languageCode: string
       active: boolean
       category: { id: string; code: string; label: string; badgeTone: string }
     }
@@ -93,8 +95,9 @@ const templateRefSelect = { id: true, name: true, fileName: true } as const;
 const whatsappNumberRefSelect = { id: true, label: true, phoneNumber: true } as const;
 const whatsappTemplateListSelect = {
   id: true,
-  label: true,
-  templateName: true,
+  name: true,
+  code: true,
+  languageCode: true,
   active: true,
   category: { select: { id: true, code: true, label: true, badgeTone: true } },
 } as const;
@@ -126,8 +129,9 @@ export function toBuildingDto(row: BuildingWithRooms) {
       if (!t) return null
       return {
         id: t.id,
-        label: t.label,
-        templateName: t.templateName,
+        name: t.name,
+        code: t.code,
+        languageCode: t.languageCode || 'zh_HK',
         categoryId: link.categoryId || t.category.id,
         categoryCode: link.category?.code || t.category.code,
         categoryLabel: link.category?.label || t.category.label,

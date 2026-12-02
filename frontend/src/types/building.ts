@@ -10,8 +10,9 @@ export interface BuildingRecord {
   agreementTemplateFileName?: string
   whatsappTemplates?: Array<{
     id: string
-    label: string
-    templateName: string
+    name: string
+    code: string
+    languageCode?: string
     categoryId: string
     categoryCode: string
     categoryLabel: string

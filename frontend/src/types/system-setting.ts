@@ -16,7 +16,10 @@ export type MailSmtpConfig = {
   email: string
   /** 已配置时接口回传 ********；保存时留空或掩码表示不改 */
   password: string
+  /** 发件显示名（中文／默认） */
   fromName: string
+  /** 发件显示名（英文；模板语言为 en_US 时优先） */
+  fromNameEn: string
   hasPassword: boolean
 }
 
@@ -26,7 +29,10 @@ export type BrandingConfig = {
   logoUrl: string
   themeColor: string
   title: string
+  /** 系统名称（中文） */
   subtitle: string
+  /** 系统名称（英文）；界面英文时优先 */
+  subtitleEn: string
 }
 
 /** WhatsApp 接入：API 密钥 + Webhook（敏感字段入库加密） */
@@ -61,6 +67,8 @@ export type WhatsappAutoNotifyConfig = {
 
 export type SystemSettings = {
   rentInvoiceLeadDays: number
+  /** 收款期限相对发票日期的延后天数（与「租金自动开票」任务参数同步） */
+  rentPaymentDueOffsetDays: number
   loginMaxFailedAttempts: number
   loginLockoutMinutes: number
   loginCaptchaEnabled: boolean
@@ -97,6 +105,7 @@ export type UpdateBrandingPayload = {
   themeColor: string
   title: string
   subtitle: string
+  subtitleEn?: string
 }
 
 export type UpdateMailSmtpPayload = {
@@ -106,6 +115,7 @@ export type UpdateMailSmtpPayload = {
   email: string
   password?: string
   fromName?: string
+  fromNameEn?: string
 }
 
 export type UpdateContractExpiringSoonPayload = ContractExpiringSoonConfig

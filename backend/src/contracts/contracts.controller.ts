@@ -15,6 +15,7 @@ import { ContractsService } from './contracts.service';
 import { ContractCancelService } from './contract-cancel.service';
 import { ContractRenewalService } from './contract-renewal.service';
 import {
+  BatchUpdateContractsDto,
   CreateContractDto,
   UpdateContractDto,
   ImportContractsDto,
@@ -28,6 +29,7 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator';
@@ -186,6 +188,18 @@ export class ContractsController {
   @ApiOkResponse({ description: 'Batch delete contracts by ids' })
   removeMany(@Body() dto: BatchDeleteDto) {
     return this.contractsService.removeMany(dto.ids);
+  }
+
+  /** 批量修改合约字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update contracts (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateContractsDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.contractsService.batchUpdate(dto, actorUserId(user));
   }
 
   @Get('building-counts')

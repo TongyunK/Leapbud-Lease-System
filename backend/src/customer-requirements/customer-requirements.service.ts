@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { BuildingAccessService } from '../building-access/building-access.service';
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service';
 import {
+  BatchUpdateCustomerRequirementsDto,
   CreateCustomerRequirementDto,
   ImportCustomerRequirementsDto,
   UpdateCustomerRequirementDto,
@@ -595,6 +596,68 @@ export class CustomerRequirementsService {
 
   async removeMany(ids: string[], actor = '') {
     return runBatchRemove(ids, (id) => this.remove(id, actor));
+  }
+
+  /** 批量修改客户需求字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateCustomerRequirementsDto, actor = '') {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))];
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一个客户需求');
+    }
+
+    const data: Prisma.CustomerRequirementUncheckedUpdateManyInput = {};
+
+    if (dto.salesManagerId !== undefined) {
+      const salesManagerId = nullId(dto.salesManagerId);
+      await this.assertUser(salesManagerId);
+      data.salesManagerId = salesManagerId;
+    }
+    if (dto.requirementDate !== undefined) {
+      data.requirementDate = parseDateOnly(dto.requirementDate);
+    }
+    if (dto.rentalType !== undefined) {
+      data.rentalType = this.normalizeRentalType(dto.rentalType);
+    }
+    if (dto.leaseDuration !== undefined) {
+      data.leaseDuration = s(dto.leaseDuration);
+    }
+    if (dto.budget !== undefined) {
+      data.budget = dto.budget;
+    }
+    if (dto.content !== undefined) {
+      data.content = s(dto.content);
+    }
+    if (dto.remark !== undefined) {
+      data.remark = s(dto.remark);
+    }
+
+    if (dto.sizeConfigId !== undefined) {
+      const sizeConfigId = nullId(dto.sizeConfigId);
+      await this.assertConfig(sizeConfigId, RoomConfigType.size, 'sizeConfigId');
+      data.sizeConfigId = sizeConfigId;
+    }
+    if (dto.acConfigId !== undefined) {
+      const acConfigId = nullId(dto.acConfigId);
+      await this.assertConfig(acConfigId, RoomConfigType.ac, 'acConfigId');
+      data.acConfigId = acConfigId;
+    }
+    if (dto.windowConfigId !== undefined) {
+      const windowConfigId = nullId(dto.windowConfigId);
+      await this.assertConfig(windowConfigId, RoomConfigType.window, 'windowConfigId');
+      data.windowConfigId = windowConfigId;
+    }
+
+    const businessKeys = Object.keys(data);
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段');
+    }
+    if (actor) data.updatedById = actor;
+
+    const where: Prisma.CustomerRequirementWhereInput = { id: { in: ids } };
+    await this.access.constrain(where, 'viaCustomer');
+
+    const result = await this.prisma.customerRequirement.updateMany({ where, data });
+    return { updated: result.count, requested: ids.length };
   }
 
   /** 物理删除；关联合约的 requirementId 会 SetNull */

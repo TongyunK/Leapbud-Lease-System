@@ -34,7 +34,8 @@ function extractYCloudErrorMessage(
 export type YCloudSendTemplatePayload = {
   from: string
   to: string
-  templateName: string
+  /** Meta／YCloud template name（本系统模板编码） */
+  code: string
   languageCode: string
   components: YCloudTemplateComponent[]
   externalId?: string
@@ -75,7 +76,7 @@ export class YCloudWhatsappClient {
   private async apiKey(): Promise<string> {
     const cfg = await this.settings.getWhatsappApi()
     const key = String(cfg.apiToken || '').trim()
-    if (!key) throw new BadRequestException('尚未配置 WhatsApp API 密钥（系统设置 → WhatsApp → 接入）')
+    if (!key) throw new BadRequestException('尚未配置 WhatsApp API 密鑰（系統設置 → WhatsApp → 接入）')
     return key
   }
 
@@ -86,7 +87,7 @@ export class YCloudWhatsappClient {
       type: 'template',
       ...(payload.externalId ? { externalId: payload.externalId } : {}),
       template: {
-        name: payload.templateName,
+        name: payload.code,
         language: {
           code: payload.languageCode || 'zh_HK',
           policy: 'deterministic',
@@ -169,7 +170,7 @@ export class YCloudWhatsappClient {
         providerMessageId: '',
         status: '',
         raw: null,
-        errorMessage: '发送 ID 为空',
+        errorMessage: '發送 ID 為空',
       }
     }
     const key = await this.apiKey()

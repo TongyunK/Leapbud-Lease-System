@@ -31,6 +31,7 @@ import { SystemSettingsModule } from './system-settings/system-settings.module';
 import { WhatsappBusinessNumbersModule } from './whatsapp-business-numbers/whatsapp-business-numbers.module';
 import { WhatsappTemplatesModule } from './whatsapp-templates/whatsapp-templates.module';
 import { WhatsappTemplateCategoriesModule } from './whatsapp-template-categories/whatsapp-template-categories.module';
+import { MailTemplatesModule } from './mail-templates/mail-templates.module';
 import { WhatsappSendModule } from './whatsapp-send/whatsapp-send.module';
 import { ScheduledJobsModule } from './scheduled-jobs/scheduled-jobs.module';
 import { PermissionsModule } from './permissions/permissions.module';
@@ -58,6 +59,7 @@ import { UploadsModule } from './uploads/uploads.module';
     WhatsappBusinessNumbersModule,
     WhatsappTemplatesModule,
     WhatsappTemplateCategoriesModule,
+    MailTemplatesModule,
     WhatsappSendModule,
     CustomersModule,
     OccupantsModule,

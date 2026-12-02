@@ -51,10 +51,10 @@ export function toWhatsappTemplateDto(row: WhatsappTemplateWithAudit) {
     categoryCode: row.category?.code ?? '',
     categoryLabel: row.category?.label ?? '',
     categoryBadgeTone: row.category?.badgeTone || 'neutral',
-    label: row.label,
-    templateName: row.templateName,
-    // 有效配置来自分类（模板列仅兼容保留）；投递固定 direct
-    languageCode: row.category?.languageCode || row.languageCode || 'zh_HK',
+    name: row.name,
+    code: row.code,
+    languageCode: row.languageCode || 'zh_HK',
+    // 参数配方来自分类；投递固定 direct
     sendMode: 'direct' as const,
     paramRecipe:
       (row.category?.paramRecipe as Record<string, unknown>) ??

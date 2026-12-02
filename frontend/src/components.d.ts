@@ -93,6 +93,7 @@ declare module 'vue' {
     InvoiceServiceDetailDrawer: typeof import('./components/InvoiceServiceDetailDrawer.vue')['default']
     KeyListIcon: typeof import('./components/icons/KeyListIcon.vue')['default']
     LanguageSwitcher: typeof import('./components/LanguageSwitcher.vue')['default']
+    MailSettingsPanel: typeof import('./components/MailSettingsPanel.vue')['default']
     MultiAttachmentField: typeof import('./components/MultiAttachmentField.vue')['default']
     NumberIcon: typeof import('./components/icons/NumberIcon.vue')['default']
     OccupantDetailDrawer: typeof import('./components/OccupantDetailDrawer.vue')['default']

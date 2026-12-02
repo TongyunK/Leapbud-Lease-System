@@ -6,6 +6,7 @@ import {
   ValidateNested,
   IsArray,
   ArrayMaxSize,
+  ArrayNotEmpty,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
@@ -245,4 +246,73 @@ export class ImportCustomersDto {
   @ValidateNested({ each: true })
   @Type(() => CreateCustomerDto)
   items!: CreateCustomerDto[];
+}
+
+/** 批量修改客户字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateCustomersDto {
+  @ApiProperty({ type: [String], description: '要修改的客户 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @ApiPropertyOptional({ description: '客户经理 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  accountManagerId?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  companyNameZh?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  companyNameEn?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  businessRegNo?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  businessNature?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remark?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  source?: string;
+
+  @ApiPropertyOptional({ description: '所属大厦 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  buildingId?: string | null;
+
+  @ApiPropertyOptional({ description: '协议打印模板覆盖 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  agreementTemplateId?: string | null;
 }

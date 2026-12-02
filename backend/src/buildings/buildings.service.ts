@@ -21,6 +21,7 @@ import { actorLabelsOrEmpty } from '../common/audit';
 import { runBatchRemove } from '../common/batch-delete';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import {
+  BatchUpdateBuildingsDto,
   BuildingWhatsappCategoryTemplateDto,
   CreateBuildingDto,
   ImportBuildingsDto,
@@ -108,9 +109,7 @@ export class BuildingsService {
       where: { buildingId },
       select: { categoryId: true, templateId: true },
     })
-    const currentByCategory = new Map(
-      existingLinks.map((l) => [l.categoryId, l.templateId] as const),
-    )
+    const currentTemplateIds = new Set(existingLinks.map((l) => l.templateId))
 
     const withTemplate = normalized.filter((it) => !!it.templateId) as Array<{
       categoryId: string
@@ -119,7 +118,7 @@ export class BuildingsService {
     if (withTemplate.length) {
       const templates = await db.whatsappTemplate.findMany({
         where: { id: { in: withTemplate.map((it) => it.templateId) } },
-        select: { id: true, categoryId: true, active: true, label: true },
+        select: { id: true, categoryId: true, active: true, name: true },
       })
       const byId = new Map(templates.map((t) => [t.id, t]))
       for (const it of withTemplate) {
@@ -127,12 +126,12 @@ export class BuildingsService {
         if (!tpl) throw new BadRequestException(`发送模板不存在：${it.templateId}`)
         if (tpl.categoryId !== it.categoryId) {
           throw new BadRequestException(
-            `模板「${tpl.label}」不属于所选分类，请重新选择`,
+            `模板「${tpl.name}」不属于所选分类，请重新选择`,
           )
         }
-        const keepCurrent = currentByCategory.get(it.categoryId) === it.templateId
+        const keepCurrent = currentTemplateIds.has(it.templateId)
         if (!tpl.active && !keepCurrent) {
-          throw new BadRequestException(`模板「${tpl.label}」已停用，请另选`)
+          throw new BadRequestException(`模板「${tpl.name}」已停用，请另选`)
         }
       }
     }
@@ -527,5 +526,44 @@ export class BuildingsService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id));
+  }
+
+  /** 批量修改大厦字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateBuildingsDto, actor = '') {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))];
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一个大厦');
+    }
+
+    const data: Prisma.BuildingUncheckedUpdateManyInput = {};
+    if (dto.name !== undefined) data.name = s(dto.name);
+    if (dto.address !== undefined) data.address = s(dto.address);
+    if (dto.addressEn !== undefined) data.addressEn = s(dto.addressEn);
+    if (dto.manager !== undefined) data.manager = s(dto.manager);
+    if (dto.managerPhone !== undefined) data.managerPhone = s(dto.managerPhone);
+    if (dto.email !== undefined) data.email = s(dto.email);
+    if (dto.workingHours !== undefined) data.workingHours = s(dto.workingHours);
+    if (dto.fpsId !== undefined) data.fpsId = s(dto.fpsId) || null;
+    if (dto.bankAccountHolder !== undefined) {
+      data.bankAccountHolder = s(dto.bankAccountHolder) || null;
+    }
+    if (dto.bankAccount !== undefined) data.bankAccount = s(dto.bankAccount) || null;
+    if (dto.chequePaymentBy !== undefined) {
+      data.chequePaymentBy = s(dto.chequePaymentBy) || null;
+    }
+    if (dto.paymentAdvice !== undefined) data.paymentAdvice = s(dto.paymentAdvice) || null;
+    if (dto.active !== undefined) data.active = dto.active === true;
+
+    const businessKeys = Object.keys(data);
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段');
+    }
+    if (actor) data.updatedById = actor;
+
+    const where: Prisma.BuildingWhereInput = { id: { in: ids } };
+    await this.access.constrain(where, 'building');
+
+    const result = await this.prisma.building.updateMany({ where, data });
+    return { updated: result.count, requested: ids.length };
   }
 }

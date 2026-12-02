@@ -12,6 +12,9 @@ export type InvoiceRemarkTranslate = (
 const LATE_FEE_RE =
   /^(?:超时手续费|超時手續費)[（(](?:迟交|遲交)\s*(\d+)\s*天\s*[×xX]\s*(\d+)\s*[；;]\s*源票\s*(.+?)\s*[）)]\s*$/
 
+/** 自动开票备注：僅「自動開票」，或舊數據「自動開票 + 编号／日期」 */
+const AUTO_ISSUED_RE = /^(?:自動開票|自动开票)(?:\s+.+)?$/
+
 const LATE_FEE_VOIDED = new Set([
   '源发票超时手续费已递进作废',
   '源發票超時手續費已遞進作廢',
@@ -35,6 +38,10 @@ export function formatInvoiceRemark(
 
   if (LATE_FEE_VOIDED.has(text)) {
     return t('invoice.remarkTemplates.lateFeeVoided')
+  }
+
+  if (AUTO_ISSUED_RE.test(text)) {
+    return t('invoice.remarkTemplates.autoIssued')
   }
 
   return text

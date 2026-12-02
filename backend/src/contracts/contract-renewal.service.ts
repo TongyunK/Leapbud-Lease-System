@@ -33,8 +33,10 @@ import {
   normalizeOccupancyMode,
   normalizeSplitLabels,
 } from '../common/room-lease'
-
-const INVOICE_TYPE_DEPOSIT = 'Deposit'
+import {
+  calcRoomDepositPaidNet,
+  isRoomDepositInvoiceType,
+} from './contract-room-deposit'
 
 function s(v?: string | null) {
   return (v ?? '').trim()
@@ -65,11 +67,7 @@ function dateOnlyStr(d: Date | null | undefined): string {
 }
 
 function isDepositInvoiceType(raw?: string | null) {
-  const t = s(raw).toLowerCase()
-  if (!t) return false
-  if (t === 'deposit') return true
-  if (t.includes('按金')) return true
-  return t.includes('deposit')
+  return isRoomDepositInvoiceType(raw)
 }
 
 const RENEWABLE_STATUSES = new Set(['租賃中'])
@@ -451,74 +449,7 @@ export class ContractRenewalService {
   }
 
   private async calcRoomDepositPaid(contractId: string) {
-    const receivables = await this.prisma.receivable.findMany({
-      where: { contractId },
-      select: {
-        receivedAmount: true,
-        invoice: { select: { invoiceType: true, status: true } },
-      },
-    })
-    let paid = 0
-    for (const r of receivables) {
-      if (!isDepositInvoiceType(r.invoice?.invoiceType)) continue
-      if (s(r.invoice?.status) === '已取消') continue
-      paid = round2(paid + Number(r.receivedAmount?.toString() ?? 0))
-    }
-    if (paid > 0.009) {
-      // 扣已迁出
-      const out = await this.prisma.contractDepositTransfer.aggregate({
-        where: { fromContractId: contractId },
-        _sum: { roomDepositTransferred: true },
-      })
-      const inAgg = await this.prisma.contractDepositTransfer.aggregate({
-        where: { toContractId: contractId },
-        _sum: { roomDepositTransferred: true },
-      })
-      paid = round2(
-        Math.max(
-          0,
-          paid +
-            Number(inAgg._sum.roomDepositTransferred?.toString() ?? 0) -
-            Number(out._sum.roomDepositTransferred?.toString() ?? 0),
-        ),
-      )
-      return paid
-    }
-    // fallback + transfers
-    const invs = await this.prisma.invoice.findMany({
-      where: {
-        contractId,
-        status: { not: '已取消' },
-        OR: [
-          { invoiceType: INVOICE_TYPE_DEPOSIT },
-          { invoiceType: { contains: '按金' } },
-        ],
-      },
-      select: {
-        receivables: { select: { receivedAmount: true } },
-      },
-    })
-    for (const inv of invs) {
-      for (const r of inv.receivables) {
-        paid = round2(paid + Number(r.receivedAmount?.toString() ?? 0))
-      }
-    }
-    const out = await this.prisma.contractDepositTransfer.aggregate({
-      where: { fromContractId: contractId },
-      _sum: { roomDepositTransferred: true },
-    })
-    const inAgg = await this.prisma.contractDepositTransfer.aggregate({
-      where: { toContractId: contractId },
-      _sum: { roomDepositTransferred: true },
-    })
-    return round2(
-      Math.max(
-        0,
-        paid +
-          Number(inAgg._sum.roomDepositTransferred?.toString() ?? 0) -
-          Number(out._sum.roomDepositTransferred?.toString() ?? 0),
-      ),
-    )
+    return calcRoomDepositPaidNet(this.prisma, contractId)
   }
 
   private async calcOutstandingRent(contractId: string) {

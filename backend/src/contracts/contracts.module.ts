@@ -13,6 +13,7 @@ import { ContractCancelService } from './contract-cancel.service';
 import { ContractRenewalService } from './contract-renewal.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { RolesGuard } from '../auth/roles.guard';
     ContractRenewalService,
     JwtAuthGuard,
     RolesGuard,
+    SuperAdminGuard,
   ],
   exports: [ContractsService, ContractCancelService, ContractRenewalService],
 })

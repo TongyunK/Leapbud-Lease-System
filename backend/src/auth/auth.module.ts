@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
@@ -8,7 +8,7 @@ import { LoginCaptchaService } from './login-captcha.service';
 
 @Module({
   imports: [
-    MailModule,
+    forwardRef(() => MailModule),
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

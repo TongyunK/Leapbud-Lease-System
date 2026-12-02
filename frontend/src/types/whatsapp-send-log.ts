@@ -3,7 +3,7 @@ export type WhatsappSendLogRecord = {
   sendCode: string
   buildingId: string
   templateId: string
-  templateName: string
+  templateCode: string
   categoryCode: string
   sendType: string
   /** 发送内容（业务用途文案） */
@@ -47,8 +47,30 @@ export type WhatsappSendLogListQuery = {
   statuses?: string
   categoryCode?: string
   categoryCodes?: string
+  /** whatsapp,email */
+  channels?: string
+  sendCodes?: string
+  toNumbers?: string
+  customerNames?: string
+  contractCodes?: string
+  templateCodes?: string
+  invoiceCodes?: string
+  receiptCodes?: string
+  createdAtFrom?: string
+  createdAtTo?: string
+  updatedAtFrom?: string
+  updatedAtTo?: string
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
   page?: number
   pageSize?: number
+}
+
+export const WHATSAPP_SEND_LOG_CHANNELS = ['whatsapp', 'email'] as const
+export type WhatsappSendLogChannel = (typeof WHATSAPP_SEND_LOG_CHANNELS)[number]
+
+export function isEmailSendLog(row: { sendType?: string | null }) {
+  return String(row.sendType || '').trim().toLowerCase() === 'email'
 }
 
 /** 与 YCloud WhatsApp message status 对齐 */

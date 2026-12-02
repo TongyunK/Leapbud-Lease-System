@@ -109,10 +109,11 @@ function printTemplateOptionLabel(opt: { name: string; fileName: string }) {
   return `${opt.name}（${opt.fileName}）`
 }
 
-function waTemplateOptionLabel(opt: { label: string; templateName: string }) {
-  return opt.templateName && opt.templateName !== opt.label
-    ? `${opt.label}（${opt.templateName}）`
-    : opt.label
+function waTemplateOptionLabel(opt: { name: string; code: string; languageCode?: string }) {
+  const lang = String(opt.languageCode || '').trim()
+  const base =
+    opt.code && opt.code !== opt.name ? `${opt.name}（${opt.code}）` : opt.name
+  return lang ? `${base} · ${lang}` : base
 }
 
 function waNumberOptionLabel(opt: { label: string; phoneNumber: string }) {
@@ -168,7 +169,7 @@ function openWaTemplateDiagram(categoryId: string) {
   const src = waTemplateDiagramUrl(tid)
   if (!tpl || !src || waDiagramViewerVisible.value) return
   waDiagramViewerUrl.value = src
-  waDiagramViewerTitle.value = tpl.label || tpl.templateName || ''
+  waDiagramViewerTitle.value = tpl.name || tpl.code || ''
   void nextTick(() => {
     window.setTimeout(() => {
       if (waDiagramViewerUrl.value) waDiagramViewerVisible.value = true
@@ -194,13 +195,13 @@ function waTemplatesOfCategory(categoryId: string) {
     if (sticky) {
       list.unshift({
         id: sticky.id,
-        label: sticky.label,
-        templateName: sticky.templateName,
+        name: sticky.name,
+        code: sticky.code,
         categoryId: sticky.categoryId,
         categoryCode: sticky.categoryCode,
         categoryLabel: sticky.categoryLabel,
         categoryBadgeTone: sticky.categoryBadgeTone || 'neutral',
-        languageCode: '',
+        languageCode: 'zh_HK',
         sendMode: 'direct',
         paramRecipe: { body: [] },
         remark: '',

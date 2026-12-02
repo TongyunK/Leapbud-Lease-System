@@ -14,6 +14,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { BuildingAccessService } from '../building-access/building-access.service';
 import {
+  BatchUpdateContractsDto,
   CreateContractDto,
   ContractLoanItemInputDto,
   ContractPeriodInputDto,
@@ -2189,6 +2190,65 @@ export class ContractsService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id));
+  }
+
+  /** 批量修改合约字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateContractsDto, actor = '') {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))];
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一个合约');
+    }
+
+    const data: Prisma.ContractUncheckedUpdateManyInput = {};
+
+    if (dto.salesManagerId !== undefined) {
+      const salesManagerId = nullId(dto.salesManagerId);
+      await this.assertUser(salesManagerId);
+      data.salesManagerId = salesManagerId;
+    }
+    if (dto.startDate !== undefined) {
+      data.startDate = parseDateOnly(dto.startDate, 'startDate');
+    }
+    if (dto.endDate !== undefined) {
+      data.endDate = parseDateOnly(dto.endDate, 'endDate');
+    }
+    if (dto.actualEndDate !== undefined) {
+      data.actualEndDate = parseDateOnly(dto.actualEndDate, 'actualEndDate');
+    }
+    if (dto.leaseType !== undefined) data.leaseType = s(dto.leaseType);
+    if (dto.roomDeposit !== undefined) data.roomDeposit = numOrNull(dto.roomDeposit);
+    if (dto.monthlyRent !== undefined) data.monthlyRent = numOrNull(dto.monthlyRent);
+    if (dto.bookingDeposit !== undefined) data.bookingDeposit = numOrNull(dto.bookingDeposit);
+    if (dto.paymentDate !== undefined) {
+      data.paymentDate = parseDateOnly(dto.paymentDate, 'paymentDate');
+    }
+    if (dto.paymentCycle !== undefined) data.paymentCycle = s(dto.paymentCycle);
+    if (dto.paymentMethod !== undefined) data.paymentMethod = s(dto.paymentMethod);
+    if (dto.electricityRate !== undefined) {
+      data.electricityRate = numOrNull(dto.electricityRate);
+    }
+    if (dto.miscDeposit !== undefined) data.miscDeposit = numOrNull(dto.miscDeposit);
+    if (dto.doorKeyQty !== undefined) {
+      data.doorKeyQty = numOrNull(dto.doorKeyQty) ?? 0;
+    }
+    if (dto.mailboxKeyQty !== undefined) {
+      data.mailboxKeyQty = numOrNull(dto.mailboxKeyQty) ?? 0;
+    }
+    if (dto.roomNameText !== undefined) data.roomNameText = s(dto.roomNameText);
+    if (dto.subleaseMark !== undefined) data.subleaseMark = s(dto.subleaseMark);
+    if (dto.remark !== undefined) data.remark = s(dto.remark);
+
+    const businessKeys = Object.keys(data);
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段');
+    }
+    if (actor) data.updatedById = actor;
+
+    const where: Prisma.ContractWhereInput = { id: { in: ids } };
+    await this.access.constrain(where, 'viaRoom');
+
+    const result = await this.prisma.contract.updateMany({ where, data });
+    return { updated: result.count, requested: ids.length };
   }
 
   /** 批量导入：按房间编号 + 客户编号（或客户名称）关联；合约编号重复则跳过 */

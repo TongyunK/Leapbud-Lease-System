@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { BuildingAccessService } from '../building-access/building-access.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import {
+  BatchUpdateInvoicesDto,
   CreateInvoiceDto,
   ImportInvoicesDto,
   InvoiceServiceDetailDto,
@@ -984,6 +985,47 @@ export class InvoicesService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id))
+  }
+
+  /** 批量修改发票字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateInvoicesDto, actorId?: string | null) {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))]
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一张发票')
+    }
+
+    const data: Prisma.InvoiceUncheckedUpdateManyInput = {}
+    if (dto.invoiceType !== undefined) {
+      data.invoiceType = normalizeInvoiceTypeStored(dto.invoiceType)
+    }
+    if (dto.description !== undefined) data.description = s(dto.description)
+    if (dto.amount !== undefined) data.amount = decimalField(dto.amount, 'amount')
+    if (dto.status !== undefined) data.status = s(dto.status) || '待開票'
+    if (dto.invoiceDate !== undefined) {
+      data.invoiceDate = parseDateOnly(dto.invoiceDate, 'invoiceDate')
+    }
+    if (dto.paymentDueDate !== undefined) {
+      data.paymentDueDate = parseDateOnly(dto.paymentDueDate, 'paymentDueDate')
+    }
+    if (dto.remark !== undefined) data.remark = s(dto.remark)
+
+    if (dto.salesManagerId !== undefined) {
+      const salesManagerId = nullId(dto.salesManagerId)
+      await this.assertSalesManager(salesManagerId)
+      data.salesManagerId = salesManagerId
+    }
+
+    const businessKeys = Object.keys(data)
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段')
+    }
+    if (actorId) data.updatedById = actorId
+
+    const where: Prisma.InvoiceWhereInput = { id: { in: ids } }
+    await this.access.constrain(where, 'viaRoom')
+
+    const result = await this.prisma.invoice.updateMany({ where, data })
+    return { updated: result.count, requested: ids.length }
   }
 
   async importBatch(dto: ImportInvoicesDto, actorId?: string | null) {

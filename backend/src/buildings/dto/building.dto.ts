@@ -1,6 +1,7 @@
 import {
   IsArray,
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsBoolean,
   IsOptional,
   IsString,
@@ -333,4 +334,80 @@ export class ImportBuildingsDto {
   @ValidateNested({ each: true })
   @Type(() => CreateBuildingDto)
   items!: CreateBuildingDto[];
+}
+
+/** 批量修改大厦字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateBuildingsDto {
+  @ApiProperty({ type: [String], description: '要修改的大厦 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  addressEn?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  manager?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  managerPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  email?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  workingHours?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  fpsId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  bankAccountHolder?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  bankAccount?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  chequePaymentBy?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  paymentAdvice?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
 }

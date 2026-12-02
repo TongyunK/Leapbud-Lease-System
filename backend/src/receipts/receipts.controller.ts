@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -26,6 +27,7 @@ import { ReceiptsService } from './receipts.service'
 import { BookingDepositService } from './booking-deposit.service'
 import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import {
+  BatchUpdateReceiptsDto,
   CollectWithBookingDepositDto,
   CreateReceiptDto,
   ImportReceiptsDto,
@@ -45,6 +47,7 @@ class SendReceiptWhatsappDto {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { RolesGuard } from '../auth/roles.guard'
 import { Roles } from '../auth/roles.decorator'
+import { SuperAdminGuard } from '../auth/super-admin.guard'
 import { PermissionsGuard } from '../permissions/permissions.guard'
 import { RequirePermissions } from '../permissions/require-permissions.decorator'
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator'
@@ -167,6 +170,18 @@ export class ReceiptsController {
     return this.receiptsService.removeMany(dto.ids || [])
   }
 
+  /** 批量修改收据字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update receipts (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateReceiptsDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.receiptsService.batchUpdate(dto, actorUserId(user))
+  }
+
   @Get('stats/kind')
   @ApiOkResponse({
     description: 'Receipt counts by kind (all / invoice / booking_deposit)',
@@ -243,11 +258,27 @@ export class ReceiptsController {
   sendWhatsapp(
     @Param('id') id: string,
     @Body() dto: SendReceiptWhatsappDto = {},
+    @Headers('x-app-locale') locale: string | undefined,
     @CurrentUser() user?: JwtPayload,
   ) {
     return this.whatsappAutoNotify.sendReceiptManual(id, {
       documentUrl: dto?.documentUrl,
       actorId: actorUserId(user),
+      locale,
+    })
+  }
+
+  @RequirePermissions('receipts:update')
+  @Post(':id/send-email')
+  @ApiOkResponse({ description: '手动发送收据确认邮件（收件人取客户主使用者电邮，附件为 PDF）' })
+  sendEmail(
+    @Param('id') id: string,
+    @Headers('x-app-locale') locale: string | undefined,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.whatsappAutoNotify.sendReceiptEmailManual(id, {
+      actorId: actorUserId(user),
+      locale,
     })
   }
 

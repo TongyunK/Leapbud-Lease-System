@@ -13,6 +13,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger
 import { UserRole } from '@prisma/client'
 import { ReceivablesService } from './receivables.service'
 import {
+  BatchUpdateReceivablesDto,
   CreateReceivableDto,
   ImportReceivablesDto,
   UpdateReceivableDto,
@@ -20,6 +21,7 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { RolesGuard } from '../auth/roles.guard'
 import { Roles } from '../auth/roles.decorator'
+import { SuperAdminGuard } from '../auth/super-admin.guard'
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator'
@@ -179,6 +181,18 @@ export class ReceivablesController {
   @ApiOkResponse({ description: 'Batch delete receivables' })
   batchDelete(@Body() dto: BatchDeleteDto) {
     return this.receivablesService.removeMany(dto.ids || [])
+  }
+
+  /** 批量修改应收字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update receivables (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateReceivablesDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.receivablesService.batchUpdate(dto, actorUserId(user))
   }
 
   @Get(':id')

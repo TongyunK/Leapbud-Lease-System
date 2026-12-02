@@ -60,28 +60,46 @@ export class ScheduledJobsService implements OnModuleInit {
   onModuleInit() {
     this.handlers.set(HANDLER_RENT_INVOICE_DUE, async (ctx) => {
       const leadDays = ctx.taskParams.rentInvoiceLeadDays ?? 7
-      const sendWa = isSendEnabled(ctx.taskParams) && hasChannel(ctx.taskParams, 'whatsapp')
-      this.logSkippedChannels(ctx.taskParams, 'rent_invoice_due')
+      const paymentDueOffsetDays = ctx.taskParams.paymentDueOffsetDays ?? 3
+      const sendNotify =
+        isSendEnabled(ctx.taskParams) &&
+        (hasChannel(ctx.taskParams, 'whatsapp') || hasChannel(ctx.taskParams, 'email'))
+      this.logSkippedChannels(ctx.taskParams, 'rent_invoice_due', ['whatsapp', 'email'])
 
       const { created, blockedSigning, invoiceIds } = await this.invoiceAuto.runDueRentInvoices(
         undefined,
-        { leadDays },
+        { leadDays, paymentDueOffsetDays },
       )
       let waSent = 0
       let waFailed = 0
+      let notifySkipped = 0
       const waErrors: string[] = []
-      if (sendWa) {
+      const skipReasons: string[] = []
+      if (sendNotify && invoiceIds?.length) {
         const categoryCode = resolveWhatsappCategoryCode(
           HANDLER_RENT_INVOICE_DUE,
           ctx.taskParams,
         )
-        for (const id of invoiceIds || []) {
+        const codeRows = await this.prisma.invoice.findMany({
+          where: { id: { in: invoiceIds } },
+          select: { id: true, invoiceCode: true },
+        })
+        const codeById = new Map(
+          codeRows.map((r) => [r.id, String(r.invoiceCode || '').trim() || r.id]),
+        )
+        for (const id of invoiceIds) {
+          const label = codeById.get(id) || id
           const r = await this.whatsappAutoNotify.notifyMonthlyInvoice(id, { categoryCode })
-          if ('ok' in r && r.ok) waSent += 1
-          else if ('ok' in r && r.ok === false) {
+          if ('ok' in r && r.ok) {
+            waSent += 1
+          } else if ('skipped' in r && r.skipped) {
+            notifySkipped += 1
+            const reason = String(r.reason || 'skipped').trim() || 'skipped'
+            if (skipReasons.length < 8) skipReasons.push(`${label}:${reason}`)
+          } else if ('ok' in r && r.ok === false) {
             waFailed += 1
             const reason = String(r.error || 'unknown').trim() || 'unknown'
-            if (waErrors.length < 8) waErrors.push(`${id}: ${reason}`)
+            if (waErrors.length < 8) waErrors.push(`${label}:${reason}`)
           }
         }
       }
@@ -90,6 +108,10 @@ export class ScheduledJobsService implements OnModuleInit {
         { k: 'rentBlockedSigning', n: blockedSigning },
         { k: 'monthlyWa', n: waSent },
       ]
+      if (notifySkipped > 0) {
+        parts.push({ k: 'notifySkipped', n: notifySkipped })
+        if (skipReasons.length) parts.push({ k: 'skipReasons', text: skipReasons.join('; ') })
+      }
       if (waFailed > 0) {
         parts.push({ k: 'waFailed', n: waFailed })
         if (waErrors.length) parts.push({ k: 'failReasons', text: waErrors.join('; ') })
@@ -101,18 +123,25 @@ export class ScheduledJobsService implements OnModuleInit {
     })
 
     this.handlers.set(HANDLER_WHATSAPP_PAYMENT_REMINDER, async (ctx) => {
-      const sendWa = isSendEnabled(ctx.taskParams) && hasChannel(ctx.taskParams, 'whatsapp')
-      this.logSkippedChannels(ctx.taskParams, 'whatsapp_payment_reminder')
-      const { reminders, failed, errors } =
+      const notify = isSendEnabled(ctx.taskParams)
+      const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
+      const sendEmail = notify && hasChannel(ctx.taskParams, 'email')
+      this.logSkippedChannels(ctx.taskParams, 'whatsapp_payment_reminder', ['whatsapp', 'email'])
+      const { reminders, failed, errors, notifySkipped, skipReasons } =
         await this.whatsappAutoNotify.runBeforeDuePaymentReminders(undefined, {
           reminderDaysBeforeDue: ctx.taskParams.reminderDaysBeforeDue,
           sendWhatsapp: sendWa,
+          sendEmail,
           categoryCode: resolveWhatsappCategoryCode(
             HANDLER_WHATSAPP_PAYMENT_REMINDER,
             ctx.taskParams,
           ),
         })
       const parts: ScheduledJobResultPart[] = [{ k: 'paymentReminders', n: reminders }]
+      if (notifySkipped > 0) {
+        parts.push({ k: 'notifySkipped', n: notifySkipped })
+        if (skipReasons.length) parts.push({ k: 'skipReasons', text: skipReasons.join('; ') })
+      }
       if (failed > 0) {
         parts.push({ k: 'failed', n: failed })
         if (errors.length) parts.push({ k: 'failReasons', text: errors.join('; ') })
@@ -124,14 +153,22 @@ export class ScheduledJobsService implements OnModuleInit {
     })
 
     this.handlers.set(HANDLER_WHATSAPP_FINAL_DUE, async (ctx) => {
-      const sendWa = isSendEnabled(ctx.taskParams) && hasChannel(ctx.taskParams, 'whatsapp')
-      this.logSkippedChannels(ctx.taskParams, 'whatsapp_final_due')
-      const { reminders, failed, errors } =
+      const notify = isSendEnabled(ctx.taskParams)
+      const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
+      const sendEmail = notify && hasChannel(ctx.taskParams, 'email')
+      this.logSkippedChannels(ctx.taskParams, 'whatsapp_final_due', ['whatsapp', 'email'])
+      const { reminders, failed, errors, notifySkipped, skipReasons } =
         await this.whatsappAutoNotify.runFinalDuePaymentReminders(undefined, {
           sendWhatsapp: sendWa,
+          sendEmail,
           categoryCode: resolveWhatsappCategoryCode(HANDLER_WHATSAPP_FINAL_DUE, ctx.taskParams),
+          lateFeeBaseAmount: ctx.taskParams.lateFeeBaseAmount,
         })
       const parts: ScheduledJobResultPart[] = [{ k: 'finalDueReminders', n: reminders }]
+      if (notifySkipped > 0) {
+        parts.push({ k: 'notifySkipped', n: notifySkipped })
+        if (skipReasons.length) parts.push({ k: 'skipReasons', text: skipReasons.join('; ') })
+      }
       if (failed > 0) {
         parts.push({ k: 'failed', n: failed })
         if (errors.length) parts.push({ k: 'failReasons', text: errors.join('; ') })
@@ -153,19 +190,26 @@ export class ScheduledJobsService implements OnModuleInit {
     this.handlers.set(HANDLER_WHATSAPP_LATE_FEE, async (ctx) => {
       const notify = isSendEnabled(ctx.taskParams)
       const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
-      this.logSkippedChannels(ctx.taskParams, 'whatsapp_late_fee')
-      const { lateFees, lateFeeWa, failed, errors } =
+      const sendEmail = notify && hasChannel(ctx.taskParams, 'email')
+      this.logSkippedChannels(ctx.taskParams, 'whatsapp_late_fee', ['whatsapp', 'email'])
+      const { lateFees, lateFeeWa, lateFeeEmail, failed, errors, notifySkipped, skipReasons } =
         await this.whatsappAutoNotify.runDailyLateFees(undefined, {
           lateFeeIntervalDays: ctx.taskParams.lateFeeIntervalDays,
           lateFeeBaseAmount: ctx.taskParams.lateFeeBaseAmount,
           lateFeeNotifyEnabled: notify,
           sendWhatsapp: sendWa,
+          sendEmail,
           categoryCode: resolveWhatsappCategoryCode(HANDLER_WHATSAPP_LATE_FEE, ctx.taskParams),
         })
       const parts: ScheduledJobResultPart[] = [
         { k: 'lateFeeInvoices', n: lateFees },
         { k: 'lateFeeWa', n: lateFeeWa },
+        { k: 'lateFeeEmail', n: lateFeeEmail },
       ]
+      if (notifySkipped > 0) {
+        parts.push({ k: 'notifySkipped', n: notifySkipped })
+        if (skipReasons.length) parts.push({ k: 'skipReasons', text: skipReasons.join('; ') })
+      }
       if (failed > 0) {
         parts.push({ k: 'failed', n: failed })
         if (errors.length) parts.push({ k: 'failReasons', text: errors.join('; ') })
@@ -177,14 +221,19 @@ export class ScheduledJobsService implements OnModuleInit {
     })
   }
 
-  private logSkippedChannels(params: ScheduledJobTaskParams, jobCode: string) {
+  private logSkippedChannels(
+    params: ScheduledJobTaskParams,
+    jobCode: string,
+    implemented: string[] = ['whatsapp'],
+  ) {
     if (!isSendEnabled(params)) {
       this.logger.log(`Scheduled job ${jobCode}: sendEnabled=false, skip all channels`)
       return
     }
     const channels = params.channels || []
+    const ready = new Set(implemented)
     for (const ch of channels) {
-      if (ch === 'whatsapp') continue
+      if (ready.has(ch)) continue
       this.logger.log(`Scheduled job ${jobCode}: channel=${ch} not implemented, skipped`)
     }
   }
@@ -218,12 +267,14 @@ export class ScheduledJobsService implements OnModuleInit {
   }
 
   private async loadFallbackParams(): Promise<ScheduledJobTaskParamsFallback> {
-    const [leadDays, wa] = await Promise.all([
+    const [leadDays, paymentDueOffsetDays, wa] = await Promise.all([
       this.systemSettings.getRentInvoiceLeadDays(),
+      this.systemSettings.getRentPaymentDueOffsetDays(),
       this.systemSettings.getWhatsappAutoNotify(),
     ])
     return {
       rentInvoiceLeadDays: leadDays,
+      paymentDueOffsetDays,
       reminderDaysBeforeDue: wa.reminderDaysBeforeDue,
       lateFeeIntervalDays: wa.lateFeeIntervalDays,
       lateFeeBaseAmount: wa.lateFeeBaseAmount,
@@ -336,12 +387,20 @@ export class ScheduledJobsService implements OnModuleInit {
   ): Promise<Prisma.InputJsonValue> {
     const merged = mergeTaskParamsForHandler(handlerKey, existingRaw, patch)
     try {
-      if (handlerKey === HANDLER_RENT_INVOICE_DUE && patch.rentInvoiceLeadDays != null) {
-        await this.systemSettings.updateRentInvoiceLeadDays(patch.rentInvoiceLeadDays, actorId)
-        await this.systemSettings.updateWhatsappAutoNotify(
-          { monthlyLeadDays: patch.rentInvoiceLeadDays },
-          actorId,
-        )
+      if (handlerKey === HANDLER_RENT_INVOICE_DUE) {
+        if (patch.rentInvoiceLeadDays != null) {
+          await this.systemSettings.updateRentInvoiceLeadDays(patch.rentInvoiceLeadDays, actorId)
+          await this.systemSettings.updateWhatsappAutoNotify(
+            { monthlyLeadDays: patch.rentInvoiceLeadDays },
+            actorId,
+          )
+        }
+        if (patch.paymentDueOffsetDays != null) {
+          await this.systemSettings.updateRentPaymentDueOffsetDays(
+            patch.paymentDueOffsetDays,
+            actorId,
+          )
+        }
       }
       if (
         handlerKey === HANDLER_WHATSAPP_PAYMENT_REMINDER &&

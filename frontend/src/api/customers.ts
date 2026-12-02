@@ -122,6 +122,26 @@ export function batchDeleteCustomersApi(ids: string[]) {
   )
 }
 
+/** 批量修改客户字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type CustomerBatchUpdatePayload = {
+  ids: string[]
+  name?: string
+  status?: string
+  accountManagerId?: string | null
+  companyNameZh?: string
+  companyNameEn?: string
+  businessRegNo?: string
+  businessNature?: string
+  remark?: string
+  source?: string
+  buildingId?: string | null
+  agreementTemplateId?: string | null
+}
+
+export function batchUpdateCustomersApi(payload: CustomerBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/customers/batch-update', payload)
+}
+
 export type ImportBatchResult = {
   created: number
   updated: number

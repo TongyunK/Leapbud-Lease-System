@@ -44,10 +44,37 @@ const visible = ref(false)
 const filterSearch = ref('')
 /** 本地草稿：选完起止日再回写，避免选一半时父级重渲染关掉弹层 */
 const draftRange = ref<DateRangeValue>(props.dateRangeValue)
+/**
+ * 多选草稿：勾选期间不立刻回写父级。
+ * 服务端分页列表一改 filter 就会 loadList → 表头重渲染 → 浮层被拆掉，看起来像「不能多选」。
+ */
+const draftSelected = ref<string[]>([...props.modelValue])
+/** 打开浮层时冻结选项，避免筛选生效后当前页选项被收窄 */
+const frozenOptions = ref<ColumnOption[]>([])
+/** 表头叉号清空时跳过「关闭时提交草稿」 */
+let skipCommitOnClose = false
+
+function sameStringArray(a: string[], b: string[]) {
+  if (a.length !== b.length) return false
+  const left = [...a].sort()
+  const right = [...b].sort()
+  return left.every((v, i) => v === right[i])
+}
+
+function commitDraftFilter() {
+  if (sameStringArray(draftSelected.value, props.modelValue)) return
+  emit('update:modelValue', [...draftSelected.value])
+}
 
 const selected = computed({
-  get: () => props.modelValue,
-  set: (v: string[]) => emit('update:modelValue', v),
+  get: () => (visible.value ? draftSelected.value : props.modelValue),
+  set: (v: string[]) => {
+    if (visible.value) {
+      draftSelected.value = v
+      return
+    }
+    emit('update:modelValue', v)
+  },
 })
 
 watch(
@@ -61,7 +88,15 @@ watch(visible, (open) => {
   if (open) {
     draftRange.value = props.dateRangeValue
     filterSearch.value = ''
+    draftSelected.value = [...props.modelValue]
+    frozenOptions.value = props.options.map((o) => ({ ...o }))
+    return
   }
+  if (skipCommitOnClose) {
+    skipCommitOnClose = false
+    return
+  }
+  commitDraftFilter()
 })
 
 function onDraftRangeUpdate(v: DateRangeValue | '' | null) {
@@ -129,9 +164,10 @@ const emptyOption = computed<ColumnOption>(() => ({
   label: t('tableColumn.filterEmptyValue'),
 }))
 
-/** 合并 props.options 与已选值，并始终置顶「(空)」 */
+/** 合并选项与已选值，并始终置顶「(空)」；浮层打开期间用冻结选项 */
 const baseOptions = computed(() => {
-  const map = new Map(props.options.map((o) => [o.value, o]))
+  const source = visible.value ? frozenOptions.value : props.options
+  const map = new Map(source.map((o) => [o.value, o]))
   for (const v of selected.value) {
     if (!v || isEmptyFilterValue(v) || map.has(v)) continue
     map.set(v, { value: v, label: v })
@@ -168,6 +204,13 @@ function clearFilter() {
   selected.value = []
 }
 
+/** 确认：提交多选草稿并关闭浮层 */
+function applyFilter() {
+  commitDraftFilter()
+  skipCommitOnClose = true
+  visible.value = false
+}
+
 function clearDateRange() {
   draftRange.value = null
   emit('update:dateRangeValue', null)
@@ -177,9 +220,11 @@ function clearDateRange() {
 function clearColumnConditions(e: Event) {
   e.preventDefault()
   e.stopPropagation()
+  skipCommitOnClose = true
+  draftSelected.value = []
   visible.value = false
-  if (selected.value.length) clearFilter()
-  if (props.dateRange && hasDateRange.value) clearDateRange()
+  emit('update:modelValue', [])
+  if (props.dateRange && (hasDateRange.value || props.dateRangeValue)) clearDateRange()
   if (props.sortable && props.sortOrder) clearSort()
 }
 
@@ -296,6 +341,9 @@ function toggleOption(value: string) {
             </button>
             <button type="button" class="lb-col-link" :disabled="!selected.length" @click="clearFilter">
               {{ t('tableColumn.clearFilter') }}
+            </button>
+            <button type="button" class="lb-col-link lb-col-link--confirm" @click="applyFilter">
+              {{ t('tableColumn.confirmFilter') }}
             </button>
           </div>
           <div v-if="filteredOptions.length" class="lb-col-panel__options">

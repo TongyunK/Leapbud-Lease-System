@@ -8,6 +8,7 @@ import {
   previewInvoiceDraftPdfApi,
   type InvoicePreviewDraft,
 } from '@/api/document-templates'
+import { fetchSystemSettings } from '@/api/system-settings'
 import type { ContractRecord } from '@/types/contract'
 import {
   CONTRACT_INVOICE_TYPES,
@@ -17,6 +18,7 @@ import {
 } from '@/types/invoice'
 import { useIsMobile } from '@/composables/useMediaQuery'
 import { useUserStore } from '@/stores/user'
+import { addDaysYmd } from '@/utils/contractPeriodDuration'
 import { formatMoney } from '@/utils/format'
 import SelectWithViewAction from '@/components/SelectWithViewAction.vue'
 
@@ -91,6 +93,25 @@ const form = reactive({
   paymentDueDate: '',
   remark: '',
 })
+
+/** 与自动开票任务「收款期限延後天數」一致；缺省 3 */
+const paymentDueOffsetDays = ref(3)
+
+async function loadPaymentDueOffsetDays() {
+  try {
+    const { data } = await fetchSystemSettings()
+    const n = Math.trunc(Number(data?.rentPaymentDueOffsetDays))
+    paymentDueOffsetDays.value = Number.isFinite(n) ? Math.min(90, Math.max(0, n)) : 3
+  } catch {
+    paymentDueOffsetDays.value = 3
+  }
+}
+
+function paymentDueFromInvoiceDate(invoiceDate: string) {
+  const d = String(invoiceDate || '').trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return ''
+  return addDaysYmd(d, paymentDueOffsetDays.value)
+}
 
 const feeRows = ref<FeeFormRow[]>([])
 const FEE_PAGE_SIZE = 5
@@ -183,7 +204,7 @@ function resetForm() {
   form.invoiceCode = ''
   form.invoiceType = DEFAULT_CONTRACT_INVOICE_TYPE
   form.invoiceDate = today
-  form.paymentDueDate = today
+  form.paymentDueDate = paymentDueFromInvoiceDate(today)
   form.remark = ''
   feeRows.value = defaultCreateFeeRows(today)
   feePage.value = 1
@@ -192,12 +213,21 @@ function resetForm() {
   editingFeeIndexUid.value = null
 }
 
-watch(visible, (open) => {
+watch(visible, async (open) => {
   if (!open) return
+  await loadPaymentDueOffsetDays()
   resetForm()
   const id = props.contract?.id?.trim()
   if (id) void refreshCodePreview(id)
 })
+
+watch(
+  () => form.invoiceDate,
+  (ymd) => {
+    if (!visible.value) return
+    form.paymentDueDate = paymentDueFromInvoiceDate(ymd)
+  },
+)
 
 function addFeeRow() {
   feeRows.value.push(defaultFeeRow({ sortOrder: feeRows.value.length }))

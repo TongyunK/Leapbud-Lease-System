@@ -13,6 +13,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger
 import { UserRole } from '@prisma/client';
 import { BuildingsService } from './buildings.service';
 import {
+  BatchUpdateBuildingsDto,
   CreateBuildingDto,
   ImportBuildingsDto,
   UpdateBuildingDto,
@@ -21,6 +22,7 @@ import {
 import { JwtAuthGuard, type JwtPayload } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator';
@@ -128,6 +130,19 @@ export class BuildingsController {
   @ApiOkResponse({ description: 'Batch delete buildings by ids' })
   removeMany(@Body() dto: BatchDeleteDto) {
     return this.buildingsService.removeMany(dto.ids);
+  }
+
+  /** 批量修改大厦字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update buildings (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateBuildingsDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.buildingsService.batchUpdate(dto, actorUserId(user));
   }
 
   @Post()

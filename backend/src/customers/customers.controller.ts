@@ -12,10 +12,16 @@ import {
 import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { CustomersService } from './customers.service';
-import { CreateCustomerDto, ImportCustomersDto, UpdateCustomerDto } from './dto/customer.dto';
+import {
+  BatchUpdateCustomersDto,
+  CreateCustomerDto,
+  ImportCustomersDto,
+  UpdateCustomerDto,
+} from './dto/customer.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator';
@@ -110,6 +116,18 @@ export class CustomersController {
   @ApiOkResponse({ description: 'Batch delete customers by ids' })
   removeMany(@Body() dto: BatchDeleteDto) {
     return this.customersService.removeMany(dto.ids);
+  }
+
+  /** 批量修改客户字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update customers (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateCustomersDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.customersService.batchUpdate(dto, actorUserId(user));
   }
 
   @RequirePermissions('customers:create')

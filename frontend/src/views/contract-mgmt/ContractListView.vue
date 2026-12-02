@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx'
 import {
   createContractApi,
   batchDeleteContractsApi,
+  batchUpdateContractsApi,
   deleteContractApi,
   fetchContract,
   fetchContractExpiringSoonCount,
@@ -27,6 +28,7 @@ import type {
 } from '@/types/system-setting'
 import type { IssueBlockedAlertItem } from '@/api/contracts'
 import type {
+  ContractBatchUpdatePayload,
   ContractListQuery,
   ContractOccupancyCounts,
   ContractWritePayload,
@@ -1575,6 +1577,48 @@ const {
   selectRows,
 } = useTableSelection<ContractRecord>()
 const batchDeleting = ref(false)
+const batchEditVisible = ref(false)
+const batchEditing = ref(false)
+const batchEditEnable = reactive({
+  salesManagerId: false,
+  startDate: false,
+  endDate: false,
+  actualEndDate: false,
+  leaseType: false,
+  roomDeposit: false,
+  monthlyRent: false,
+  bookingDeposit: false,
+  paymentDate: false,
+  paymentCycle: false,
+  paymentMethod: false,
+  electricityRate: false,
+  miscDeposit: false,
+  doorKeyQty: false,
+  mailboxKeyQty: false,
+  roomNameText: false,
+  subleaseMark: false,
+  remark: false,
+})
+const batchEditForm = reactive({
+  salesManagerId: '' as string,
+  startDate: '' as string,
+  endDate: '' as string,
+  actualEndDate: '' as string,
+  leaseType: '' as string,
+  roomDeposit: 0 as number,
+  monthlyRent: 0 as number,
+  bookingDeposit: 0 as number,
+  paymentDate: '' as string,
+  paymentCycle: CONTRACT_PAYMENT_CYCLES[0],
+  paymentMethod: null as string | null,
+  electricityRate: 0 as number,
+  miscDeposit: 0 as number,
+  doorKeyQty: 0 as number,
+  mailboxKeyQty: 0 as number,
+  roomNameText: '' as string,
+  subleaseMark: '' as string,
+  remark: '' as string,
+})
 const selectAllLoading = ref(false)
 const {
   state: batchState,
@@ -1624,6 +1668,106 @@ async function onBatchDelete() {
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false
+  }
+}
+
+function resetBatchEditForm() {
+  for (const key of Object.keys(batchEditEnable) as (keyof typeof batchEditEnable)[]) {
+    batchEditEnable[key] = false
+  }
+  batchEditForm.salesManagerId = ''
+  batchEditForm.startDate = ''
+  batchEditForm.endDate = ''
+  batchEditForm.actualEndDate = ''
+  batchEditForm.leaseType = leaseTypeOptions.value[0]?.label || ''
+  batchEditForm.roomDeposit = 0
+  batchEditForm.monthlyRent = 0
+  batchEditForm.bookingDeposit = 0
+  batchEditForm.paymentDate = ''
+  batchEditForm.paymentCycle = CONTRACT_PAYMENT_CYCLES[0]
+  batchEditForm.paymentMethod = null
+  batchEditForm.electricityRate = 0
+  batchEditForm.miscDeposit = 0
+  batchEditForm.doorKeyQty = 0
+  batchEditForm.mailboxKeyQty = 0
+  batchEditForm.roomNameText = ''
+  batchEditForm.subleaseMark = ''
+  batchEditForm.remark = ''
+}
+
+function openBatchEdit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  resetBatchEditForm()
+  batchEditVisible.value = true
+}
+
+function buildContractBatchUpdatePayload(ids: string[]): ContractBatchUpdatePayload {
+  const payload: ContractBatchUpdatePayload = { ids }
+  if (batchEditEnable.salesManagerId) {
+    payload.salesManagerId = String(batchEditForm.salesManagerId ?? '').trim() || null
+  }
+  if (batchEditEnable.startDate) payload.startDate = batchEditForm.startDate?.trim() || null
+  if (batchEditEnable.endDate) payload.endDate = batchEditForm.endDate?.trim() || null
+  if (batchEditEnable.actualEndDate) {
+    payload.actualEndDate = batchEditForm.actualEndDate?.trim() || null
+  }
+  if (batchEditEnable.leaseType) payload.leaseType = batchEditForm.leaseType.trim()
+  if (batchEditEnable.roomDeposit) payload.roomDeposit = batchEditForm.roomDeposit
+  if (batchEditEnable.monthlyRent) payload.monthlyRent = batchEditForm.monthlyRent
+  if (batchEditEnable.bookingDeposit) payload.bookingDeposit = batchEditForm.bookingDeposit
+  if (batchEditEnable.paymentDate) payload.paymentDate = batchEditForm.paymentDate?.trim() || null
+  if (batchEditEnable.paymentCycle) payload.paymentCycle = batchEditForm.paymentCycle.trim()
+  if (batchEditEnable.paymentMethod) {
+    payload.paymentMethod = (batchEditForm.paymentMethod || '').trim()
+  }
+  if (batchEditEnable.electricityRate) payload.electricityRate = batchEditForm.electricityRate
+  if (batchEditEnable.miscDeposit) payload.miscDeposit = batchEditForm.miscDeposit
+  if (batchEditEnable.doorKeyQty) payload.doorKeyQty = batchEditForm.doorKeyQty
+  if (batchEditEnable.mailboxKeyQty) payload.mailboxKeyQty = batchEditForm.mailboxKeyQty
+  if (batchEditEnable.roomNameText) payload.roomNameText = batchEditForm.roomNameText
+  if (batchEditEnable.subleaseMark) payload.subleaseMark = batchEditForm.subleaseMark
+  if (batchEditEnable.remark) payload.remark = batchEditForm.remark
+  return payload
+}
+
+async function onBatchEditSubmit() {
+  if (!userStore.isSuperAdmin || !selectedIds.value.length) return
+  const enabled = Object.values(batchEditEnable).some(Boolean)
+  if (!enabled) {
+    await ElMessageBox.alert(t('contract.batchEdit.needField'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  if (batchEditEnable.leaseType && !batchEditForm.leaseType.trim()) {
+    await ElMessageBox.alert(t('contract.fields.leaseType'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  const ids = [...selectedIds.value]
+  batchEditing.value = true
+  try {
+    let updated = 0
+    const chunkSize = 100
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize)
+      const { data } = await batchUpdateContractsApi(buildContractBatchUpdatePayload(chunk))
+      updated += data.updated || 0
+    }
+    batchEditVisible.value = false
+    clearSelection()
+    await loadHeadChipCounts()
+    await loadList()
+    if (updated === ids.length) {
+      await ElMessageBox.alert(t('contract.batchEdit.done', { n: updated }), t('common.tip'), {
+        type: 'success',
+      })
+    } else {
+      await ElMessageBox.alert(
+        t('contract.batchEdit.partial', { ok: updated, req: ids.length }),
+        t('common.tip'),
+        { type: 'warning' },
+      )
+    }
+  } finally {
+    batchEditing.value = false
   }
 }
 
@@ -5023,12 +5167,22 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
           @select-all="onSelectAll"
           @clear-selection="clearSelection"
         >
-          <template v-if="perms.batchDelete" #batch>
+          <template v-if="perms.batchDelete || userStore.isSuperAdmin" #batch>
             <button
+              v-if="userStore.isSuperAdmin"
+              type="button"
+              class="lb-pager__batch-btn lb-pager__batch-btn--primary"
+              :disabled="batchEditing || batchDeleting || selectAllLoading"
+              @click="openBatchEdit"
+            >
+              {{ t('contract.batchEdit.action') }}
+            </button>
+            <button
+              v-if="perms.batchDelete"
               v-admin-glow="perms.codes.batchDelete"
               type="button"
               class="lb-pager__batch-btn"
-              :disabled="batchDeleting || selectAllLoading"
+              :disabled="batchDeleting || batchEditing || selectAllLoading"
               @click="onBatchDelete"
             >
               {{ t('common.batchDelete') }}
@@ -5179,6 +5333,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       @open-room="(id) => openRoomSide(id, 'ltr')"
       @open-building="openBuildingSide"
       @open-requirement="openRequirementSide"
+      @open-contract="(id) => relationDrawers?.openContractSide(id)"
       @open-invoices="openInvoicesList"
       @open-receivables="openReceivablesList"
       @open-receipts="openReceiptsList"
@@ -6549,6 +6704,277 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       @close="closeImport"
     />
 
+    <el-dialog
+      v-model="batchEditVisible"
+      :title="t('contract.batchEdit.title')"
+      width="600px"
+      class="lb-dialog"
+      destroy-on-close
+    >
+      <p class="form-hint" style="margin-top: 0">
+        {{ t('contract.batchEdit.hint', { n: selectedCount }) }}
+      </p>
+      <div class="batch-edit-fields">
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.salesManagerId">
+            {{ t('contract.fields.salesManager') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.salesManagerId"
+            filterable
+            clearable
+            value-on-clear=""
+            fit-input-width
+            :disabled="!batchEditEnable.salesManagerId"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="u in users"
+              :key="u.id"
+              :label="userLabel(u)"
+              :value="u.id"
+              :title="userLabel(u)"
+            />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.startDate">
+            {{ t('contract.fields.startDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.startDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :disabled="!batchEditEnable.startDate"
+            :teleported="false"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.endDate">
+            {{ t('contract.fields.endDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.endDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :disabled="!batchEditEnable.endDate"
+            :teleported="false"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.actualEndDate">
+            {{ t('contract.fields.actualEndDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.actualEndDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :disabled="!batchEditEnable.actualEndDate"
+            :teleported="false"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.leaseType">
+            {{ t('contract.fields.leaseType') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.leaseType"
+            fit-input-width
+            filterable
+            clearable
+            value-on-clear=""
+            :disabled="!batchEditEnable.leaseType"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="o in leaseTypeOptions"
+              :key="o.id"
+              :label="o.label"
+              :value="o.label"
+            />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.monthlyRent">
+            {{ t('contract.fields.monthlyRent') }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.monthlyRent"
+            :min="0"
+            :precision="2"
+            :disabled="!batchEditEnable.monthlyRent"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.roomDeposit">
+            {{ t('contract.fields.roomDeposit') }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.roomDeposit"
+            :min="0"
+            :precision="2"
+            :disabled="!batchEditEnable.roomDeposit"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.electricityRate">
+            {{ t('contract.fields.electricityRate') }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.electricityRate"
+            :min="0"
+            :precision="2"
+            :step="0.1"
+            :disabled="!batchEditEnable.electricityRate"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.miscDeposit">
+            {{ t('contract.fields.miscDeposit') }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.miscDeposit"
+            :min="0"
+            :precision="2"
+            :disabled="!batchEditEnable.miscDeposit"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.bookingDeposit">
+            {{ t('contract.fields.bookingDeposit') }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.bookingDeposit"
+            :min="0"
+            :precision="2"
+            :disabled="!batchEditEnable.bookingDeposit"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.paymentDate">
+            {{ t('contract.fields.paymentDate') }}
+          </el-checkbox>
+          <el-date-picker
+            v-model="batchEditForm.paymentDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            :disabled="!batchEditEnable.paymentDate"
+            :teleported="false"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.paymentCycle">
+            {{ t('contract.fields.paymentCycle') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.paymentCycle"
+            fit-input-width
+            filterable
+            clearable
+            value-on-clear=""
+            :disabled="!batchEditEnable.paymentCycle"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option v-for="pc in CONTRACT_PAYMENT_CYCLES" :key="pc" :label="pc" :value="pc" />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.paymentMethod">
+            {{ t('receipt.fields.paymentMethod') }}
+          </el-checkbox>
+          <el-select
+            v-model="batchEditForm.paymentMethod"
+            fit-input-width
+            filterable
+            clearable
+            :value-on-clear="null"
+            :disabled="!batchEditEnable.paymentMethod"
+            :teleported="false"
+            style="width: 100%"
+          >
+            <el-option v-for="pm in RECEIPT_PAYMENT_METHODS" :key="pm" :label="pm" :value="pm" />
+          </el-select>
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.doorKeyQty">
+            {{ doorKeyQtyLabel }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.doorKeyQty"
+            :min="0"
+            :precision="0"
+            :disabled="!batchEditEnable.doorKeyQty"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.mailboxKeyQty">
+            {{ mailboxKeyQtyLabel }}
+          </el-checkbox>
+          <el-input-number
+            v-model="batchEditForm.mailboxKeyQty"
+            :min="0"
+            :precision="0"
+            :disabled="!batchEditEnable.mailboxKeyQty"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.roomNameText">
+            {{ t('contract.fields.roomNameText') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.roomNameText"
+            :disabled="!batchEditEnable.roomNameText"
+          />
+        </div>
+        <div class="batch-edit-row">
+          <el-checkbox v-model="batchEditEnable.subleaseMark">
+            {{ t('contract.fields.subleaseMark') }}
+          </el-checkbox>
+          <el-input v-model="batchEditForm.subleaseMark" :disabled="!batchEditEnable.subleaseMark" />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.remark">
+            {{ t('contract.fields.remark') }}
+          </el-checkbox>
+          <el-input
+            v-model="batchEditForm.remark"
+            type="textarea"
+            :rows="2"
+            :disabled="!batchEditEnable.remark"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <el-button :disabled="batchEditing" @click="batchEditVisible = false">
+          {{ t('common.cancel') }}
+        </el-button>
+        <el-button type="primary" :loading="batchEditing" @click="onBatchEditSubmit">
+          {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
     <BatchProgressDialog
       v-model="batchState.visible"
       :phase="batchState.phase"
@@ -6564,6 +6990,36 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
 </template>
 
 <style scoped>
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
+.batch-edit-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 12px;
+  margin-top: 12px;
+}
+
+.batch-edit-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.batch-edit-row--top {
+  align-items: start;
+}
+
+.batch-edit-row--top :deep(.el-checkbox) {
+  padding-top: 6px;
+}
+
 /* 嵌入其它页开新增弹窗：宿主藏起，表单 dialog 已 append-to-body */
 .admin-page--embed-create {
   position: fixed;

@@ -47,6 +47,17 @@ function utcToday(): Date {
   return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate()))
 }
 
+/** UTC 日期加减整天 */
+function addUtcDays(d: Date, days: number): Date {
+  return new Date(d.getTime() + days * 24 * 60 * 60 * 1000)
+}
+
+function clampPaymentDueOffsetDays(raw: unknown): number {
+  const n = Math.trunc(Number(raw))
+  if (!Number.isFinite(n) || n < 0) return 3
+  return Math.min(90, n)
+}
+
 function round2(n: number) {
   return Math.round(n * 100) / 100
 }
@@ -127,12 +138,16 @@ export class InvoiceAutoService {
    */
   async runDueRentInvoices(
     today = utcToday(),
-    opts?: { leadDays?: number },
+    opts?: { leadDays?: number; paymentDueOffsetDays?: number },
   ): Promise<{ created: number; blockedSigning: number; invoiceIds: string[] }> {
     const leadDays =
       opts?.leadDays != null && Number.isFinite(Number(opts.leadDays))
         ? Math.min(90, Math.max(1, Math.trunc(Number(opts.leadDays))))
         : await this.systemSettings.getRentInvoiceLeadDays()
+    const paymentDueOffsetDays =
+      opts?.paymentDueOffsetDays != null && Number.isFinite(Number(opts.paymentDueOffsetDays))
+        ? clampPaymentDueOffsetDays(opts.paymentDueOffsetDays)
+        : await this.systemSettings.getRentPaymentDueOffsetDays()
 
     // 仍为签约中、已进入第 2 期提前窗：只记日志，不开票（前端列表另有提示）
     const signingContracts = await this.prisma.contract.findMany({
@@ -206,16 +221,15 @@ export class InvoiceAutoService {
           select: { id: true },
         })
         if (before) continue
-        const id = await this.ensureRentInvoiceForPeriod(c.id, p.start, p.end, null)
+        const id = await this.ensureRentInvoiceForPeriod(c.id, p.start, p.end, null, this.prisma, {
+          paymentDueOffsetDays,
+        })
         if (id) {
           created += 1
           invoiceIds.push(id)
         }
       }
     }
-    this.logger.log(
-      `Due rent invoices created: ${created}; blocked (still signing, 2nd+ due): ${blockedSigning}`,
-    )
     return { created, blockedSigning, invoiceIds }
   }
 
@@ -348,6 +362,7 @@ export class InvoiceAutoService {
     periodEnd: Date,
     actorId?: string | null,
     db: DbClient = this.prisma,
+    opts?: { paymentDueOffsetDays?: number },
   ): Promise<string | null> {
     const existing = await db.invoice.findFirst({
       where: {
@@ -372,7 +387,12 @@ export class InvoiceAutoService {
     // 整周期按「月租 × 缴费月数」；尾期不足整周期仍按整周期计费（与旧系统常见做法一致）
     const amount = round2(monthly * months)
     const detailDesc = chargingPeriodDetailDescription(periodStart, periodEnd)
-    const today = utcToday()
+    const paymentDueOffsetDays =
+      opts?.paymentDueOffsetDays != null && Number.isFinite(Number(opts.paymentDueOffsetDays))
+        ? clampPaymentDueOffsetDays(opts.paymentDueOffsetDays)
+        : await this.systemSettings.getRentPaymentDueOffsetDays()
+    // 发票日期 = 缴费期起日；收款期限 = 起日 + 偏移天数
+    const paymentDueDate = addUtcDays(periodStart, paymentDueOffsetDays)
 
     return this.createInvoiceWithDetails(
       {
@@ -381,8 +401,8 @@ export class InvoiceAutoService {
         billingKind: BILLING_KIND_AUTO,
         description: detailDesc,
         amount,
-        invoiceDate: today,
-        paymentDueDate: periodStart,
+        invoiceDate: periodStart,
+        paymentDueDate,
         periodStart,
         periodEnd,
         lines: [
@@ -464,15 +484,22 @@ export class InvoiceAutoService {
       unitAmount: num(d.unitAmount),
       remark: s(d.remark) || undefined,
     }))
+    const paymentDueOffsetDays = await this.systemSettings.getRentPaymentDueOffsetDays()
+    const nextPaymentDue = addUtcDays(first.start, paymentDueOffsetDays)
     const prevStart = invoice.periodStart ? formatDateYmd(invoice.periodStart) : ''
     const nextStart = formatDateYmd(first.start)
     const prevEnd = invoice.periodEnd ? formatDateYmd(invoice.periodEnd) : ''
     const nextEnd = formatDateYmd(first.end)
+    const prevInvoiceDate = invoice.invoiceDate ? formatDateYmd(invoice.invoiceDate) : ''
+    const prevPaymentDue = invoice.paymentDueDate ? formatDateYmd(invoice.paymentDueDate) : ''
+    const nextPaymentDueYmd = formatDateYmd(nextPaymentDue)
     const same =
       round2(prevAmount) === nextAmount &&
       linesSignature(prevLines) === linesSignature(lines) &&
       prevStart === nextStart &&
-      prevEnd === nextEnd
+      prevEnd === nextEnd &&
+      prevInvoiceDate === nextStart &&
+      prevPaymentDue === nextPaymentDueYmd
     if (same) return false
 
     if (await this.invoiceHasCollections(invoice.id, db)) {
@@ -490,7 +517,8 @@ export class InvoiceAutoService {
       description: detailDesc,
       periodStart: first.start,
       periodEnd: first.end,
-      paymentDueDate: first.start,
+      invoiceDate: first.start,
+      paymentDueDate: nextPaymentDue,
       changeKind: 'first_rent',
       actorId,
       db,
@@ -584,6 +612,7 @@ export class InvoiceAutoService {
     description: string
     periodStart: Date | null
     periodEnd: Date | null
+    invoiceDate?: Date
     paymentDueDate?: Date
     /** deposit | first_rent — 存结构化行，前端按语言渲染 */
     changeKind: 'deposit' | 'first_rent'
@@ -622,6 +651,7 @@ export class InvoiceAutoService {
         description: input.description,
         periodStart: input.periodStart,
         periodEnd: input.periodEnd,
+        ...(input.invoiceDate ? { invoiceDate: input.invoiceDate } : {}),
         ...(input.paymentDueDate ? { paymentDueDate: input.paymentDueDate } : {}),
         updatedById: actor,
       },
@@ -639,6 +669,8 @@ export class InvoiceAutoService {
         data: {
           invoiceAmount: dec(input.nextAmount),
           receivableAmount: dec(receivableAmount),
+          ...(input.invoiceDate ? { invoiceDate: input.invoiceDate } : {}),
+          ...(input.paymentDueDate ? { paymentDueDate: input.paymentDueDate } : {}),
           updatedById: actor,
         },
       })
@@ -724,6 +756,8 @@ export class InvoiceAutoService {
       periodStart: Date | null
       periodEnd: Date | null
       lines: DetailLine[]
+      /** 发票备注；省略时 auto 写「自動開票」，其余留空 */
+      remark?: string
     },
     actorId: string | null | undefined,
     db: DbClient,
@@ -739,6 +773,12 @@ export class InvoiceAutoService {
       db,
     )
     const actor = actorId || null
+    const remark =
+      input.remark !== undefined
+        ? s(input.remark)
+        : input.billingKind === BILLING_KIND_AUTO
+          ? '自動開票'
+          : ''
     const created = await db.invoice.create({
       data: {
         invoiceCode,
@@ -756,6 +796,7 @@ export class InvoiceAutoService {
         paymentDueDate: input.paymentDueDate,
         salesManagerId: contract.salesManagerId,
         roomNameText: s(contract.roomNameText) || contract.room?.name || '',
+        remark,
         createdById: actor,
         updatedById: actor,
         serviceDetails: {
@@ -861,7 +902,7 @@ export class InvoiceAutoService {
 
   /**
    * 开票即建应收（幂等）：已有下属应收则直接返回。
-   * @param opts.remark 备注；省略时写「自動開票 …」（定时/签约自动开票）；手动开票可传空串。
+   * @param opts.remark 备注；省略时写「自動開票」（定时/签约自动开票）；手动开票可传空串。
    */
   async ensureReceivableForInvoice(
     invoiceId: string,
@@ -884,7 +925,6 @@ export class InvoiceAutoService {
         amount: true,
         invoiceDate: true,
         paymentDueDate: true,
-        invoiceCode: true,
       },
     })
     if (!invoice) return null
@@ -892,12 +932,7 @@ export class InvoiceAutoService {
     const receivableCode = await this.nextReceivableCode(db)
     const amount = invoice.amount ?? dec(0)
     const actor = actorId || null
-    const remark =
-      opts?.remark !== undefined
-        ? s(opts.remark)
-        : invoice.invoiceCode
-          ? `自動開票 ${invoice.invoiceCode}`
-          : `自動開票 ${formatDateYmd(utcToday())}`
+    const remark = opts?.remark !== undefined ? s(opts.remark) : '自動開票'
     const row = await db.receivable.create({
       data: {
         receivableCode,

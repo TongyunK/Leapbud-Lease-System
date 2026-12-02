@@ -548,6 +548,33 @@ export function batchDeleteContractsApi(ids: string[]) {
   )
 }
 
+/** 批量修改合约字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type ContractBatchUpdatePayload = {
+  ids: string[]
+  salesManagerId?: string | null
+  startDate?: string | null
+  endDate?: string | null
+  actualEndDate?: string | null
+  leaseType?: string
+  roomDeposit?: number | null
+  monthlyRent?: number | null
+  bookingDeposit?: number | null
+  paymentDate?: string | null
+  paymentCycle?: string
+  paymentMethod?: string
+  electricityRate?: number | null
+  miscDeposit?: number | null
+  doorKeyQty?: number | null
+  mailboxKeyQty?: number | null
+  roomNameText?: string
+  subleaseMark?: string
+  remark?: string
+}
+
+export function batchUpdateContractsApi(payload: ContractBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/contracts/batch-update', payload)
+}
+
 export type ContractImportItem = {
   contractCode?: string
   roomCode: string

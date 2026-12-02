@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -15,6 +16,7 @@ import { InvoicesService } from './invoices.service'
 import { InvoiceAutoService } from './invoice-auto.service'
 import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import {
+  BatchUpdateInvoicesDto,
   CreateInvoiceDto,
   ImportInvoicesDto,
   UpdateInvoiceDto,
@@ -39,6 +41,7 @@ class SendInvoiceWhatsappDto {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { RolesGuard } from '../auth/roles.guard'
 import { Roles } from '../auth/roles.decorator'
+import { SuperAdminGuard } from '../auth/super-admin.guard'
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator'
@@ -184,6 +187,18 @@ export class InvoicesController {
     return this.invoicesService.removeMany(dto.ids || [])
   }
 
+  /** 批量修改发票字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update invoices (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateInvoicesDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.invoicesService.batchUpdate(dto, actorUserId(user))
+  }
+
   /** 手动触发：为即将到期（提前天数取系统参数）的缴费周期开设租金发票 */
   @Post('jobs/due-rent')
   @Roles(UserRole.admin)
@@ -221,12 +236,28 @@ export class InvoicesController {
   sendWhatsapp(
     @Param('id') id: string,
     @Body() dto: SendInvoiceWhatsappDto = {},
+    @Headers('x-app-locale') locale: string | undefined,
     @CurrentUser() user?: JwtPayload,
   ) {
     return this.whatsappAutoNotify.sendInvoiceManual(id, {
       documentUrl: dto?.documentUrl,
       categoryCode: dto?.categoryCode,
       actorId: actorUserId(user),
+      locale,
+    })
+  }
+
+  @RequirePermissions('invoices:whatsappTest', 'invoices:send')
+  @Post(':id/send-email')
+  @ApiOkResponse({ description: '手动发送发票租金账单邮件（收件人取客户主使用者电邮，附件为 PDF）' })
+  sendEmail(
+    @Param('id') id: string,
+    @Headers('x-app-locale') locale: string | undefined,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.whatsappAutoNotify.sendInvoiceEmailManual(id, {
+      actorId: actorUserId(user),
+      locale,
     })
   }
 

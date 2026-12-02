@@ -13,6 +13,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger
 import { UserRole } from '@prisma/client';
 import { OccupantsService } from './occupants.service';
 import {
+  BatchUpdateOccupantsDto,
   CreateOccupantDto,
   ImportOccupantsDto,
   UpdateOccupantDto,
@@ -20,6 +21,7 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { PermissionsGuard } from '../permissions/permissions.guard';
 import { RequirePermissions } from '../permissions/require-permissions.decorator';
 import { CurrentUser, actorUserId } from '../auth/current-user.decorator';
@@ -110,6 +112,18 @@ export class OccupantsController {
   @ApiOkResponse({ description: 'Batch delete occupants by ids' })
   removeMany(@Body() dto: BatchDeleteDto) {
     return this.occupantsService.removeMany(dto.ids);
+  }
+
+  /** 批量修改使用者字段：仅 SuperAdmin */
+  @Post('batch-update')
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Batch update occupants (SuperAdmin only)' })
+  batchUpdate(
+    @Body() dto: BatchUpdateOccupantsDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.occupantsService.batchUpdate(dto, actorUserId(user));
   }
 
   @RequirePermissions('occupants:create')

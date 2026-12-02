@@ -8,6 +8,7 @@ import { ReceiptsService } from './receipts.service'
 import { BookingDepositService } from './booking-deposit.service'
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { RolesGuard } from '../auth/roles.guard'
+import { SuperAdminGuard } from '../auth/super-admin.guard'
 
 @Module({
   imports: [
@@ -17,7 +18,7 @@ import { RolesGuard } from '../auth/roles.guard'
     forwardRef(() => ContractSettlementsModule),
   ],
   controllers: [ReceiptsController],
-  providers: [ReceiptsService, BookingDepositService, JwtAuthGuard, RolesGuard],
+  providers: [ReceiptsService, BookingDepositService, JwtAuthGuard, RolesGuard, SuperAdminGuard],
   exports: [ReceiptsService, BookingDepositService],
 })
 export class ReceiptsModule {}

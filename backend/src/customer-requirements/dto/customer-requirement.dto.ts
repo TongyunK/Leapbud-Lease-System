@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsNumber,
   IsOptional,
@@ -244,6 +245,72 @@ export class ImportCustomerRequirementItemDto {
   @IsOptional()
   @IsString()
   windowConfig?: string;
+}
+
+/** 批量修改客户需求字段（仅 SuperAdmin；仅提交的字段会被更新） */
+export class BatchUpdateCustomerRequirementsDto {
+  @ApiProperty({ type: [String], description: '要修改的需求 ID 列表' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  @Type(() => String)
+  ids!: string[];
+
+  @ApiPropertyOptional({ description: '销售经理 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  salesManagerId?: string | null;
+
+  @ApiPropertyOptional({ description: '需求日期 YYYY-MM-DD；空清除' })
+  @IsOptional()
+  @IsString()
+  requirementDate?: string | null;
+
+  @ApiPropertyOptional({ description: 'long / short' })
+  @IsOptional()
+  @IsString()
+  rentalType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  leaseDuration?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  budget?: number | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  content?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  remark?: string;
+
+  @ApiPropertyOptional({ description: '房间大小配置 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  sizeConfigId?: string | null;
+
+  @ApiPropertyOptional({ description: '空调配置 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  acConfigId?: string | null;
+
+  @ApiPropertyOptional({ description: '窗配置 ID；空字符串清除' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsString()
+  windowConfigId?: string | null;
 }
 
 /** 批量导入客户需求（单批建议 ≤200；有编号则按编号 upsert） */

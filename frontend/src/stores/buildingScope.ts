@@ -32,7 +32,7 @@ export const useBuildingScopeStore = defineStore('buildingScope', () => {
   }
 
   async function load() {
-    const { data } = await fetchBuildings()
+    const { data } = await fetchBuildings({ activeOnly: true })
     buildings.value = data.items ?? []
     alignSelection()
     loaded.value = true

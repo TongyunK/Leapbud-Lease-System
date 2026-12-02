@@ -15,7 +15,9 @@ import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
 import type { WhatsappSendLogListQuery, WhatsappSendLogRecord } from '@/types/whatsapp-send-log'
 import {
   WHATSAPP_SEND_CONTENT_CATEGORIES,
+  WHATSAPP_SEND_LOG_CHANNELS,
   WHATSAPP_SEND_LOG_STATUSES,
+  isEmailSendLog,
 } from '@/types/whatsapp-send-log'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useIsMobile } from '@/composables/useMediaQuery'
@@ -76,10 +78,14 @@ const keyword = ref('')
 const {
   filters,
   setFilter,
+  setSort,
+  setDateRange,
+  dateRangeOf,
+  sortOrderOf,
+  uniqueOptions,
   activeConditionCount,
   clearAll,
   dateRanges,
-  dateRangeOf,
   sortKey,
   sortOrder,
 } = useTableSortFilter<WhatsappSendLogRecord>()
@@ -90,6 +96,33 @@ const statusFilterOptions = computed(() =>
     label: statusLabel(value),
   })),
 )
+
+const channelFilterOptions = computed(() =>
+  WHATSAPP_SEND_LOG_CHANNELS.map((value) => ({
+    value,
+    label: t(`whatsappSendLog.channel.${value}`),
+  })),
+)
+
+/** 页头快捷：全部 / WhatsApp / Email（与表头「發送方式」筛选同步） */
+const channelFilterChips = computed(() => [
+  { key: null as null | 'whatsapp' | 'email', label: t('whatsappSendLog.channelFilterAll') },
+  { key: 'whatsapp' as const, label: t('whatsappSendLog.channel.whatsapp') },
+  { key: 'email' as const, label: t('whatsappSendLog.channel.email') },
+])
+
+const activeChannelChip = computed(() => {
+  const vals = (filters.channel || []).map((v) => String(v).trim().toLowerCase()).filter(Boolean)
+  if (vals.length === 1 && (vals[0] === 'whatsapp' || vals[0] === 'email')) {
+    return vals[0] as 'whatsapp' | 'email'
+  }
+  return null
+})
+
+function setChannelChip(key: null | 'whatsapp' | 'email') {
+  if (key === activeChannelChip.value) return
+  setFilter('channel', key ? [key] : [])
+}
 
 const sendContentFilterOptions = computed(() =>
   WHATSAPP_SEND_CONTENT_CATEGORIES.map((value) => ({
@@ -113,19 +146,51 @@ const {
 } = useServerPagedList<WhatsappSendLogRecord, WhatsappSendLogListQuery>({
   keyword,
   sortFilter: { filters, dateRanges, dateRangeOf, sortKey, sortOrder, clearAll },
-  buildQuery: ({ keyword: kw, page: p, pageSize: ps, filters: f }) => {
-    const statuses = packFilterValues(f.status)?.join(',')
-    const categoryCodes = packFilterValues(f.categoryCode)?.join(',')
+  buildQuery: ({ keyword: kw, sortBy, sortDir, page: p, pageSize: ps, range, filters: f }) => {
+    const created = range('createdAt')
+    const updated = range('updatedAt')
     return {
       keyword: kw,
-      statuses,
-      categoryCodes,
+      statuses: packFilterValues(f.status)?.join(','),
+      categoryCodes: packFilterValues(f.categoryCode)?.join(','),
+      channels: packFilterValues(f.channel)?.join(','),
+      sendCodes: packFilterValues(f.sendCode)?.join(','),
+      toNumbers: packFilterValues(f.toNumber)?.join(','),
+      customerNames: packFilterValues(f.customerName)?.join(','),
+      contractCodes: packFilterValues(f.contractCode)?.join(','),
+      templateCodes: packFilterValues(f.templateCode)?.join(','),
+      invoiceCodes: packFilterValues(f.invoiceCode)?.join(','),
+      receiptCodes: packFilterValues(f.receiptCode)?.join(','),
+      createdAtFrom: created.from,
+      createdAtTo: created.to,
+      updatedAtFrom: updated.from,
+      updatedAtTo: updated.to,
+      sortBy,
+      sortDir,
       page: p,
       pageSize: ps,
     }
   },
   fetchPage: fetchWhatsappSendLogs,
 })
+
+const sendCodeFilterOptions = computed(() => uniqueOptions(list.value, (r) => r.sendCode))
+const toNumberFilterOptions = computed(() => uniqueOptions(list.value, (r) => r.toNumber))
+const customerNameFilterOptions = computed(() =>
+  uniqueOptions(list.value, (r) => r.customerName),
+)
+const contractCodeFilterOptions = computed(() =>
+  uniqueOptions(list.value, (r) => r.contractCode),
+)
+const templateCodeFilterOptions = computed(() =>
+  uniqueOptions(list.value, (r) => r.templateCode),
+)
+const invoiceCodeFilterOptions = computed(() =>
+  uniqueOptions(list.value, (r) => r.invoiceCode),
+)
+const receiptCodeFilterOptions = computed(() =>
+  uniqueOptions(list.value, (r) => r.receiptCode),
+)
 
 const {
   tableRef,
@@ -211,6 +276,12 @@ function sendContentLabel(categoryOrContent: string, fallback?: string) {
 
 function sendContentOf(row: WhatsappSendLogRecord) {
   return sendContentLabel(row.categoryCode, row.sendContent || row.sendType)
+}
+
+function channelOf(row: WhatsappSendLogRecord) {
+  return isEmailSendLog(row)
+    ? t('whatsappSendLog.channel.email')
+    : t('whatsappSendLog.channel.whatsapp')
 }
 
 function sendModeLabel(mode: string) {
@@ -372,6 +443,22 @@ function idsWithProviderMessage(rows: WhatsappSendLogRecord[]) {
   return rows.filter((r) => !!r.providerMessageId?.trim()).map((r) => r.id)
 }
 
+/** 已读／失败为渠道终态，全局检索不再重复拉取 */
+const TERMINAL_REFRESH_STATUSES = new Set(['read', 'failed'])
+
+function idsNeedingStatusRefresh(rows: WhatsappSendLogRecord[]) {
+  return rows
+    .filter((r) => {
+      if (isEmailSendLog(r)) return false
+      if (!r.providerMessageId?.trim()) return false
+      const st = String(r.status || '')
+        .trim()
+        .toLowerCase()
+      return !TERMINAL_REFRESH_STATUSES.has(st)
+    })
+    .map((r) => r.id)
+}
+
 async function onSelectAll() {
   if (selectAllLoading.value || total.value === 0) return
   selectAllLoading.value = true
@@ -421,13 +508,13 @@ async function runBatchRefresh(ids: string[]) {
 }
 
 async function onRefreshStatusAll() {
-  if (!perms.update || batchRefreshing.value) return
+  if (!perms.update || batchRefreshing.value || activeChannelChip.value === 'email') return
   try {
     const rows = await fetchExportRows('filtered')
-    const ids = idsWithProviderMessage(rows)
+    const ids = idsNeedingStatusRefresh(rows)
     if (!ids.length) {
-      await ElMessageBox.alert(t('whatsappSendLog.refreshStatusEmpty'), t('common.tip'), {
-        type: 'warning',
+      await ElMessageBox.alert(t('whatsappSendLog.refreshStatusAllEmpty'), t('common.tip'), {
+        type: 'info',
       })
       return
     }
@@ -613,10 +700,24 @@ async function onImportFile(ev: Event) {
 
 <template>
   <div class="admin-page whatsapp-send-log-page">
-    <div class="admin-page-head">
+    <div class="admin-page-head admin-page-head--with-chips">
       <RefreshListButton :loading="loading" @refresh="loadList" />
-      <div class="head-title-block">
-        <h2>{{ t('menu.whatsappSendLogs') }}</h2>
+      <h2>{{ t('menu.whatsappSendLogs') }}</h2>
+      <div class="building-chips-rail">
+        <div class="building-chips" role="tablist" :aria-label="t('whatsappSendLog.channelFilterAria')">
+          <button
+            v-for="chip in channelFilterChips"
+            :key="chip.key ?? 'all'"
+            type="button"
+            class="building-chip"
+            role="tab"
+            :class="{ 'is-active': activeChannelChip === chip.key }"
+            :aria-selected="activeChannelChip === chip.key"
+            @click="setChannelChip(chip.key)"
+          >
+            <span class="building-chip__name">{{ chip.label }}</span>
+          </button>
+        </div>
       </div>
       <div class="head-actions">
         <ClearTableFiltersButton :count="activeConditionCount" @clear="onClearFilters" />
@@ -634,7 +735,7 @@ async function onImportFile(ev: Event) {
           :icon="Refresh"
           class="lb-btn-primary"
           :loading="batchRefreshing"
-          :disabled="loading || selectAllLoading"
+          :disabled="loading || selectAllLoading || activeChannelChip === 'email'"
           @click="onRefreshStatusAll"
         >
           {{ t('whatsappSendLog.refreshStatusAll') }}
@@ -737,7 +838,16 @@ async function onImportFile(ev: Event) {
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.sendCode')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.sendCode')"
+                filterable
+                sortable
+                :options="sendCodeFilterOptions"
+                :model-value="filters.sendCode || []"
+                :sort-order="sortOrderOf('sendCode')"
+                @update:model-value="(v) => setFilter('sendCode', v)"
+                @update:sort-order="(v) => setSort('sendCode', v)"
+              />
             </template>
             <template #default="{ row }">{{ dash(row.sendCode) }}</template>
           </el-table-column>
@@ -755,12 +865,38 @@ async function onImportFile(ev: Event) {
               <TableColumnHeader
                 :label="t('whatsappSendLog.fields.sendContent')"
                 filterable
+                sortable
                 :options="sendContentFilterOptions"
                 :model-value="filters.categoryCode || []"
+                :sort-order="sortOrderOf('sendContent')"
                 @update:model-value="(v) => setFilter('categoryCode', v)"
+                @update:sort-order="(v) => setSort('sendContent', v)"
               />
             </template>
             <template #default="{ row }">{{ sendContentOf(row) }}</template>
+          </el-table-column>
+          <el-table-column
+            v-if="!activeChannelChip"
+            :min-width="
+              statusColW(
+                t('whatsappSendLog.fields.channel'),
+                channelFilterOptions.map((o) => o.label),
+              )
+            "
+          >
+            <template #header>
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.channel')"
+                filterable
+                sortable
+                :options="channelFilterOptions"
+                :model-value="filters.channel || []"
+                :sort-order="sortOrderOf('channel')"
+                @update:model-value="(v) => setFilter('channel', v)"
+                @update:sort-order="(v) => setSort('channel', v)"
+              />
+            </template>
+            <template #default="{ row }">{{ channelOf(row) }}</template>
           </el-table-column>
           <el-table-column
             :min-width="
@@ -774,9 +910,12 @@ async function onImportFile(ev: Event) {
               <TableColumnHeader
                 :label="t('whatsappSendLog.fields.status')"
                 filterable
+                sortable
                 :options="statusFilterOptions"
                 :model-value="filters.status || []"
+                :sort-order="sortOrderOf('status')"
                 @update:model-value="(v) => setFilter('status', v)"
+                @update:sort-order="(v) => setSort('status', v)"
               />
             </template>
             <template #default="{ row }">
@@ -787,11 +926,20 @@ async function onImportFile(ev: Event) {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('whatsappSendLog.fields.toNumber'), { interactive: true, contentMin: 120 })"
+            :min-width="colW(t('whatsappSendLog.fields.toNumber'), { interactive: true, contentMin: 200 })"
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.toNumber')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.toNumber')"
+                filterable
+                sortable
+                :options="toNumberFilterOptions"
+                :model-value="filters.toNumber || []"
+                :sort-order="sortOrderOf('toNumber')"
+                @update:model-value="(v) => setFilter('toNumber', v)"
+                @update:sort-order="(v) => setSort('toNumber', v)"
+              />
             </template>
             <template #default="{ row }">{{ dash(row.toNumber) }}</template>
           </el-table-column>
@@ -800,7 +948,16 @@ async function onImportFile(ev: Event) {
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.customerName')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.customerName')"
+                filterable
+                sortable
+                :options="customerNameFilterOptions"
+                :model-value="filters.customerName || []"
+                :sort-order="sortOrderOf('customerName')"
+                @update:model-value="(v) => setFilter('customerName', v)"
+                @update:sort-order="(v) => setSort('customerName', v)"
+              />
             </template>
             <template #default="{ row }">
               <button
@@ -826,7 +983,16 @@ async function onImportFile(ev: Event) {
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.contractCode')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.contractCode')"
+                filterable
+                sortable
+                :options="contractCodeFilterOptions"
+                :model-value="filters.contractCode || []"
+                :sort-order="sortOrderOf('contractCode')"
+                @update:model-value="(v) => setFilter('contractCode', v)"
+                @update:sort-order="(v) => setSort('contractCode', v)"
+              />
             </template>
             <template #default="{ row }">
               <button
@@ -841,13 +1007,22 @@ async function onImportFile(ev: Event) {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="textColW(t('whatsappSendLog.fields.templateName'), { interactive: true, kind: 'name', contentMin: 220 })"
+            :min-width="textColW(t('whatsappSendLog.fields.templateCode'), { interactive: true, kind: 'name', contentMin: 220 })"
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.templateName')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.templateCode')"
+                filterable
+                sortable
+                :options="templateCodeFilterOptions"
+                :model-value="filters.templateCode || []"
+                :sort-order="sortOrderOf('templateCode')"
+                @update:model-value="(v) => setFilter('templateCode', v)"
+                @update:sort-order="(v) => setSort('templateCode', v)"
+              />
             </template>
-            <template #default="{ row }">{{ dash(row.templateName) }}</template>
+            <template #default="{ row }">{{ dash(row.templateCode) }}</template>
           </el-table-column>
           <el-table-column
             :min-width="
@@ -861,7 +1036,16 @@ async function onImportFile(ev: Event) {
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.invoiceCode')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.invoiceCode')"
+                filterable
+                sortable
+                :options="invoiceCodeFilterOptions"
+                :model-value="filters.invoiceCode || []"
+                :sort-order="sortOrderOf('invoiceCode')"
+                @update:model-value="(v) => setFilter('invoiceCode', v)"
+                @update:sort-order="(v) => setSort('invoiceCode', v)"
+              />
             </template>
             <template #default="{ row }">
               <button
@@ -887,7 +1071,16 @@ async function onImportFile(ev: Event) {
             show-overflow-tooltip
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.receiptCode')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.receiptCode')"
+                filterable
+                sortable
+                :options="receiptCodeFilterOptions"
+                :model-value="filters.receiptCode || []"
+                :sort-order="sortOrderOf('receiptCode')"
+                @update:model-value="(v) => setFilter('receiptCode', v)"
+                @update:sort-order="(v) => setSort('receiptCode', v)"
+              />
             </template>
             <template #default="{ row }">
               <button
@@ -908,7 +1101,17 @@ async function onImportFile(ev: Event) {
             label-class-name="col-datetime"
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.createdAt')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.createdAt')"
+                sortable
+                date-range
+                :model-value="filters.createdAt || []"
+                :sort-order="sortOrderOf('createdAt')"
+                :date-range-value="dateRangeOf('createdAt')"
+                @update:sort-order="(v) => setSort('createdAt', v)"
+                @update:model-value="(v) => setFilter('createdAt', v)"
+                @update:date-range-value="(v) => setDateRange('createdAt', v)"
+              />
             </template>
             <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
           </el-table-column>
@@ -919,7 +1122,17 @@ async function onImportFile(ev: Event) {
             label-class-name="col-datetime"
           >
             <template #header>
-              <TableColumnHeader :label="t('whatsappSendLog.fields.updatedAt')" />
+              <TableColumnHeader
+                :label="t('whatsappSendLog.fields.updatedAt')"
+                sortable
+                date-range
+                :model-value="filters.updatedAt || []"
+                :sort-order="sortOrderOf('updatedAt')"
+                :date-range-value="dateRangeOf('updatedAt')"
+                @update:sort-order="(v) => setSort('updatedAt', v)"
+                @update:model-value="(v) => setFilter('updatedAt', v)"
+                @update:date-range-value="(v) => setDateRange('updatedAt', v)"
+              />
             </template>
             <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
           </el-table-column>
@@ -1019,12 +1232,14 @@ async function onImportFile(ev: Event) {
                 <dd>{{ sendContentOf(detail) }}</dd>
               </div>
               <div>
+                <dt>{{ t('whatsappSendLog.fields.channel') }}</dt>
+                <dd>{{ detail ? channelOf(detail) : '—' }}</dd>
                 <dt>{{ t('whatsappSendLog.fields.sendType') }}</dt>
                 <dd>{{ dash(detail.sendType) }}</dd>
               </div>
               <div>
-                <dt>{{ t('whatsappSendLog.fields.templateName') }}</dt>
-                <dd>{{ dash(detail.templateName) }}</dd>
+                <dt>{{ t('whatsappSendLog.fields.templateCode') }}</dt>
+                <dd>{{ dash(detail.templateCode) }}</dd>
               </div>
               <div>
                 <dt>{{ t('whatsappSendLog.fields.sendMode') }}</dt>

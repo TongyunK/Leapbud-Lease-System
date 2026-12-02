@@ -63,8 +63,8 @@ export interface WhatsappTemplate {
   categoryCode: string
   categoryLabel: string
   categoryBadgeTone: WhatsappCategoryBadgeTone | string
-  label: string
-  templateName: string
+  name: string
+  code: string
   /** 有效配置来自分类（只读展示） */
   languageCode: string
   /** 投递通道（后端固定 direct，仅展示） */

@@ -86,6 +86,24 @@ export function batchDeleteOccupantsApi(ids: string[]) {
   )
 }
 
+/** 批量修改使用者字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type OccupantBatchUpdatePayload = {
+  ids: string[]
+  name?: string
+  whatsapp?: string
+  mobilePhone?: string
+  contactPhone?: string
+  email?: string
+  fax?: string
+  address?: string
+  idCardNo?: string
+  remark?: string
+}
+
+export function batchUpdateOccupantsApi(payload: OccupantBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/occupants/batch-update', payload)
+}
+
 export function importOccupantsApi(items: OccupantWritePayload[]) {
   return request.post<ImportBatchResult>('/occupants/import', { items })
 }

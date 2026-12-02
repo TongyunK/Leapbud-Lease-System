@@ -62,7 +62,7 @@ export class WhatsappSendDocumentService {
     const printed = await this.invoicePrint.print({ invoiceId, format: 'pdf' })
     if (printed.format !== 'pdf' || !printed.buffer?.length) {
       throw new BadRequestException(
-        '发票 PDF 生成失败（请确认本机已配置 LibreOffice／列印转 PDF）',
+        '發票 PDF 生成失敗（請確認本機已配置 LibreOffice／列印轉 PDF）',
       )
     }
     const biz = safeFilePart(s(invoiceCode) || 'invoice')
@@ -83,7 +83,7 @@ export class WhatsappSendDocumentService {
     const printed = await this.receiptPrint.print({ receiptId, format: 'pdf' })
     if (printed.format !== 'pdf' || !printed.buffer?.length) {
       throw new BadRequestException(
-        '收据 PDF 生成失败（请确认本机已配置 LibreOffice／列印转 PDF）',
+        '收據 PDF 生成失敗（請確認本機已配置 LibreOffice／列印轉 PDF）',
       )
     }
     const biz = safeFilePart(s(receiptCode) || 'receipt')
@@ -104,8 +104,8 @@ export class WhatsappSendDocumentService {
     const base = await this.publicFileBaseUrl()
     if (!base) {
       throw new BadRequestException(
-        '未配置公网文件根（系统设置 → WhatsApp → 公网文件根，或环境变量 PUBLIC_FILE_BASE_URL），' +
-          '无法归档 WhatsApp 附件供渠道拉取。本地测发可临时设 WHATSAPP_TEST_DOCUMENT_URL。',
+        '未配置公網文件根（系統設置 → WhatsApp → 公網文件根，或環境變量 PUBLIC_FILE_BASE_URL），' +
+          '無法歸檔 WhatsApp 附件供渠道拉取。本地測發可臨時設 WHATSAPP_TEST_DOCUMENT_URL。',
       )
     }
 
@@ -127,7 +127,7 @@ export class WhatsappSendDocumentService {
     } catch (e: unknown) {
       const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: string }).code) : ''
       if (code === 'EEXIST') {
-        throw new BadRequestException('附件归档文件名冲突，请重试发送')
+        throw new BadRequestException('附件歸檔檔名衝突，請重試發送')
       }
       throw e
     }

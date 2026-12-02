@@ -13,6 +13,8 @@ export type ScheduledJobChannel = 'whatsapp' | 'email' | 'sms'
 export type ScheduledJobTaskParams = {
   /** 租金开票提前天数 */
   rentInvoiceLeadDays?: number
+  /** 收款期限相对缴费期起日偏移天数 */
+  paymentDueOffsetDays?: number
   /** 收款期限前催缴天数（不含收款日） */
   reminderDaysBeforeDue?: number
   /** 逾期手续费间隔天数 */

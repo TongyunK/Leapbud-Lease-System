@@ -44,11 +44,17 @@ export class UpdateMailSmtpDto {
   @MaxLength(200)
   password?: string
 
-  /** 发件人显示名 */
+  /** 发件人显示名（中文） */
   @IsOptional()
   @IsString()
   @MaxLength(120)
   fromName?: string
+
+  /** 发件人显示名（英文） */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  fromNameEn?: string
 }
 
 export class UpdateWhatsappAutoNotifyDto {
@@ -115,7 +121,7 @@ export class UpdateWhatsappApiDto {
   /**
    * YCloud／网关发送接口完整 URL，
    * 如 https://api.ycloud.com/v2/whatsapp/messages/sendDirectly。
-   * 留空则恢复默认官方地址；若仍填旧 Base 会自动补全路径。
+   * 按所填原样请求（不自动补路径）；留空则恢复默认官方地址。
    */
   @IsOptional()
   @IsString()
@@ -185,10 +191,16 @@ export class UpdateBrandingDto {
   @MaxLength(80)
   title!: string
 
-  /** 系统名称（侧栏副标；登录大标题 = 公司名称 + 空格 + 系统名称） */
+  /** 系统名称（中文；侧栏副标；登录大标题 = 公司名称 + 空格 + 系统名称） */
   @IsString()
   @MaxLength(120)
   subtitle!: string
+
+  /** 系统名称（英文；界面英文时优先；可空则回退中文） */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  subtitleEn?: string
 }
 
 export class UpdateSystemSettingsDto {

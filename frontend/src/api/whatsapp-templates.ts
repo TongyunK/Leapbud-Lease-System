@@ -18,8 +18,9 @@ export function fetchWhatsappTemplates(params?: {
 
 export function createWhatsappTemplateApi(payload: {
   categoryId: string
-  label: string
-  templateName: string
+  name: string
+  code: string
+  languageCode?: string
   remark?: string
   diagramKey?: string
   sortOrder?: number
@@ -34,8 +35,9 @@ export function updateWhatsappTemplateApi(
   id: string,
   payload: {
     categoryId?: string
-    label?: string
-    templateName?: string
+    name?: string
+    code?: string
+    languageCode?: string
     remark?: string
     diagramKey?: string
     sortOrder?: number

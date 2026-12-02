@@ -122,6 +122,28 @@ export function batchDeleteBuildingsApi(ids: string[]) {
   )
 }
 
+/** 批量修改大厦字段（仅 SuperAdmin；仅提交的字段会更新） */
+export type BuildingBatchUpdatePayload = {
+  ids: string[]
+  name?: string
+  address?: string
+  addressEn?: string
+  manager?: string
+  managerPhone?: string
+  email?: string
+  workingHours?: string
+  fpsId?: string
+  bankAccountHolder?: string
+  bankAccount?: string
+  chequePaymentBy?: string
+  paymentAdvice?: string
+  active?: boolean
+}
+
+export function batchUpdateBuildingsApi(payload: BuildingBatchUpdatePayload) {
+  return request.post<{ updated: number; requested: number }>('/buildings/batch-update', payload)
+}
+
 export function importBuildingsApi(items: BuildingWritePayload[]) {
   return request.post<ImportBatchResult>('/buildings/import', { items })
 }

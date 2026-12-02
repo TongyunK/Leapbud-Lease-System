@@ -4,6 +4,12 @@ export const SETTING_RENT_INVOICE_LEAD_DAYS = 'rent_invoice_lead_days'
 /** 默认提前天数（与历史硬编码一致） */
 export const DEFAULT_RENT_INVOICE_LEAD_DAYS = 7
 
+/** 租金自动开票：收款期限相对缴费期起日（发票日期）向后偏移天数 */
+export const SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS = 'rent_payment_due_offset_days'
+
+/** 默认收款期限偏移天数 */
+export const DEFAULT_RENT_PAYMENT_DUE_OFFSET_DAYS = 3
+
 /** 登录：连续密码错误达到此次数后锁定 */
 export const SETTING_LOGIN_MAX_FAILED_ATTEMPTS = 'login_max_failed_attempts'
 /** 登录：锁定冷却分钟数 */
@@ -76,6 +82,7 @@ export const SETTING_MAIL_SENDING_EMAIL_PASSWORD = 'mail_sending_email_password'
 export const SETTING_MAIL_SENDING_EMAIL_PORT = 'mail_sending_email_port'
 export const SETTING_MAIL_SENDING_EMAIL_SECURE = 'mail_sending_email_secure'
 export const SETTING_MAIL_SENDING_FROM_NAME = 'mail_sending_from_name'
+export const SETTING_MAIL_SENDING_FROM_NAME_EN = 'mail_sending_from_name_en'
 
 /** @deprecated 旧 JSON 整包键；迁移后删除 */
 export const SETTING_MAIL_SMTP_LEGACY = 'mail_smtp'
@@ -87,6 +94,7 @@ export const MAIL_SETTING_KEYS = [
   SETTING_MAIL_SENDING_EMAIL_PORT,
   SETTING_MAIL_SENDING_EMAIL_SECURE,
   SETTING_MAIL_SENDING_FROM_NAME,
+  SETTING_MAIL_SENDING_FROM_NAME_EN,
 ] as const
 
 /** 品牌外观：Logo / 主题色 / 公司名称（一键一值） */
@@ -94,12 +102,14 @@ export const SETTING_BRAND_LOGO = 'brand_logo'
 export const SETTING_BRAND_THEME_COLOR = 'brand_theme_color'
 export const SETTING_BRAND_TITLE = 'brand_title'
 export const SETTING_BRAND_SUBTITLE = 'brand_subtitle'
+export const SETTING_BRAND_SUBTITLE_EN = 'brand_subtitle_en'
 
 export const BRAND_SETTING_KEYS = [
   SETTING_BRAND_LOGO,
   SETTING_BRAND_THEME_COLOR,
   SETTING_BRAND_TITLE,
   SETTING_BRAND_SUBTITLE,
+  SETTING_BRAND_SUBTITLE_EN,
 ] as const
 
 /** 默认 Logo 使用前端 public 静态资源（非 uploads） */
@@ -114,8 +124,10 @@ export type BrandingConfig = {
   themeColor: string
   /** 公司名称（登录小字 / 侧栏主名） */
   title: string
-  /** 系统名称（侧栏副标；登录大标题 = 公司名称 + 空格 + 系统名称） */
+  /** 系统名称（中文；侧栏副标；登录大标题 = 公司名称 + 空格 + 系统名称） */
   subtitle: string
+  /** 系统名称（英文；界面为英文时优先使用） */
+  subtitleEn: string
 }
 
 export const DEFAULT_BRANDING: BrandingConfig = {
@@ -124,6 +136,7 @@ export const DEFAULT_BRANDING: BrandingConfig = {
   themeColor: '#0f4a32',
   title: 'leapbud',
   subtitle: '租賃管理系統',
+  subtitleEn: 'Lease Management System',
 }
 
 export const BRAND_SETTING_META: Record<
@@ -150,9 +163,15 @@ export const BRAND_SETTING_META: Record<
   },
   [SETTING_BRAND_SUBTITLE]: {
     label: '系统名称',
-    remark: '侧栏副标；登录大标题自动拼接为「公司名称 + 空格 + 系统名称」',
+    remark: '侧栏副标（中文）；登录大标题自动拼接为「公司名称 + 空格 + 系统名称」',
     sortOrder: 43,
     defaultValue: DEFAULT_BRANDING.subtitle,
+  },
+  [SETTING_BRAND_SUBTITLE_EN]: {
+    label: '系统名称（英文）',
+    remark: '侧栏副标与登录大标题在界面语言为英文时使用；空则回退中文系统名称',
+    sortOrder: 44,
+    defaultValue: DEFAULT_BRANDING.subtitleEn,
   },
 }
 
@@ -176,6 +195,8 @@ export function brandingFromValueMap(
     themeColor: normalizeThemeColor(map[SETTING_BRAND_THEME_COLOR]),
     title: String(map[SETTING_BRAND_TITLE] ?? '').trim() || DEFAULT_BRANDING.title,
     subtitle: String(map[SETTING_BRAND_SUBTITLE] ?? '').trim() || DEFAULT_BRANDING.subtitle,
+    subtitleEn:
+      String(map[SETTING_BRAND_SUBTITLE_EN] ?? '').trim() || DEFAULT_BRANDING.subtitleEn,
   }
 }
 
@@ -212,8 +233,10 @@ export type MailSmtpConfig = {
   email: string
   /** SMTP 密码 */
   password: string
-  /** 发件人显示名 */
+  /** 发件人显示名（中文） */
   fromName: string
+  /** 发件人显示名（英文；邮件模板语言为 en_US 时优先） */
+  fromNameEn: string
 }
 
 export const DEFAULT_MAIL_SMTP: MailSmtpConfig = {
@@ -223,6 +246,7 @@ export const DEFAULT_MAIL_SMTP: MailSmtpConfig = {
   email: 'rentalsystem@wisesystemtech.com',
   password: '',
   fromName: 'Leapbud 租賃系統',
+  fromNameEn: 'Leapbud Lease System',
 }
 
 /** 管理端展示：密码明文仅给有系统设置权限的接口使用，便于管理员核对 */
@@ -322,15 +346,11 @@ export function normalizePublicFileBaseUrl(raw: string | null | undefined): stri
 }
 
 /**
- * 规范化 YCloud 发送完整 URL；空则回默认。
- * 兼容旧「仅 Base」写法：自动补 `/whatsapp/messages/sendDirectly`。
+ * 规范化 YCloud API URL：去空白与尾斜杠；空则回默认。
+ * 非空原样保留，不自动补 `/sendDirectly` 等路径。
  */
 export function normalizeYCloudApiUrl(raw: string | null | undefined): string {
-  let v = normalizePublicFileBaseUrl(raw)
-  if (!v) return DEFAULT_YCLOUD_API_URL
-  if (/\/whatsapp\/messages\/sendDirectly$/i.test(v)) return v
-  if (/\/whatsapp\/messages$/i.test(v)) return `${v}/sendDirectly`
-  return `${v}/whatsapp/messages/sendDirectly`
+  return normalizePublicFileBaseUrl(raw) || DEFAULT_YCLOUD_API_URL
 }
 
 /** @deprecated 使用 normalizeYCloudApiUrl */
@@ -338,11 +358,12 @@ export function normalizeYCloudApiBase(raw: string | null | undefined): string {
   return normalizeYCloudApiUrl(raw)
 }
 
-/** 由发送 URL 推导 messages 集合路径（enqueue／retrieve） */
+/** 由配置的发送 URL 推导 messages 集合路径（enqueue／retrieve） */
 export function ycloudMessagesCollectionUrl(sendUrl: string): string {
   const v = normalizeYCloudApiUrl(sendUrl)
-  if (v.endsWith('/sendDirectly')) return v.slice(0, -'/sendDirectly'.length)
-  return v
+  if (/\/sendDirectly$/i.test(v)) return v.slice(0, -'/sendDirectly'.length)
+  if (/\/whatsapp\/messages$/i.test(v)) return v
+  return `${v}/whatsapp/messages`
 }
 
 export const WHATSAPP_SETTING_META: Record<
@@ -352,7 +373,7 @@ export const WHATSAPP_SETTING_META: Record<
   [SETTING_WHATSAPP_YCLOUD_API_URL]: {
     label: 'YCloud API URL',
     remark:
-      'YCloud／WhatsApp 发送接口完整 URL，默认 https://api.ycloud.com/v2/whatsapp/messages/sendDirectly。留空恢复默认；未配置时可回退环境变量 YCLOUD_API_URL（或旧 YCLOUD_API_BASE）',
+      'YCloud／WhatsApp 发送接口完整 URL（按所填原样请求，不自动补路径），默认 https://api.ycloud.com/v2/whatsapp/messages/sendDirectly。留空恢复默认；未配置时可回退环境变量 YCLOUD_API_URL（或旧 YCLOUD_API_BASE）',
     sortOrder: 59,
     defaultValue: DEFAULT_YCLOUD_API_URL,
   },
@@ -405,6 +426,7 @@ export function whatsappApiFromValueMap(
 
 export type SystemSettingKey =
   | typeof SETTING_RENT_INVOICE_LEAD_DAYS
+  | typeof SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS
   | typeof SETTING_CONTRACT_EXPIRING_SOON
   | (typeof MAIL_SETTING_KEYS)[number]
   | (typeof BRAND_SETTING_KEYS)[number]
@@ -426,6 +448,8 @@ export function mailSmtpFromValueMap(
     email: String(map[SETTING_MAIL_SENDING_EMAIL] ?? '').trim() || fallback.email,
     password: String(map[SETTING_MAIL_SENDING_EMAIL_PASSWORD] ?? ''),
     fromName: String(map[SETTING_MAIL_SENDING_FROM_NAME] ?? '').trim() || fallback.fromName,
+    fromNameEn:
+      String(map[SETTING_MAIL_SENDING_FROM_NAME_EN] ?? '').trim() || fallback.fromNameEn,
   }
 }
 
@@ -465,8 +489,14 @@ export const MAIL_SETTING_META: Record<
   },
   [SETTING_MAIL_SENDING_FROM_NAME]: {
     label: '系统发信显示名',
-    remark: '收件箱中显示的发件人名称',
+    remark: '收件箱中显示的发件人名称（中文／默认）',
     sortOrder: 35,
     defaultValue: DEFAULT_MAIL_SMTP.fromName,
+  },
+  [SETTING_MAIL_SENDING_FROM_NAME_EN]: {
+    label: '系统发信显示名（英文）',
+    remark: '邮件模板为英文时收件箱显示的发件人名称；空则回退中文显示名',
+    sortOrder: 36,
+    defaultValue: DEFAULT_MAIL_SMTP.fromNameEn,
   },
 }

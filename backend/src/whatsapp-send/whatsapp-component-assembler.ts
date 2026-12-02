@@ -30,7 +30,7 @@ function req(ctx: WhatsappSendContext, key: string, kind: string): string {
   if (kind === 'body' && BODY_TEXT_FALLBACK[key] != null) {
     return BODY_TEXT_FALLBACK[key]
   }
-  throw new BadRequestException(`发送上下文缺少${kind}字段：${key}`)
+  throw new BadRequestException(`發送上下文缺少${kind}欄位：${key}`)
 }
 
 /** 按模板配方从业务上下文组装 YCloud template.components */

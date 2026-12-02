@@ -63,7 +63,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   { module: 'numberingRules', moduleName: '自動編號', sortOrder: 250, defaultGrant: false },
   { module: 'systemSettings', moduleName: '系統設置', sortOrder: 255, defaultGrant: false },
   { module: 'scheduledJobs', moduleName: '自動任務', sortOrder: 256, defaultGrant: false },
-  { module: 'whatsappSendLogs', moduleName: 'WhatsApp 發送記錄', sortOrder: 257, defaultGrant: false },
+  { module: 'whatsappSendLogs', moduleName: '發送記錄', sortOrder: 257, defaultGrant: false },
   { module: 'users', moduleName: '用戶', sortOrder: 260, defaultGrant: false },
   { module: 'roles', moduleName: '角色', sortOrder: 270, defaultGrant: false },
   { module: 'menus', moduleName: '菜單', sortOrder: 280, defaultGrant: false },

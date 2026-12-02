@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { BuildingAccessService } from '../building-access/building-access.service';
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service';
 import {
+  BatchUpdateCustomersDto,
   CreateCustomerDto,
   ImportCustomersDto,
   NestedOccupantDto,
@@ -741,6 +742,64 @@ export class CustomersService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id));
+  }
+
+  /** 批量修改客户字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */
+  async batchUpdate(dto: BatchUpdateCustomersDto, actor = '') {
+    const ids = [...new Set((dto.ids || []).map((id) => s(id)).filter(Boolean))];
+    if (!ids.length) {
+      throw new BadRequestException('请至少选择一个客户');
+    }
+
+    const data: Prisma.CustomerUncheckedUpdateManyInput = {};
+    if (dto.name !== undefined) data.name = s(dto.name);
+    if (dto.status !== undefined) data.status = s(dto.status);
+    if (dto.companyNameZh !== undefined) data.companyNameZh = s(dto.companyNameZh);
+    if (dto.companyNameEn !== undefined) data.companyNameEn = s(dto.companyNameEn);
+    if (dto.businessRegNo !== undefined) data.businessRegNo = s(dto.businessRegNo);
+    if (dto.businessNature !== undefined) data.businessNature = s(dto.businessNature);
+    if (dto.remark !== undefined) data.remark = s(dto.remark);
+    if (dto.source !== undefined) data.source = s(dto.source);
+
+    if (dto.accountManagerId !== undefined) {
+      const raw = s(dto.accountManagerId);
+      if (!raw) {
+        data.accountManagerId = null;
+      } else {
+        data.accountManagerId = await this.assertAccountManager(raw);
+      }
+    }
+
+    if (dto.buildingId !== undefined) {
+      const raw = s(dto.buildingId);
+      if (!raw) {
+        data.buildingId = null;
+      } else {
+        const building = await this.prisma.building.findUnique({
+          where: { id: raw },
+          select: { id: true },
+        });
+        if (!building) throw new BadRequestException('大厦不存在');
+        data.buildingId = raw;
+      }
+    }
+
+    if (dto.agreementTemplateId !== undefined) {
+      data.agreementTemplateId =
+        (await this.assertAgreementTemplate(dto.agreementTemplateId)) ?? null;
+    }
+
+    const businessKeys = Object.keys(data);
+    if (!businessKeys.length) {
+      throw new BadRequestException('请至少指定一个要修改的字段');
+    }
+    if (actor) data.updatedById = actor;
+
+    const where: Prisma.CustomerWhereInput = { id: { in: ids } };
+    await this.access.constrain(where, 'customer');
+
+    const result = await this.prisma.customer.updateMany({ where, data });
+    return { updated: result.count, requested: ids.length };
   }
 
   /** 批量导入：有编号则按编号 upsert；无编号则自动生成后新建 */

@@ -5,8 +5,8 @@ import { whatsappTemplateCategoryTone } from '@/constants/statusBadges'
 
 export type BoundWhatsappTemplate = {
   id: string
-  label: string
-  templateName: string
+  name: string
+  code: string
   categoryLabel: string
   categoryCode?: string
   categoryBadgeTone?: string | null
@@ -25,9 +25,9 @@ function categoryTone(tpl: BoundWhatsappTemplate) {
 }
 
 function showTemplateCode(tpl: BoundWhatsappTemplate) {
-  const name = String(tpl.templateName || '').trim()
-  const label = String(tpl.label || '').trim()
-  return Boolean(name && name !== label)
+  const code = String(tpl.code || '').trim()
+  const name = String(tpl.name || '').trim()
+  return Boolean(code && code !== name)
 }
 </script>
 
@@ -40,12 +40,12 @@ function showTemplateCode(tpl: BoundWhatsappTemplate) {
       :class="{ 'is-inactive': tpl.active === false }"
     >
       <StatusBadge :tone="categoryTone(tpl)" :label="tpl.categoryLabel" />
-      <span class="wa-bound-row__label" :title="tpl.label">{{ tpl.label }}</span>
+      <span class="wa-bound-row__label" :title="tpl.name">{{ tpl.name }}</span>
       <code
         v-if="showTemplateCode(tpl)"
         class="wa-bound-row__code"
-        :title="tpl.templateName"
-      >{{ tpl.templateName }}</code>
+        :title="tpl.code"
+      >{{ tpl.code }}</code>
       <span v-if="tpl.active === false" class="wa-bound-row__off">
         {{ t('user.status.disabled') }}
       </span>

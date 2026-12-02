@@ -5,11 +5,12 @@ import { CustomersController } from './customers.controller';
 import { CustomersService } from './customers.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
+import { SuperAdminGuard } from '../auth/super-admin.guard';
 
 @Module({
   imports: [AuthModule, NumberingRulesModule],
   controllers: [CustomersController],
-  providers: [CustomersService, JwtAuthGuard, RolesGuard],
+  providers: [CustomersService, JwtAuthGuard, RolesGuard, SuperAdminGuard],
   exports: [CustomersService],
 })
 export class CustomersModule {}

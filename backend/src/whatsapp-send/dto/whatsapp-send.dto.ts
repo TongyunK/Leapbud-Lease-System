@@ -78,6 +78,13 @@ export class SendWhatsappTemplateDto {
   @IsString()
   externalId?: string
 
+  @ApiPropertyOptional({
+    description: '界面／请求语言（选型：优先匹配语言的发送模板；无则回退 zh_HK）',
+  })
+  @IsOptional()
+  @IsString()
+  locale?: string
+
   @ApiPropertyOptional({ description: '发送流水业务关联／快照', type: WhatsappSendMetaDto })
   @IsOptional()
   @ValidateNested()
@@ -123,10 +130,10 @@ export class ImportWhatsappSendLogItemDto {
   @IsString()
   status?: string
 
-  @ApiPropertyOptional({ description: '模板名称' })
+  @ApiPropertyOptional({ description: '模板编码' })
   @IsOptional()
   @IsString()
-  templateName?: string
+  templateCode?: string
 
   @ApiPropertyOptional({ description: '分类编码' })
   @IsOptional()

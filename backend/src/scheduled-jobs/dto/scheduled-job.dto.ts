@@ -28,6 +28,14 @@ export class ScheduledJobTaskParamsDto {
   @Max(90)
   rentInvoiceLeadDays?: number
 
+  /** 收款期限相对缴费期起日偏移天数 0–90 */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  paymentDueOffsetDays?: number
+
   /** 收款期限前催缴天数（不含收款日）1–30 */
   @IsOptional()
   @Type(() => Number)

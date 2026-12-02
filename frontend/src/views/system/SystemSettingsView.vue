@@ -21,6 +21,7 @@ import {
 import { uploadAttachmentApi } from '@/api/uploads'
 import AttachmentImageViewer from '@/components/AttachmentImageViewer.vue'
 import WhatsappSettingsPanel from '@/components/WhatsappSettingsPanel.vue'
+import MailSettingsPanel from '@/components/MailSettingsPanel.vue'
 import { useBrandingStore, DEFAULT_BRANDING } from '@/stores/branding'
 import { isHexColor } from '@/utils/brandTheme'
 import { probeImageHasTransparency } from '@/utils/logoFrame'
@@ -29,6 +30,7 @@ import type { BrandingConfig, MailSmtpConfig, WhatsappApiConfig } from '@/types/
 
 type SettingsSectionId = 'branding' | 'mail' | 'login' | 'whatsapp'
 type WhatsappMainTab = 'connect' | 'numbers' | 'categories' | 'templates'
+type MailMainTab = 'smtp' | 'templates'
 
 const PASSWORD_MASK = '********'
 const DEFAULT_LOGO = '/leapbud_logo.png'
@@ -45,6 +47,7 @@ const uploadingLogo = ref(false)
 const dirty = ref(false)
 const whatsappConnectDirty = ref(false)
 const whatsappMainTab = ref<WhatsappMainTab>('connect')
+const mailMainTab = ref<MailMainTab>('smtp')
 const activeSection = ref<SettingsSectionId>('branding')
 const logoInputRef = ref<HTMLInputElement | null>(null)
 const logoPreviewVisible = ref(false)
@@ -61,6 +64,7 @@ const defaultMail = (): MailSmtpConfig => ({
   email: 'rentalsystem@wisesystemtech.com',
   password: '',
   fromName: 'Leapbud 租賃系統',
+  fromNameEn: 'Leapbud Lease System',
   hasPassword: false,
 })
 
@@ -126,9 +130,14 @@ const sections = computed(() => [
 const whatsappConnectTabActive = computed(
   () => activeSection.value === 'whatsapp' && whatsappMainTab.value === 'connect',
 )
-const showSettingsFooter = computed(
-  () => activeSection.value !== 'whatsapp' || whatsappConnectTabActive.value,
+const mailSmtpTabActive = computed(
+  () => activeSection.value === 'mail' && mailMainTab.value === 'smtp',
 )
+const showSettingsFooter = computed(() => {
+  if (activeSection.value === 'whatsapp') return whatsappConnectTabActive.value
+  if (activeSection.value === 'mail') return mailSmtpTabActive.value
+  return true
+})
 const footerDirty = computed(() => {
   if (whatsappConnectTabActive.value) return whatsappConnectDirty.value
   return dirty.value
@@ -140,6 +149,10 @@ const footerSaving = computed(() => {
 
 function onWhatsappTabChange(tab: WhatsappMainTab) {
   whatsappMainTab.value = tab
+}
+
+function onMailTabChange(tab: MailMainTab) {
+  mailMainTab.value = tab
 }
 
 const logoPreviewUrl = computed(
@@ -173,6 +186,7 @@ function mailEqual(a: MailSmtpConfig, b: MailSmtpConfig) {
     a.secure === b.secure &&
     a.email === b.email &&
     a.fromName === b.fromName &&
+    (a.fromNameEn || '') === (b.fromNameEn || '') &&
     a.password === b.password
   )
 }
@@ -182,7 +196,8 @@ function brandingEqual(a: BrandingConfig, b: BrandingConfig) {
     (a.logoKey || '') === (b.logoKey || '') &&
     (a.themeColor || '').toLowerCase() === (b.themeColor || '').toLowerCase() &&
     (a.title || '') === (b.title || '') &&
-    (a.subtitle || '') === (b.subtitle || '')
+    (a.subtitle || '') === (b.subtitle || '') &&
+    (a.subtitleEn || '') === (b.subtitleEn || '')
   )
 }
 
@@ -205,6 +220,7 @@ function applyMail(src: MailSmtpConfig): MailSmtpConfig {
     // 管理端回传明文，便于管理员点小眼睛核对
     password: String(src.password || ''),
     fromName: src.fromName || '',
+    fromNameEn: src.fromNameEn || '',
     hasPassword: !!src.hasPassword,
   }
 }
@@ -217,6 +233,7 @@ function applyBranding(src: BrandingConfig | null | undefined): BrandingConfig {
     themeColor: String(base.themeColor || DEFAULT_BRANDING.themeColor),
     title: String(base.title || DEFAULT_BRANDING.title),
     subtitle: String(base.subtitle || DEFAULT_BRANDING.subtitle),
+    subtitleEn: String(base.subtitleEn || DEFAULT_BRANDING.subtitleEn),
   }
 }
 
@@ -464,6 +481,7 @@ async function save() {
   const themeColor = String(form.branding.themeColor || '').trim()
   const title = String(form.branding.title || '').trim()
   const subtitle = String(form.branding.subtitle || '').trim()
+  const subtitleEn = String(form.branding.subtitleEn || '').trim()
   if (!isHexColor(themeColor)) {
     await ElMessageBox.alert(t('systemSettings.themeColorInvalid'), t('common.tip'), {
       type: 'warning',
@@ -492,12 +510,14 @@ async function save() {
         // 空 / 掩码 → 不改库内密码；仅提交用户新输入的明文
         password: !pwd.trim() || pwd === PASSWORD_MASK ? undefined : pwd,
         fromName: form.mailSmtp.fromName.trim(),
+        fromNameEn: form.mailSmtp.fromNameEn.trim(),
       },
       branding: {
         logoKey: form.branding.logoKey || '',
         themeColor: themeColor.toLowerCase(),
         title,
         subtitle,
+        subtitleEn,
       },
     })
     form.rentInvoiceLeadDays = data.rentInvoiceLeadDays
@@ -550,7 +570,10 @@ onMounted(() => {
     <div class="system-settings__main">
       <div
         class="system-settings__canvas"
-        :class="{ 'system-settings__canvas--fill': activeSection === 'whatsapp' }"
+        :class="{
+          'system-settings__canvas--fill':
+            activeSection === 'whatsapp' || activeSection === 'mail',
+        }"
       >
         <el-form label-position="top" class="system-settings__form" @submit.prevent>
           <section v-if="activeSection === 'branding'" class="settings-card">
@@ -689,6 +712,26 @@ onMounted(() => {
                     @input="markDirty"
                   />
                 </div>
+
+                <div class="field-block">
+                  <label class="field-block__label" for="ss-brand-subtitle-en">
+                    <span>{{ t('systemSettings.fields.brandSubtitleEn') }}</span>
+                    <el-tooltip
+                      :content="t('systemSettings.hints.brandSubtitleEn')"
+                      placement="top"
+                      :fallback-placements="['top', 'left', 'right']"
+                    >
+                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </label>
+                  <el-input
+                    id="ss-brand-subtitle-en"
+                    v-model="form.branding.subtitleEn"
+                    :disabled="!perms.update"
+                    maxlength="120"
+                    @input="markDirty"
+                  />
+                </div>
               </div>
             </div>
           </section>
@@ -817,130 +860,154 @@ onMounted(() => {
               </div>
             </header>
 
-            <div class="settings-card__body">
-              <div class="field-grid">
-                <div class="field-block">
-                  <label class="field-block__label" for="ss-mail-host">
-                    <span>{{ t('systemSettings.fields.mailHost') }}</span>
-                    <el-tooltip
-                      :content="t('systemSettings.hints.mailHost')"
-                      placement="top"
-                      :fallback-placements="['top', 'left', 'right']"
-                    >
-                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                  </label>
-                  <el-input
-                    id="ss-mail-host"
-                    v-model="form.mailSmtp.host"
-                    :disabled="!perms.update"
-                    maxlength="200"
-                    @input="markDirty"
-                  />
-                </div>
-
-                <div class="field-block">
-                  <label class="field-block__label" for="ss-mail-port">
-                    <span>{{ t('systemSettings.fields.mailPort') }}</span>
-                    <el-tooltip
-                      :content="t('systemSettings.hints.mailPort')"
-                      placement="top"
-                      :fallback-placements="['top', 'left', 'right']"
-                    >
-                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                  </label>
-                  <div class="field-block__control field-block__control--port">
-                    <el-input-number
-                      id="ss-mail-port"
-                      v-model="form.mailSmtp.port"
-                      class="settings-num settings-num--port"
-                      size="large"
-                      :min="1"
-                      :max="65535"
-                      :step="1"
-                      :disabled="!perms.update"
-                      controls-position="right"
-                      @change="markDirty"
-                    />
-                    <div class="ssl-toggle">
-                      <el-switch
-                        v-model="form.mailSmtp.secure"
+            <div class="settings-card__body settings-card__body--fill">
+              <MailSettingsPanel @tab-change="onMailTabChange">
+                <template #smtp>
+                  <div class="field-grid">
+                    <div class="field-block">
+                      <label class="field-block__label" for="ss-mail-host">
+                        <span>{{ t('systemSettings.fields.mailHost') }}</span>
+                        <el-tooltip
+                          :content="t('systemSettings.hints.mailHost')"
+                          placement="top"
+                          :fallback-placements="['top', 'left', 'right']"
+                        >
+                          <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </label>
+                      <el-input
+                        id="ss-mail-host"
+                        v-model="form.mailSmtp.host"
                         :disabled="!perms.update"
-                        @change="markDirty"
+                        maxlength="200"
+                        @input="markDirty"
                       />
-                      <span class="ssl-toggle__text">{{ t('systemSettings.fields.mailSecure') }}</span>
+                    </div>
+
+                    <div class="field-block">
+                      <label class="field-block__label" for="ss-mail-port">
+                        <span>{{ t('systemSettings.fields.mailPort') }}</span>
+                        <el-tooltip
+                          :content="t('systemSettings.hints.mailPort')"
+                          placement="top"
+                          :fallback-placements="['top', 'left', 'right']"
+                        >
+                          <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </label>
+                      <div class="field-block__control field-block__control--port">
+                        <el-input-number
+                          id="ss-mail-port"
+                          v-model="form.mailSmtp.port"
+                          class="settings-num settings-num--port"
+                          size="large"
+                          :min="1"
+                          :max="65535"
+                          :step="1"
+                          :disabled="!perms.update"
+                          controls-position="right"
+                          @change="markDirty"
+                        />
+                        <div class="ssl-toggle">
+                          <el-switch
+                            v-model="form.mailSmtp.secure"
+                            :disabled="!perms.update"
+                            @change="markDirty"
+                          />
+                          <span class="ssl-toggle__text">{{ t('systemSettings.fields.mailSecure') }}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="field-block">
+                      <label class="field-block__label" for="ss-mail-from-name">
+                        <span>{{ t('systemSettings.fields.mailFromName') }}</span>
+                        <el-tooltip
+                          :content="t('systemSettings.hints.mailFromName')"
+                          placement="top"
+                          :fallback-placements="['top', 'left', 'right']"
+                        >
+                          <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </label>
+                      <el-input
+                        id="ss-mail-from-name"
+                        v-model="form.mailSmtp.fromName"
+                        :disabled="!perms.update"
+                        maxlength="120"
+                        @input="markDirty"
+                      />
+                    </div>
+
+                    <div class="field-block">
+                      <label class="field-block__label" for="ss-mail-from-name-en">
+                        <span>{{ t('systemSettings.fields.mailFromNameEn') }}</span>
+                        <el-tooltip
+                          :content="t('systemSettings.hints.mailFromNameEn')"
+                          placement="top"
+                          :fallback-placements="['top', 'left', 'right']"
+                        >
+                          <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </label>
+                      <el-input
+                        id="ss-mail-from-name-en"
+                        v-model="form.mailSmtp.fromNameEn"
+                        :disabled="!perms.update"
+                        maxlength="120"
+                        @input="markDirty"
+                      />
+                    </div>
+
+                    <div class="field-block">
+                      <label class="field-block__label" for="ss-mail-email">
+                        <span>{{ t('systemSettings.fields.mailEmail') }}</span>
+                        <el-tooltip
+                          :content="t('systemSettings.hints.mailEmail')"
+                          placement="top"
+                          :fallback-placements="['top', 'left', 'right']"
+                        >
+                          <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </label>
+                      <el-input
+                        id="ss-mail-email"
+                        v-model="form.mailSmtp.email"
+                        :disabled="!perms.update"
+                        maxlength="200"
+                        @input="markDirty"
+                      />
+                    </div>
+
+                    <div class="field-block">
+                      <label class="field-block__label" for="ss-mail-password">
+                        <span>{{ t('systemSettings.fields.mailPassword') }}</span>
+                        <el-tooltip
+                          :content="t('systemSettings.hints.mailPassword')"
+                          placement="top"
+                          :fallback-placements="['top', 'left', 'right']"
+                        >
+                          <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                        </el-tooltip>
+                      </label>
+                      <el-input
+                        id="ss-mail-password"
+                        v-model="form.mailSmtp.password"
+                        type="password"
+                        show-password
+                        :disabled="!perms.update"
+                        maxlength="200"
+                        :placeholder="
+                          form.mailSmtp.hasPassword
+                            ? t('systemSettings.mailPasswordKeep')
+                            : t('systemSettings.mailPasswordPlaceholder')
+                        "
+                        @input="markDirty"
+                      />
                     </div>
                   </div>
-                </div>
-
-                <div class="field-block">
-                  <label class="field-block__label" for="ss-mail-from-name">
-                    <span>{{ t('systemSettings.fields.mailFromName') }}</span>
-                    <el-tooltip
-                      :content="t('systemSettings.hints.mailFromName')"
-                      placement="top"
-                      :fallback-placements="['top', 'left', 'right']"
-                    >
-                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                  </label>
-                  <el-input
-                    id="ss-mail-from-name"
-                    v-model="form.mailSmtp.fromName"
-                    :disabled="!perms.update"
-                    maxlength="120"
-                    @input="markDirty"
-                  />
-                </div>
-
-                <div class="field-block">
-                  <label class="field-block__label" for="ss-mail-email">
-                    <span>{{ t('systemSettings.fields.mailEmail') }}</span>
-                    <el-tooltip
-                      :content="t('systemSettings.hints.mailEmail')"
-                      placement="top"
-                      :fallback-placements="['top', 'left', 'right']"
-                    >
-                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                  </label>
-                  <el-input
-                    id="ss-mail-email"
-                    v-model="form.mailSmtp.email"
-                    :disabled="!perms.update"
-                    maxlength="200"
-                    @input="markDirty"
-                  />
-                </div>
-
-                <div class="field-block">
-                  <label class="field-block__label" for="ss-mail-password">
-                    <span>{{ t('systemSettings.fields.mailPassword') }}</span>
-                    <el-tooltip
-                      :content="t('systemSettings.hints.mailPassword')"
-                      placement="top"
-                      :fallback-placements="['top', 'left', 'right']"
-                    >
-                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
-                    </el-tooltip>
-                  </label>
-                  <el-input
-                    id="ss-mail-password"
-                    v-model="form.mailSmtp.password"
-                    type="password"
-                    show-password
-                    :disabled="!perms.update"
-                    maxlength="200"
-                    :placeholder="
-                      form.mailSmtp.hasPassword
-                        ? t('systemSettings.mailPasswordKeep')
-                        : t('systemSettings.mailPasswordPlaceholder')
-                    "
-                    @input="markDirty"
-                  />
-                </div>
-              </div>
+                </template>
+              </MailSettingsPanel>
             </div>
           </section>
 

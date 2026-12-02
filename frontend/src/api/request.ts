@@ -4,6 +4,7 @@ import { useUserStore } from '@/stores/user'
 import { BUILDING_SCOPE_KEY } from '@/stores/buildingScope'
 import { useStatusStore } from '@/stores/status'
 import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
+import { LOCALE_KEY, type AppLocale } from '@/i18n'
 import router from '@/router'
 
 const BUILDING_SCOPED_PREFIXES = [
@@ -39,6 +40,9 @@ request.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (userStore.token) {
     config.headers.Authorization = `Bearer ${userStore.token}`
   }
+  const saved = localStorage.getItem(LOCALE_KEY)
+  const appLocale: AppLocale = saved === 'en' ? 'en' : 'zh-TW'
+  config.headers['X-App-Locale'] = appLocale
   const method = (config.method || 'get').toLowerCase()
   const path = (config.url || '').split('?')[0] || ''
   const scoped = BUILDING_SCOPED_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
