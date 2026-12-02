@@ -1765,8 +1765,12 @@ export class ContractsService {
           await this.replaceContractLoanItems(tx, created.id, loanItems, actorId);
         }
         await this.syncRoomFromContract(tx, roomId, contractCode, status, actorId);
-        // 创建即幂等生成按金发票 + 首个缴费周期租金发票（及对应应收）；后续期须「租賃中」才由日任务开票
+        // 创建即幂等生成按金发票 + 首个缴费周期租金发票（及对应应收）；后续期须「租賃中」才由日任务／开单补开
         await this.invoiceAuto.ensureInitialInvoicesOnIssue(created.id, actorId, tx);
+        if (issueNow) {
+          // 直接开单：补开已到期／已进提前窗的未开租金周期
+          await this.invoiceAuto.catchUpPastDueRentInvoices(created.id, actorId, tx);
+        }
         const createdBooking =
           numOrNull(dto.bookingDeposit) != null
             ? Number(numOrNull(dto.bookingDeposit))
@@ -1855,6 +1859,8 @@ export class ContractsService {
         tx,
       );
       await this.invoiceAuto.ensureInitialInvoicesOnIssue(existing.id, actorId, tx);
+      // 开单后补开：已到期／已进提前窗的未开租金周期（幂等）
+      await this.invoiceAuto.catchUpPastDueRentInvoices(existing.id, actorId, tx);
       await this.customerRequirements.recomputeStatusFromContracts(
         existing.requirementId,
         actorId,
@@ -2063,6 +2069,13 @@ export class ContractsService {
           await this.invoiceAuto.ensureInitialInvoicesOnIssue(after.id, actorId, tx);
           // 未收款的自动按金／首期租金发票随合约金额重算，并写变更记录
           await this.invoiceAuto.syncAutoInvoicesFromContract(after.id, actorId, tx);
+          const becameLeased =
+            this.canonicalStatus(after.status) === '租賃中' &&
+            this.canonicalStatus(existing.status) !== '租賃中';
+          if (issueNow || becameLeased) {
+            // 开单／转为租賃中：补开已到期／已进提前窗的未开租金周期
+            await this.invoiceAuto.catchUpPastDueRentInvoices(after.id, actorId, tx);
+          }
           const afterBooking =
             after.bookingDeposit == null ? 0 : Number(after.bookingDeposit.toString());
           if (issueNow || afterBooking > 0.009) {

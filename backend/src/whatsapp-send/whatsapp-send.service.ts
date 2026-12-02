@@ -165,25 +165,24 @@ export class WhatsappSendService {
     const externalId = s(dto.externalId)
     const meta = dto.meta || {}
     const attachment = s(dto.context?.documentUrl)
-    const content = JSON.stringify({
-      template: template.code,
-      language: languageCode,
-      components,
-      context: dto.context || {},
-    })
+    // 与 YCloud POST body 同构，方便从详情复制到 Postman 重测
+    const contentPayload = {
+      from: fromNumber,
+      to,
+      type: 'template' as const,
+      template: {
+        name: template.code,
+        language: { code: languageCode },
+        ...(components.length ? { components } : {}),
+      },
+    }
+    const content = JSON.stringify(contentPayload)
     const sendType = s(meta.sendType) || s(cat?.label) || categoryCode
     const customerName = s(meta.customerName) || s(dto.context?.customerName)
 
     const requestSummary = {
-      from: fromNumber,
-      to,
-      type: 'template',
-      template: {
-        name: template.code,
-        language: { code: languageCode },
-        components,
-      },
-      externalId: externalId || undefined,
+      ...contentPayload,
+      ...(externalId ? { externalId } : {}),
       sendMode,
     }
 

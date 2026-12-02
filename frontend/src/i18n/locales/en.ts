@@ -1998,12 +1998,14 @@ export default {
     openOrderAttachmentRequired: 'Please upload the signed tenancy document',
     openOrderOnlySigning: 'Only contracts in Signing status can be issued',
     openOrderStatusNotAllowed: 'This action is not available for the current status',
-    openOrderDone: 'Issued; status is now Leasing',
+    openOrderDone:
+      'Issued; status is now Leasing. Past-due rent periods without invoices were backfilled (if any).',
     issueNow: 'Issue now',
     issueNowHint:
-      'Saving creates the deposit and first-period rent invoices. Upload the signed document and issue to move to Leasing so later periods can be auto-invoiced.',
+      'Saving creates the deposit and first-period rent invoices. Issuing moves the contract to Leasing and backfills past-due / in-lead-window rent periods; later periods still rely on the daily job.',
     issueNowNeedAttachment: 'Upload the signed tenancy document before issuing',
-    issueNowDone: 'Issued; status is now Leasing',
+    issueNowDone:
+      'Issued; status is now Leasing. Past-due rent periods without invoices were backfilled (if any).',
     issueBlockedChip: 'Need issue {n}',
     issueBlockedChipTip:
       'All urgent need-issue contracts in scope (not limited by pagination) — click for details',
@@ -2018,7 +2020,7 @@ export default {
       '2nd billing period starts {date} (within the {days}-day lead window). Issue first, or that period will not be auto-invoiced.',
     issueBlockedFormTitle: 'Not issued yet — later periods will not auto-invoice',
     issueBlockedFormBody:
-      'The 2nd billing period starts on {date} and is within the {days}-day lead window. Upload the signed document and issue (status → Leasing), or the daily job will not create invoices for the 2nd period onward.',
+      'The 2nd billing period starts on {date} and is within the {days}-day lead window. Upload the signed document and issue (status → Leasing); issuing backfills past-due periods, and later ones still follow the daily job.',
     receivePayment: 'Collect',
     receivePaymentRecords: 'Collection records',
     receivePaymentTitle: 'Contract collection',
@@ -3105,8 +3107,8 @@ export default {
     resendInvoiceSuccess: 'Sent to {to}',
     resendInvoiceFailed: 'Send failed',
     resendInvoiceCancelledBlocked: 'Cancelled invoices cannot be sent',
-    sendChannelLeadSingle: 'Send invoice “{code}” to customer “{customer}”. Choose channel(s):',
-    sendChannelLeadBatch: 'Batch send {n} selected invoice(s). Choose channel(s):',
+    sendChannelLeadSingle: 'Send invoice “{code}” to customer “{customer}”.',
+    sendChannelLeadBatch: 'Batch send {n} selected invoice(s).',
     sendChannelWa: 'WhatsApp sent to {to}',
     sendChannelEmailOk: 'Email sent to {to}',
     sendChannelWaFail: 'WhatsApp failed: {msg}',

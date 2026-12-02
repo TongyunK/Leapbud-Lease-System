@@ -118,6 +118,66 @@ export class InvoiceAutoService {
   }
 
   /**
+   * 开单后补开：已开始（periodStart ≤ today）或已进入日任务提前窗、且尚未有自动租金发票的缴费周期。
+   * 更远的未来周期仍交给日任务。幂等，可安全多次调用。
+   */
+  async catchUpPastDueRentInvoices(
+    contractId: string,
+    actorId?: string | null,
+    tx?: Prisma.TransactionClient,
+    opts?: { today?: Date; paymentDueOffsetDays?: number; leadDays?: number },
+  ): Promise<{ created: number; invoiceIds: string[] }> {
+    const db = tx ?? this.prisma
+    const today = opts?.today ?? utcToday()
+    const paymentDueOffsetDays =
+      opts?.paymentDueOffsetDays != null && Number.isFinite(Number(opts.paymentDueOffsetDays))
+        ? clampPaymentDueOffsetDays(opts.paymentDueOffsetDays)
+        : await this.systemSettings.getRentPaymentDueOffsetDays()
+    const leadDays =
+      opts?.leadDays != null && Number.isFinite(Number(opts.leadDays))
+        ? Math.min(90, Math.max(1, Math.trunc(Number(opts.leadDays))))
+        : await this.systemSettings.getRentInvoiceLeadDays()
+
+    const contract = await this.loadContractForBilling(contractId, db)
+    if (!contract?.startDate || !contract.endDate) {
+      return { created: 0, invoiceIds: [] }
+    }
+
+    const months = parsePaymentCycleMonths(contract.paymentCycle)
+    const billingStart = rentBillingStartDate(contract.startDate, contract.periods || [])
+    const periods = listBillingPeriods(billingStart, contract.endDate, months)
+
+    let created = 0
+    const invoiceIds: string[] = []
+    for (const p of periods) {
+      const started = p.start.getTime() <= today.getTime()
+      const inLead = isWithinLeadWindow(p.start, today, leadDays)
+      if (!started && !inLead) continue
+
+      const before = await db.invoice.findFirst({
+        where: {
+          contractId,
+          billingKind: BILLING_KIND_AUTO,
+          invoiceType: INVOICE_TYPE_CHARGING_PERIOD,
+          periodStart: p.start,
+          status: { not: '已取消' },
+        },
+        select: { id: true },
+      })
+      if (before) continue
+
+      const id = await this.ensureRentInvoiceForPeriod(contractId, p.start, p.end, actorId, db, {
+        paymentDueOffsetDays,
+      })
+      if (id) {
+        created += 1
+        invoiceIds.push(id)
+      }
+    }
+    return { created, invoiceIds }
+  }
+
+  /**
    * 合约保存后：按当前合约重算未收款的自动「按金」与「首期租金」发票明细／金额／应收，并写变更记录。
    * 若对应发票已有收款／分摊，而金额或明细将变化 → 抛错阻断，避免账实不符。
    */
