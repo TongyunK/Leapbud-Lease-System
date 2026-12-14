@@ -7,9 +7,12 @@ import {
   IsArray,
   ArrayMaxSize,
   ArrayNotEmpty,
+  IsIn,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+
+const NOTIFY_CHANNEL_VALUES = ['email', 'sms', 'whatsapp'] as const
 
 /** 客户表单内嵌的使用者（主要联络人） */
 export class NestedOccupantDto {
@@ -48,6 +51,16 @@ export class NestedOccupantDto {
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({
+    description: '通知接收方式：email / sms / whatsapp（可多选）',
+    isArray: true,
+    enum: NOTIFY_CHANNEL_VALUES,
+  })
+  @IsOptional()
+  @IsArray()
+  @IsIn(NOTIFY_CHANNEL_VALUES, { each: true })
+  notifyChannels?: Array<(typeof NOTIFY_CHANNEL_VALUES)[number]>;
 
   @ApiPropertyOptional()
   @IsOptional()

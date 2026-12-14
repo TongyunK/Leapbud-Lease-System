@@ -33,6 +33,7 @@ import {
   normalizeOccupancyMode,
   normalizeSplitLabels,
 } from '../common/room-lease'
+import { recomputeCustomerStatusFromLatestContract } from '../common/customer-contract-status'
 import {
   calcRoomDepositPaidNet,
   isRoomDepositInvoiceType,
@@ -396,6 +397,7 @@ export class ContractRenewalService {
         })
 
         await this.syncRoomStatus(tx, source.roomId, actor)
+        await recomputeCustomerStatusFromLatestContract(tx, source.customerId, actor)
 
         return created.id
       })

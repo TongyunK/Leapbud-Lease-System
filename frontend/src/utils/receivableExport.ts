@@ -8,9 +8,10 @@ export const RECEIVABLE_IO_FIELD_KEYS = [
   'invoiceDate',
   'paymentDueDate',
   'invoiceAmount',
-  'receivedAmount',
   'receivableAmount',
+  'receivedAmount',
   'refundedAmount',
+  'netReceived',
   'relatedReceiptRef',
   'depositRefundCode',
   'remark',
@@ -38,6 +39,7 @@ const HEADER_ALIASES: Record<ReceivableIoFieldKey, string[]> = {
   receivedAmount: ['已收金額', '已收金额'],
   refundedAmount: ['已退金額', '已退金额'],
   receivableAmount: ['應收金額', '应收金额'],
+  netReceived: ['淨額', '净额', 'Net amount'],
   relatedReceiptRef: ['收款記錄', '收款记录'],
   depositRefundCode: ['按金退還編號', '按金退还编号', '按金退還記錄', '按金退还记录'],
   remark: ['備註', '备注'],
@@ -58,9 +60,16 @@ export function receivableToIoRow(
     [h('invoiceDate')]: row.invoiceDate || '',
     [h('paymentDueDate')]: row.paymentDueDate || '',
     [h('invoiceAmount')]: row.invoiceAmount ?? '',
-    [h('receivedAmount')]: row.receivedAmount ?? '',
     [h('receivableAmount')]: row.receivableAmount ?? '',
+    [h('receivedAmount')]: row.receivedAmount ?? '',
     [h('refundedAmount')]: row.refundedAmount ?? '',
+    [h('netReceived')]: (() => {
+      const recv = Number(row.receivedAmount ?? 0)
+      const ref = Number(row.refundedAmount ?? 0)
+      const a = Number.isFinite(recv) ? recv : 0
+      const b = Number.isFinite(ref) ? ref : 0
+      return Math.round(Math.max(0, a - b) * 100) / 100
+    })(),
     [h('relatedReceiptRef')]: row.relatedReceiptRef || '',
     [h('depositRefundCode')]: row.depositRefundCode || '',
     [h('remark')]: row.remark || '',
@@ -81,9 +90,10 @@ export function receivableIoTemplateExampleRow(
     [h('invoiceDate')]: '2026-09-11',
     [h('paymentDueDate')]: '2026-09-25',
     [h('invoiceAmount')]: 10000,
-    [h('receivedAmount')]: 0,
     [h('receivableAmount')]: 10000,
+    [h('receivedAmount')]: 0,
     [h('refundedAmount')]: 0,
+    [h('netReceived')]: 0,
     [h('relatedReceiptRef')]: '',
     [h('depositRefundCode')]: '',
     [h('remark')]: '',

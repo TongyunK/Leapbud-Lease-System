@@ -1019,7 +1019,7 @@ async function onSubmit() {
                   v-model="form.monthlyRent"
                   :min="0"
                   :precision="2"
-                  :step="100"
+                  :step="10"
                   controls-position="right"
                   class="renew-dlg__num"
                 />

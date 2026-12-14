@@ -1,7 +1,7 @@
 import { computed, reactive } from 'vue'
 import { useUserStore } from '@/stores/user'
 
-/** 业务资源按钮权限（create / update / delete / import / batchDelete；个别模块另有 purge / unlock / otherSettings / whatsappTest / send） */
+/** 业务资源按钮权限（create / update / delete / import / batchDelete；个别模块另有 purge / unlock / otherSettings / whatsappTest / send / changePaymentCycle） */
 export function useResourcePermissions(resource: string) {
   const userStore = useUserStore()
 
@@ -17,6 +17,7 @@ export function useResourcePermissions(resource: string) {
     otherSettings: `${resource}:otherSettings`,
     whatsappTest: `${resource}:whatsappTest`,
     send: `${resource}:send`,
+    changePaymentCycle: `${resource}:changePaymentCycle`,
   } as const
 
   const create = computed(() => userStore.can(codes.create))
@@ -30,6 +31,7 @@ export function useResourcePermissions(resource: string) {
   const otherSettings = computed(() => userStore.can(codes.otherSettings))
   const whatsappTest = computed(() => userStore.can(codes.whatsappTest))
   const send = computed(() => userStore.can(codes.send))
+  const changePaymentCycle = computed(() => userStore.can(codes.changePaymentCycle))
   const anyWrite = computed(
     () =>
       create.value ||
@@ -42,7 +44,8 @@ export function useResourcePermissions(resource: string) {
       unlock.value ||
       otherSettings.value ||
       whatsappTest.value ||
-      send.value,
+      send.value ||
+      changePaymentCycle.value,
   )
   const canEditOrDelete = computed(() => update.value || remove.value || purge.value)
 
@@ -61,6 +64,7 @@ export function useResourcePermissions(resource: string) {
     otherSettings,
     whatsappTest,
     send,
+    changePaymentCycle,
     anyWrite,
     canEditOrDelete,
   })

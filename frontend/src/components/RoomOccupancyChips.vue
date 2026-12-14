@@ -83,7 +83,8 @@ const summary = computed(() => props.occupancy?.summary || 'idle')
 
 const slots = computed((): RoomOccupancySlot[] => {
   if (props.occupancy?.slots?.length) return props.occupancy.slots
-  if (props.leaseCapability !== 'flexible') return []
+  const cap = String(props.leaseCapability || '')
+  if (cap !== 'flexible' && cap !== 'part_only') return []
   return (props.splitLabels || []).map((label) => ({ label, occupied: false }))
 })
 

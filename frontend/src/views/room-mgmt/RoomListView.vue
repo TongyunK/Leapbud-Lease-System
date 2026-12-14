@@ -72,6 +72,12 @@ import {
 } from '@/utils/roomExport'
 import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
+import { OVERLAY_ABOVE_FEATURE_MENU_Z, useOverlayStackZ } from '@/composables/useOverlayStackZ'
+import type { ContractCreatePrefill } from '@/utils/contractCreatePrefill'
+
+const ContractListView = defineAsyncComponent(
+  () => import('@/views/contract-mgmt/ContractListView.vue'),
+)
 import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
@@ -84,7 +90,7 @@ import {
   measureTableColWidth,
   useTableColWidth,
 } from '@/composables/useTableColWidth'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Download, Plus, Search, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -94,10 +100,16 @@ const { t, locale } = useI18n()
 const userStore = useUserStore()
 const buildingScope = useBuildingScopeStore()
 const perms = useResourcePermissions('rooms')
+const contractPerms = useResourcePermissions('contracts')
+const { allocZ } = useOverlayStackZ()
+const contractCreateEmbedOpen = ref(false)
+const contractCreatePrefill = ref<ContractCreatePrefill | null>(null)
+const contractCreateZ = ref<number | undefined>(undefined)
 const { actionColW } = useActionColWidth()
 const listActionColWidth = computed(() =>
   actionColW([
     ACTION_COL_ICON,
+    contractPerms.create && t('contract.create'),
     perms.update && t('common.edit'),
     perms.delete && t('common.delete'),
   ]),
@@ -246,8 +258,18 @@ const roomTypeToneByLabel = computed(() => {
   return map
 })
 
-/** 状态列：闲置中 / 整租中 / 分租中 / 满租 */
+/** 状态列：闲置中 / 短租中 / 整租中 / 分租中 / 满租 */
 const fillStatusOptions: RoomFillStatus[] = ['idle', 'short', 'whole', 'partial', 'full']
+/** 租用情况列：与 RoomOccupancyChips 徽章一致 */
+type OccupancyKind = 'idle' | 'short' | 'signing' | 'leased' | 'terminating' | 'split'
+const occupancyKindOptions: OccupancyKind[] = [
+  'idle',
+  'short',
+  'signing',
+  'leased',
+  'terminating',
+  'split',
+]
 const {
   filters,
   setFilter,
@@ -270,6 +292,17 @@ const buildingFilterOptions = computed(() =>
 )
 const statusFilterOptions = computed(() =>
   fillStatusOptions.map((s) => ({ value: s, label: t(`room.fillStatus.${s}`) })),
+)
+const occupancyFilterOptions = computed(() =>
+  occupancyKindOptions.map((k) => ({
+    value: k,
+    label:
+      k === 'short'
+        ? t('room.occupancy.short')
+        : k === 'split'
+          ? t('room.occupancy.split')
+          : t(`room.status.${k}`),
+  })),
 )
 const roomCodeFilterOptions = computed(() => uniqueOptions(list.value, (r) => r.roomCode))
 const roomNameFilterOptions = computed(() => uniqueOptions(list.value, (r) => r.name))
@@ -307,12 +340,13 @@ function leaseCapabilityLabel(cap?: RoomLeaseCapability | string | null) {
  */
 const occupancyColMinWidth = computed(() => {
   void locale.value
-  const headerW = measureTableColWidth(t('room.fields.occupancy'), { interactive: false })
+  const headerW = measureTableColWidth(t('room.fields.occupancy'), { interactive: true })
   const lifecycleW = Math.max(
     measureStatusBadgeColWidth(t('room.status.idle')),
     measureStatusBadgeColWidth(t('room.status.signing')),
     measureStatusBadgeColWidth(t('room.status.leased')),
     measureStatusBadgeColWidth(t('room.status.terminating')),
+    measureStatusBadgeColWidth(t('room.occupancy.short')),
   )
   const splitMeta = String(locale.value).toLowerCase().startsWith('zh') ? 38 : 36
   const splitW = measureStatusBadgeColWidth(t('room.occupancy.split')) + splitMeta
@@ -372,6 +406,7 @@ const {
       dailyRents: packFilterValues(f.dailyRent),
       hourlyRents: packFilterValues(f.hourlyRent),
       occupancySummaries: packFilterValues(f.status),
+      occupancyKinds: packFilterValues(f.occupancy),
       roomTypes: packFilterValues(f.roomType),
       sizeRangeIds: packFilterValues(f.sizeRange),
       windowConfigs: packFilterValues(f.windowConfig),
@@ -530,7 +565,10 @@ function buildBatchUpdatePayload(ids: string[]) {
   if (batchEditEnable.acConfig) payload.acConfig = batchEditForm.acConfig
   if (batchEditEnable.leaseCapability) {
     payload.leaseCapability = batchEditForm.leaseCapability
-    if (batchEditForm.leaseCapability === 'flexible') {
+    if (
+      batchEditForm.leaseCapability === 'flexible' ||
+      batchEditForm.leaseCapability === 'part_only'
+    ) {
       payload.splitCount = batchEditForm.splitCount
     }
   }
@@ -669,7 +707,9 @@ const previewSplitLabels = computed(() => {
 })
 
 /** 仅「可整可分」配置份位；只能分租用独立后缀房间（如 6SPi09A） */
-const formNeedsSplitParts = computed(() => form.leaseCapability === 'flexible')
+const formNeedsSplitParts = computed(
+  () => form.leaseCapability === 'flexible' || form.leaseCapability === 'part_only',
+)
 
 /** 页头租赁能力胶囊筛选：null=全部 */
 const leaseCapabilityFilter = ref<RoomLeaseCapability | null>(null)
@@ -1032,6 +1072,36 @@ function openCreate() {
     allowShortTerm: false,
   })
   formVisible.value = true
+}
+
+/** 仅闲置中可在本页叠开新增合约，并预填该房间 */
+function canCreateContractFromRoom(row: RoomRecord) {
+  return fillStatusOf(row) === 'idle'
+}
+
+function openCreateContract(row: RoomRecord) {
+  if (!contractPerms.create || !canCreateContractFromRoom(row)) return
+  contractCreatePrefill.value = {
+    roomId: row.id,
+    roomCode: row.roomCode || '',
+    roomName: row.name || '',
+    buildingId: row.buildingId || '',
+    buildingName: row.buildingName || '',
+    monthlyRent: row.monthlyRent ?? null,
+    leaseCapability: row.leaseCapability || 'flexible',
+    splitLabels: row.splitLabels || [],
+  }
+  contractCreateZ.value = allocZ(OVERLAY_ABOVE_FEATURE_MENU_Z)
+  contractCreateEmbedOpen.value = true
+}
+
+function onContractCreateEmbedClose() {
+  contractCreateEmbedOpen.value = false
+  contractCreatePrefill.value = null
+}
+
+function onContractCreateEmbedCreated() {
+  void loadList()
 }
 
 function openEdit(row: RoomRecord) {
@@ -1423,10 +1493,19 @@ async function saveForm() {
               />
             </template>
           </el-table-column>
-          <el-table-column
-            :label="t('room.fields.occupancy')"
-            :min-width="occupancyColMinWidth"
-          >
+          <el-table-column :min-width="occupancyColMinWidth">
+            <template #header>
+              <TableColumnHeader
+                :label="t('room.fields.occupancy')"
+                filterable
+                sortable
+                :options="occupancyFilterOptions"
+                :model-value="filters.occupancy || []"
+                :sort-order="sortOrderOf('occupancy')"
+                @update:model-value="(v) => setFilter('occupancy', v)"
+                @update:sort-order="(v) => setSort('occupancy', v)"
+              />
+            </template>
             <template #default="{ row }">
               <RoomOccupancyChips
                 :occupancy="row.occupancy"
@@ -1714,6 +1793,21 @@ async function saveForm() {
               <div class="action-pills" @click.stop>
                 <ActionDetailButton @click="openDetail(row as RoomRecord)" />
                 <button
+                  v-if="contractPerms.create"
+                  v-admin-glow="contractPerms.codes.create"
+                  type="button"
+                  class="action-pill action-pill--edit"
+                  :disabled="!canCreateContractFromRoom(row as RoomRecord)"
+                  :title="
+                    canCreateContractFromRoom(row as RoomRecord)
+                      ? undefined
+                      : t('room.createContractOnlyIdle')
+                  "
+                  @click="openCreateContract(row as RoomRecord)"
+                >
+                  {{ t('contract.create') }}
+                </button>
+                <button
                   v-if="perms.update" v-admin-glow="perms.codes.update"
                   type="button"
                   class="action-pill action-pill--edit"
@@ -1837,6 +1931,19 @@ async function saveForm() {
         <div class="data-card__actions">
           <ActionDetailButton @click="openDetail(row)" />
           <button
+            v-if="contractPerms.create"
+            v-admin-glow="contractPerms.codes.create"
+            type="button"
+            class="action-pill action-pill--edit"
+            :disabled="!canCreateContractFromRoom(row)"
+            :title="
+              canCreateContractFromRoom(row) ? undefined : t('room.createContractOnlyIdle')
+            "
+            @click="openCreateContract(row)"
+          >
+            {{ t('contract.create') }}
+          </button>
+          <button
             v-if="perms.update" v-admin-glow="perms.codes.update"
             type="button"
             class="action-pill action-pill--edit"
@@ -1912,6 +2019,15 @@ async function saveForm() {
     />
     <RelatedEntityDrawers ref="relationDrawers" @changed="loadList" />
 
+    <ContractListView
+      v-if="contractCreateEmbedOpen"
+      embed-create-only
+      :embed-prefill="contractCreatePrefill"
+      :embed-z-index="contractCreateZ"
+      @embed-close="onContractCreateEmbedClose"
+      @embed-created="onContractCreateEmbedCreated"
+    />
+
     <el-dialog
       v-model="formVisible"
       :title="editing ? t('room.edit') : t('room.create')"
@@ -1984,8 +2100,7 @@ async function saveForm() {
           <div
             class="room-lease-panel span-3"
             :class="{
-              'room-lease-panel--whole':
-                form.leaseCapability === 'whole_only' || form.leaseCapability === 'part_only',
+              'room-lease-panel--whole': form.leaseCapability === 'whole_only',
             }"
           >
             <div class="room-lease-panel__grid">
@@ -2035,13 +2150,13 @@ async function saveForm() {
             <h3>{{ t('room.sections.pricing') }}</h3>
           </div>
           <el-form-item :label="t('room.fields.monthlyRent')" required>
-            <el-input-number v-model="form.monthlyRent" :min="0" :precision="2" :step="1" style="width: 100%" />
+            <el-input-number v-model="form.monthlyRent" :min="0" :precision="2" :step="10" style="width: 100%" />
           </el-form-item>
           <el-form-item :label="t('room.fields.dailyRent')">
-            <el-input-number v-model="form.dailyRent" :min="0" :precision="2" :step="1" style="width: 100%" />
+            <el-input-number v-model="form.dailyRent" :min="0" :precision="2" :step="10" style="width: 100%" />
           </el-form-item>
           <el-form-item :label="t('room.fields.hourlyRent')">
-            <el-input-number v-model="form.hourlyRent" :min="0" :precision="2" :step="1" style="width: 100%" />
+            <el-input-number v-model="form.hourlyRent" :min="0" :precision="2" :step="10" style="width: 100%" />
           </el-form-item>
 
           <div class="form-section">
@@ -2052,7 +2167,7 @@ async function saveForm() {
               v-model="form.sizeSqft"
               :min="0"
               :precision="2"
-              :step="1"
+              :step="10"
               style="width: 100%"
             />
             <p v-if="matchedSizeOption" class="form-section-hint room-size-match-hint">
@@ -2301,7 +2416,10 @@ async function saveForm() {
               </el-radio-button>
             </el-radio-group>
             <el-input-number
-              v-if="batchEditForm.leaseCapability === 'flexible'"
+              v-if="
+                batchEditForm.leaseCapability === 'flexible' ||
+                batchEditForm.leaseCapability === 'part_only'
+              "
               v-model="batchEditForm.splitCount"
               :min="2"
               :max="12"
@@ -2364,7 +2482,7 @@ async function saveForm() {
             v-model="batchEditForm.monthlyRent"
             :min="0"
             :precision="2"
-            :step="1"
+            :step="10"
             :disabled="!batchEditEnable.monthlyRent"
             controls-position="right"
             style="width: 100%"
@@ -2379,7 +2497,7 @@ async function saveForm() {
             v-model="batchEditForm.dailyRent"
             :min="0"
             :precision="2"
-            :step="1"
+            :step="10"
             :disabled="!batchEditEnable.dailyRent"
             controls-position="right"
             style="width: 100%"
@@ -2394,7 +2512,7 @@ async function saveForm() {
             v-model="batchEditForm.hourlyRent"
             :min="0"
             :precision="2"
-            :step="1"
+            :step="10"
             :disabled="!batchEditEnable.hourlyRent"
             controls-position="right"
             style="width: 100%"
@@ -2409,7 +2527,7 @@ async function saveForm() {
             v-model="batchEditForm.sizeSqft"
             :min="0"
             :precision="2"
-            :step="1"
+            :step="10"
             :disabled="!batchEditEnable.sizeSqft"
             controls-position="right"
             style="width: 100%"

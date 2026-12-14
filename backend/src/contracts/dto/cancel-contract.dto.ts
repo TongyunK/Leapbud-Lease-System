@@ -33,7 +33,7 @@ export class CancelInvoiceSettleLineDto {
   @Min(0)
   refundAmount!: number;
 
-  @ApiProperty({ description: '扣留不退的另收金额（≥0）' })
+  @ApiProperty({ description: '扣除不退的另收金额（≥0）' })
   @Type(() => Number)
   @IsNumber()
   @Min(0)
@@ -61,7 +61,7 @@ export class ConductCancelContractDto {
   bookingDepositAction?: CancelBookingDepositAction;
 
   @ApiPropertyOptional({
-    description: '定金扣留金额（须 ≥0 且 ≤ 可用余额）',
+    description: '定金扣除金额（须 ≥0 且 ≤ 可用余额）',
   })
   @IsOptional()
   @Type(() => Number)
@@ -70,7 +70,7 @@ export class ConductCancelContractDto {
   bookingDepositForfeitAmount?: number;
 
   @ApiPropertyOptional({
-    description: '定金立刻退还金额（须 ≥0；与扣留合计 ≤ 可用余额；余下为暂不退）',
+    description: '定金立刻退还金额（须 ≥0；与扣除合计 ≤ 可用余额；余下为暂不退）',
   })
   @IsOptional()
   @Type(() => Number)

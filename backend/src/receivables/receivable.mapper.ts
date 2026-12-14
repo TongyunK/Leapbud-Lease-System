@@ -1,6 +1,7 @@
 import type { Contract, Customer, DepositRefund, Invoice, Receivable } from '@prisma/client'
 import { Prisma } from '@prisma/client'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
+import { collectionStatusFromAmounts } from '../common/collection-status'
 import { BOOKING_DEPOSIT_OFFSET_METHOD } from '../receipts/booking-deposit.constants'
 
 export type ReceivableBookingDepositApplyDto = {
@@ -167,6 +168,11 @@ export function toReceivableDto(
     receivedAmount: decimalToNumber(row.receivedAmount),
     refundedAmount: decimalToNumber(row.refundedAmount),
     receivableAmount: decimalToNumber(row.receivableAmount),
+    collectionStatus: collectionStatusFromAmounts({
+      receivableAmount: decimalToNumber(row.receivableAmount),
+      receivedAmount: decimalToNumber(row.receivedAmount),
+      refundedAmount: decimalToNumber(row.refundedAmount),
+    }),
     remark: row.remark,
     relatedReceiptRef: row.relatedReceiptRef,
     depositRefundId: row.depositRefundId,

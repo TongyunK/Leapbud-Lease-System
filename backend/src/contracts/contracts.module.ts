@@ -11,6 +11,7 @@ import { ContractsController } from './contracts.controller';
 import { ContractsService } from './contracts.service';
 import { ContractCancelService } from './contract-cancel.service';
 import { ContractRenewalService } from './contract-renewal.service';
+import { ContractPaymentCycleService } from './contract-payment-cycle.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { SuperAdminGuard } from '../auth/super-admin.guard';
@@ -31,10 +32,16 @@ import { SuperAdminGuard } from '../auth/super-admin.guard';
     ContractsService,
     ContractCancelService,
     ContractRenewalService,
+    ContractPaymentCycleService,
     JwtAuthGuard,
     RolesGuard,
     SuperAdminGuard,
   ],
-  exports: [ContractsService, ContractCancelService, ContractRenewalService],
+  exports: [
+    ContractsService,
+    ContractCancelService,
+    ContractRenewalService,
+    ContractPaymentCycleService,
+  ],
 })
 export class ContractsModule {}

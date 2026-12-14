@@ -10,15 +10,21 @@ import CountListPill from '@/components/CountListPill.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
 import ReceiptAttachmentList from '@/components/ReceiptAttachmentList.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import { receiptKindTone } from '@/constants/statusBadges'
+import { receiptKindTone, receiptRefundStatusTone } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
-import { formatBookingDepositChangeLog } from '@/utils/bookingDepositChangeLog'
+import {
+  extractInvoiceCodesFromReceiptChangeLog,
+  flattenReceiptChangeLogRebindTableRows,
+  formatReceiptChangeLog,
+  receiptChangeLogNonRebindRaw,
+} from '@/utils/receiptChangeLog'
 import {
   splitTextByLinkCodes,
   type TextLinkPart,
   type TextLinkTarget,
 } from '@/utils/textLinkSplit'
 import { previewReceiptPdfApi, prefetchReceiptPdfApi } from '@/api/document-templates'
+import { fetchInvoices } from '@/api/invoices'
 import {
   fetchBookingDepositByReceiptApi,
   refundBookingDepositApi,
@@ -60,6 +66,8 @@ const receiptPerms = useResourcePermissions('receipts')
 const printing = ref(false)
 const account = ref<BookingDepositAccount | null>(null)
 const accountLoading = ref(false)
+/** 修改记录中出现的发票编号 → 详情（含已取消旧票） */
+const changeLogInvoiceLinkMap = ref(new Map<string, TextLinkTarget>())
 const refundVisible = ref(false)
 const refundSubmitting = ref(false)
 const refundForm = reactive({
@@ -95,8 +103,44 @@ watch(
   },
 )
 
+watch(
+  () => [visible.value, props.record?.id, props.record?.changeLog] as const,
+  async ([open, id, changeLog]) => {
+    if (!open || !id) {
+      changeLogInvoiceLinkMap.value = new Map()
+      return
+    }
+    const codes = extractInvoiceCodesFromReceiptChangeLog(changeLog)
+    for (const a of props.record?.allocations || []) {
+      const c = (a.invoiceCode || '').trim()
+      if (c && !codes.includes(c)) codes.push(c)
+    }
+    const headerCode = (props.record?.invoiceCode || '').trim()
+    if (headerCode && !codes.includes(headerCode)) codes.push(headerCode)
+    if (!codes.length) {
+      changeLogInvoiceLinkMap.value = new Map()
+      return
+    }
+    try {
+      const { data } = await fetchInvoices({
+        invoiceCodes: codes,
+        page: 1,
+        pageSize: Math.max(20, codes.length),
+      })
+      const map = new Map<string, TextLinkTarget>()
+      for (const inv of data?.items || []) {
+        const code = (inv.invoiceCode || '').trim()
+        if (code && inv.id) map.set(code, { kind: 'invoice', id: inv.id })
+      }
+      changeLogInvoiceLinkMap.value = map
+    } catch {
+      changeLogInvoiceLinkMap.value = new Map()
+    }
+  },
+)
+
 const direction = computed(() => (isMobile.value ? 'btt' : props.desktopDirection))
-const drawerSize = computed(() => props.size || (isMobile.value ? '100%' : '560px'))
+const drawerSize = computed(() => props.size || (isMobile.value ? '100%' : '600px'))
 
 function dash(v?: string | null) {
   return v?.trim() ? v : '—'
@@ -121,6 +165,17 @@ const detailLinkMap = computed(() => {
   if (row?.invoiceCode && row.invoiceId) {
     put(row.invoiceCode, { kind: 'invoice', id: row.invoiceId })
   }
+  if (row?.receivableCode && row.receivableId) {
+    put(row.receivableCode, { kind: 'receivable', id: row.receivableId })
+  }
+  for (const a of row?.allocations || []) {
+    if (a.invoiceCode?.trim() && a.invoiceId) {
+      put(a.invoiceCode, { kind: 'invoice', id: a.invoiceId })
+    }
+    if (a.receivableCode?.trim() && a.receivableId) {
+      put(a.receivableCode, { kind: 'receivable', id: a.receivableId })
+    }
+  }
   for (const m of account.value?.movements || []) {
     if (m.invoiceCode?.trim() && m.invoiceId) {
       put(m.invoiceCode, { kind: 'invoice', id: m.invoiceId })
@@ -129,27 +184,70 @@ const detailLinkMap = computed(() => {
       put(m.relatedContractCode, { kind: 'contract', id: m.relatedContractId })
     }
   }
+  for (const [code, link] of changeLogInvoiceLinkMap.value) {
+    put(code, link)
+  }
   return map
 })
 
+/** 备注按 ｜ / | 拆成多条，序号 + 换行；倒序（新→旧） */
+const remarkLines = computed(() => {
+  const text = (props.record?.remark || '').trim()
+  if (!text) return [] as string[]
+  return text
+    .split(/\s*[｜|]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .reverse()
+})
+
+const changeLogRebindTableRows = computed(() =>
+  flattenReceiptChangeLogRebindTableRows(props.record?.changeLog),
+)
+
 const changeLogLinkedLines = computed((): TextLinkPart[][] => {
-  const raw = props.record?.changeLog
-  if (!raw?.trim()) return [[{ text: '—' }]]
+  const raw = receiptChangeLogNonRebindRaw(props.record?.changeLog)
+  if (!raw?.trim()) return []
   const invoiceCodeById = new Map<string, string>()
   for (const m of account.value?.movements || []) {
     const id = (m.invoiceId || '').trim()
     const code = (m.invoiceCode || '').trim()
     if (id && code) invoiceCodeById.set(id, code)
   }
+  for (const a of props.record?.allocations || []) {
+    const id = (a.invoiceId || '').trim()
+    const code = (a.invoiceCode || '').trim()
+    if (id && code) invoiceCodeById.set(id, code)
+  }
   const formatted =
-    formatBookingDepositChangeLog(raw, (key, values) => t(key, values), {
+    formatReceiptChangeLog(raw, (key, values) => t(key, values), {
       invoiceCodeById,
-    }) || '—'
+    }) || ''
   return formatted
     .split(/\r?\n/)
     .map((line) => splitTextByLinkCodes(line, detailLinkMap.value))
     .filter((parts) => parts.some((p) => p.text.trim()))
 })
+
+function changeLogInvoiceLink(code?: string | null) {
+  const c = (code || '').trim()
+  if (!c || c === '—') return null
+  return detailLinkMap.value.get(c) || null
+}
+
+function rebindActionLabel(kind: string) {
+  if (kind === 'payment_cycle_deposit_rebind') {
+    return t('receipt.changeLog.actionDepositRebind')
+  }
+  return t('receipt.changeLog.actionRebind')
+}
+
+function refundStatusLabel(status?: string | null) {
+  const key = String(status || '').trim()
+  if (!key || key === 'none') return ''
+  const i18nKey = `receipt.refundStatus.${key}`
+  return t(i18nKey) === i18nKey ? key : t(i18nKey)
+}
 
 function kindLabel(kind?: string | null) {
   const k = (kind || 'invoice').trim()
@@ -165,6 +263,17 @@ function movementTypeLabel(type: string) {
   if (type === 'transfer_in') return t('receipt.bookingDeposit.typeTransferIn')
   return t('receipt.bookingDeposit.typeRefund')
 }
+
+/** 本收据动账：新→旧，详情序号从 1 起 */
+const receiptMovements = computed(() => {
+  const list = [...(account.value?.movements || [])]
+  list.sort((a, b) => {
+    const d = String(b.movementDate || '').localeCompare(String(a.movementDate || ''))
+    if (d) return d
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  })
+  return list
+})
 
 /** 默认备注与类型／对端合约重复时不再展示 */
 function movementRemarkVisible(
@@ -192,8 +301,16 @@ function movementRemarkVisible(
   return true
 }
 
-function movementRemarkParts(m: BookingDepositMovement): TextLinkPart[] {
-  return splitTextByLinkCodes((m.remark || '').trim(), detailLinkMap.value)
+/** 动账备注按 ｜ 拆条、序号、新→旧；行内仍可点发票号 */
+function movementRemarkLines(m: BookingDepositMovement): TextLinkPart[][] {
+  const text = (m.remark || '').trim()
+  if (!text) return []
+  return text
+    .split(/\s*[｜|]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .reverse()
+    .map((line) => splitTextByLinkCodes(line, detailLinkMap.value))
 }
 
 function onDetailLink(link: TextLinkTarget) {
@@ -224,10 +341,6 @@ async function onPrintReceipt() {
   printing.value = true
   try {
     await previewReceiptPdfApi(row.id, { autoPrint: false })
-    await ElMessageBox.alert(t('receipt.printReceiptPreviewReady'), t('receipt.detailTitle'), {
-      type: 'success',
-      confirmButtonText: t('common.confirm'),
-    })
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('receipt.printReceiptFailed')
     try {
@@ -437,7 +550,15 @@ async function submitRefund() {
           </div>
           <div>
             <dt>{{ t('receipt.fields.amount') }}</dt>
-            <dd>{{ money(record.amount) }}</dd>
+            <dd>
+              <span>{{ money(record.amount) }}</span>
+              <StatusBadge
+                v-if="record.refundStatus === 'full' || record.refundStatus === 'partial'"
+                class="receipt-refund-badge"
+                :tone="receiptRefundStatusTone(record.refundStatus)"
+                :label="refundStatusLabel(record.refundStatus)"
+              />
+            </dd>
           </div>
         </dl>
       </section>
@@ -509,14 +630,16 @@ async function submitRefund() {
         <h4 class="booking-dep-mov-title">
           {{ t('receipt.bookingDeposit.receiptMovements') }}
         </h4>
-        <div v-if="account?.movements?.length" class="booking-dep-mov-list">
+        <div v-if="receiptMovements.length" class="booking-dep-mov-list">
           <div
-            v-for="m in account.movements"
+            v-for="(m, mi) in receiptMovements"
             :key="m.id"
             class="booking-dep-mov"
           >
             <div class="booking-dep-mov__main">
-              <span class="booking-dep-mov__type">{{ movementTypeLabel(m.type) }}</span>
+              <span class="booking-dep-mov__type">
+                {{ mi + 1 }}. {{ movementTypeLabel(m.type) }}
+              </span>
               <span class="booking-dep-mov__amt">{{ formatMoney(m.amount) }}</span>
             </div>
             <div class="booking-dep-mov__meta">
@@ -566,9 +689,18 @@ async function submitRefund() {
                 </span>
               </template>
               <span v-else-if="m.offsetReceiptCode">· {{ m.offsetReceiptCode }}</span>
-              <template v-if="movementRemarkVisible(m)">
-                <span>· </span>
-                <template v-for="(part, pi) in movementRemarkParts(m)" :key="pi">
+            </div>
+            <div
+              v-if="movementRemarkVisible(m)"
+              class="booking-dep-mov__remarks numbered-lines"
+            >
+              <div
+                v-for="(parts, ri) in movementRemarkLines(m)"
+                :key="ri"
+                class="numbered-lines__item"
+              >
+                <span>{{ ri + 1 }}. </span>
+                <template v-for="(part, pi) in parts" :key="pi">
                   <button
                     v-if="part.link"
                     type="button"
@@ -579,7 +711,7 @@ async function submitRefund() {
                   </button>
                   <span v-else>{{ part.text }}</span>
                 </template>
-              </template>
+              </div>
             </div>
           </div>
         </div>
@@ -613,27 +745,105 @@ async function submitRefund() {
           </div>
           <div class="detail-span-2">
             <dt>{{ t('receipt.fields.remark') }}</dt>
-            <dd>{{ dash(record.remark) }}</dd>
-          </div>
-          <div v-if="record.changeLog?.trim()" class="detail-span-2">
-            <dt>{{ t('receipt.fields.changeLog') }}</dt>
-            <dd class="change-log-text">
+            <dd v-if="remarkLines.length" class="numbered-lines">
               <div
-                v-for="(line, li) in changeLogLinkedLines"
-                :key="li"
-                class="change-log-line"
+                v-for="(line, i) in remarkLines"
+                :key="`remark-${i}`"
+                class="numbered-lines__item"
               >
-                <template v-for="(part, pi) in line" :key="pi">
-                  <button
-                    v-if="part.link"
-                    type="button"
-                    class="fk-link"
-                    @click="onDetailLink(part.link)"
-                  >
-                    {{ part.text }}
-                  </button>
-                  <span v-else>{{ part.text }}</span>
-                </template>
+                {{ i + 1 }}. {{ line }}
+              </div>
+            </dd>
+            <dd v-else>-</dd>
+          </div>
+          <div
+            v-if="
+              record.changeLog?.trim() &&
+              (changeLogRebindTableRows.length || changeLogLinkedLines.length)
+            "
+            class="detail-span-2"
+          >
+            <dt>{{ t('receipt.fields.changeLog') }}</dt>
+            <dd class="change-log-block">
+              <div
+                v-if="changeLogRebindTableRows.length"
+                class="change-log-table-wrap"
+              >
+                <table class="change-log-table">
+                  <thead>
+                    <tr>
+                      <th class="col-idx">#</th>
+                      <th>{{ t('receipt.changeLog.colTime') }}</th>
+                      <th>{{ t('receipt.changeLog.colAction') }}</th>
+                      <th>{{ t('receipt.changeLog.colFromInvoice') }}</th>
+                      <th>{{ t('receipt.changeLog.colToInvoice') }}</th>
+                      <th>{{ t('receipt.changeLog.colAmount') }}</th>
+                      <th>{{ t('receipt.changeLog.colReason') }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="(row, idx) in changeLogRebindTableRows"
+                      :key="row.key"
+                    >
+                      <td class="col-idx">{{ idx + 1 }}</td>
+                      <td class="col-time">{{ row.stamp || '—' }}</td>
+                      <td>{{ rebindActionLabel(row.kind) }}</td>
+                      <td class="col-invoice">
+                        <button
+                          v-if="changeLogInvoiceLink(row.fromCode)"
+                          type="button"
+                          class="fk-link"
+                          :title="row.fromCode"
+                          @click="onDetailLink(changeLogInvoiceLink(row.fromCode)!)"
+                        >
+                          {{ row.fromCode }}
+                        </button>
+                        <span v-else :title="row.fromCode || undefined">{{
+                          row.fromCode || '—'
+                        }}</span>
+                      </td>
+                      <td class="col-invoice">
+                        <button
+                          v-if="changeLogInvoiceLink(row.toCode)"
+                          type="button"
+                          class="fk-link"
+                          :title="row.toCode"
+                          @click="onDetailLink(changeLogInvoiceLink(row.toCode)!)"
+                        >
+                          {{ row.toCode }}
+                        </button>
+                        <span v-else :title="row.toCode || undefined">{{
+                          row.toCode || '—'
+                        }}</span>
+                      </td>
+                      <td class="col-amt">{{ row.amount }}</td>
+                      <td class="col-reason">{{ row.reason }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div
+                v-if="changeLogLinkedLines.length"
+                class="change-log-text"
+              >
+                <div
+                  v-for="(line, li) in changeLogLinkedLines"
+                  :key="li"
+                  class="change-log-line"
+                >
+                  <template v-for="(part, pi) in line" :key="pi">
+                    <button
+                      v-if="part.link"
+                      type="button"
+                      class="fk-link"
+                      @click="onDetailLink(part.link)"
+                    >
+                      {{ part.text }}
+                    </button>
+                    <span v-else>{{ part.text }}</span>
+                  </template>
+                </div>
               </div>
             </dd>
           </div>
@@ -697,6 +907,11 @@ async function submitRefund() {
 </template>
 
 <style scoped>
+.receipt-refund-badge {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 .receipt-alloc-list {
   list-style: none;
   margin: 0;
@@ -800,6 +1015,12 @@ async function submitRefund() {
   color: #3a4a42;
 }
 
+.booking-dep-mov__remarks {
+  margin-top: 6px;
+  font-size: 0.88rem;
+  color: #3a4a42;
+}
+
 .booking-dep-mov__target {
   font-size: inherit;
   vertical-align: baseline;
@@ -812,11 +1033,98 @@ async function submitRefund() {
   font-size: 0.84rem;
 }
 
+.change-log-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.change-log-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+}
+
+.change-log-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  table-layout: auto;
+}
+
+.change-log-table th,
+.change-log-table td {
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.change-log-table th {
+  background: var(--el-fill-color-light);
+  font-weight: 650;
+  color: var(--lb-muted, #666);
+}
+
+.change-log-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.change-log-table .col-idx {
+  width: 40px;
+  text-align: center;
+}
+
+.change-log-table .col-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.change-log-table .col-invoice {
+  /* 贴合编号宽度，多余空间交给原因列 */
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* 覆盖全局 .fk-link 的 ellipsis，保证编号完整显示 */
+.change-log-table .fk-link {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.change-log-table .col-amt {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.change-log-table .col-reason {
+  white-space: normal;
+  min-width: 200px;
+  max-width: 320px;
+  word-break: break-word;
+}
+
 .change-log-text {
   word-break: break-word;
 }
 
 .change-log-line + .change-log-line {
   margin-top: 4px;
+}
+
+.numbered-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  word-break: break-word;
+}
+
+.numbered-lines__item {
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 </style>

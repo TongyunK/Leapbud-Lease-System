@@ -44,6 +44,7 @@ import {
   SETTING_MAIL_SENDING_FROM_NAME,
   SETTING_MAIL_SENDING_FROM_NAME_EN,
   SETTING_MAIL_SMTP_LEGACY,
+  SETTING_NOTIFY_CHANNELS_OPEN,
   SETTING_RENT_INVOICE_LEAD_DAYS,
   SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS,
   brandingFromValueMap,
@@ -68,9 +69,16 @@ import {
   type WhatsappAutoNotifyConfig,
 } from './whatsapp-auto-notify.config'
 import {
+  parseOccupantNotifyChannels,
+  parseOpenNotifyChannels,
+  serializeOpenNotifyChannels,
+  type OccupantNotifyChannel,
+} from '../common/notify-channels'
+import {
   UpdateBrandingDto,
   UpdateContractExpiringSoonDto,
   UpdateMailSmtpDto,
+  UpdateOpenNotifyChannelsDto,
   UpdateSystemSettingsDto,
   UpdateWhatsappApiDto,
   UpdateWhatsappAutoNotifyDto,
@@ -88,6 +96,8 @@ export type SystemSettingsView = {
   branding: BrandingConfig
   whatsappApi: WhatsappApiConfigView
   whatsappAutoNotify: WhatsappAutoNotifyConfig
+  /** 系统层已开放的通知发送方式 */
+  openNotifyChannels: OccupantNotifyChannel[]
   updatedAt: string | null
   updatedBy: string | null
 }
@@ -388,9 +398,27 @@ export class SystemSettingsService {
     return parseWhatsappAutoNotifyConfig(row?.value)
   }
 
+  /** 系统已开放的通知渠道（表单／自动发送共用） */
+  async getOpenNotifyChannels(): Promise<OccupantNotifyChannel[]> {
+    const row = await this.prisma.systemSetting.findUnique({
+      where: { key: SETTING_NOTIFY_CHANNELS_OPEN },
+      select: { value: true },
+    })
+    return parseOpenNotifyChannels(row?.value)
+  }
+
   async getView(): Promise<SystemSettingsView> {
-    const [leadRow, dueOffsetRow, expiringRow, mailRows, brandRows, loginRows, waRows, autoNotifyRow] =
-      await Promise.all([
+    const [
+      leadRow,
+      dueOffsetRow,
+      expiringRow,
+      mailRows,
+      brandRows,
+      loginRows,
+      waRows,
+      autoNotifyRow,
+      openChannelsRow,
+    ] = await Promise.all([
       this.prisma.systemSetting.findUnique({
         where: { key: SETTING_RENT_INVOICE_LEAD_DAYS },
         include: { updatedByUser: { select: auditUserSelect } },
@@ -423,6 +451,10 @@ export class SystemSettingsService {
         where: { key: SETTING_WHATSAPP_AUTO_NOTIFY },
         include: { updatedByUser: { select: auditUserSelect } },
       }),
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_NOTIFY_CHANNELS_OPEN },
+        include: { updatedByUser: { select: auditUserSelect } },
+      }),
     ])
 
     const mailMap: Record<string, string> = {}
@@ -439,6 +471,7 @@ export class SystemSettingsService {
       dueOffsetRow,
       expiringRow,
       autoNotifyRow,
+      openChannelsRow,
       ...mailRows,
       ...brandRows,
       ...loginRows,
@@ -468,6 +501,7 @@ export class SystemSettingsService {
       branding: brandingFromValueMap(brandMap, roomImagePublicUrl),
       whatsappApi: this.toWhatsappApiView(whatsappApiFromValueMap(waMap)),
       whatsappAutoNotify,
+      openNotifyChannels: parseOpenNotifyChannels(openChannelsRow?.value),
       updatedAt: newer?.updatedAt ? newer.updatedAt.toISOString() : null,
       updatedBy: auditActorLabel(newer?.updatedByUser) || null,
     }
@@ -542,6 +576,32 @@ export class SystemSettingsService {
     if (dto.monthlyLeadDays != null) {
       await this.updateRentInvoiceLeadDays(cfg.monthlyLeadDays, actorId)
     }
+    return this.getView()
+  }
+
+  async updateOpenNotifyChannels(
+    dto: UpdateOpenNotifyChannelsDto,
+    actorId?: string | null,
+  ): Promise<SystemSettingsView> {
+    const channels = parseOccupantNotifyChannels(dto.channels ?? [])
+    await this.prisma.systemSetting.upsert({
+      where: { key: SETTING_NOTIFY_CHANNELS_OPEN },
+      create: {
+        id: `sysset_${SETTING_NOTIFY_CHANNELS_OPEN}`,
+        key: SETTING_NOTIFY_CHANNELS_OPEN,
+        value: serializeOpenNotifyChannels(channels),
+        label: '通知发送方式开放',
+        remark:
+          '系统层已开放的发送方式（JSON 数组：email/sms/whatsapp）；未开放不可选用、不自动发送',
+        sortOrder: 55,
+        createdById: actorId || null,
+        updatedById: actorId || null,
+      },
+      update: {
+        value: serializeOpenNotifyChannels(channels),
+        updatedById: actorId || null,
+      },
+    })
     return this.getView()
   }
 

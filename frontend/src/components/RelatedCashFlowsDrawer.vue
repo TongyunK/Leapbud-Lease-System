@@ -44,7 +44,11 @@ const props = withDefaults(
   },
 )
 
-const emit = defineEmits<{ openCashFlow: [record: CashFlowRecord] }>()
+const emit = defineEmits<{
+  openCashFlow: [record: CashFlowRecord]
+  openReceipt: [receiptId: string]
+  openRefundOrder: [refundOrderId: string]
+}>()
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
@@ -98,13 +102,95 @@ function round2(n: number) {
   return Math.round(n * 100) / 100
 }
 
+/** 发票／应收：主金额用真实流水，另标本单份额／定金拆分；合计按份额 */
+const useAttributedAmount = computed(
+  () => !!(props.invoiceId?.trim() || props.receivableId?.trim()),
+)
+
+/** 收据：金额列显示真实流水，另标本据份额；合计按份额 */
+const showReceiptShare = computed(() => !!props.receiptId?.trim())
+
+function flowAmountOf(row: CashFlowRecord) {
+  const amt = Number(row.amount)
+  return Number.isFinite(amt) ? amt : 0
+}
+
+function shareAmountOf(row: CashFlowRecord) {
+  const related = Number(row.relatedAmount)
+  if (Number.isFinite(related)) return related
+  return flowAmountOf(row)
+}
+
+/** 金额列主行：一律真实流水额 */
+function displayAmountOf(row: CashFlowRecord) {
+  return flowAmountOf(row)
+}
+
+function hasDistinctShare(row: CashFlowRecord) {
+  return round2(shareAmountOf(row)) !== round2(flowAmountOf(row))
+}
+
+function cashShareOf(row: CashFlowRecord) {
+  const n = Number(row.relatedCashAmount)
+  return Number.isFinite(n) ? round2(n) : 0
+}
+
+function depositShareOf(row: CashFlowRecord) {
+  const n = Number(row.relatedDepositAmount)
+  return Number.isFinite(n) ? round2(n) : 0
+}
+
+/** 发票／应收：本单份额 + 定金／另收拆分说明 */
+function invoiceShareHints(
+  row: CashFlowRecord,
+): Array<{ key: string; text: string; kind: 'deposit' | 'cash' | 'share' }> {
+  if (!useAttributedAmount.value) return []
+  const cash = cashShareOf(row)
+  const deposit = depositShareOf(row)
+  const share = shareAmountOf(row)
+  const isOut = row.direction === 'out'
+  const distinct = hasDistinctShare(row)
+  const hints: Array<{ key: string; text: string; kind: 'deposit' | 'cash' | 'share' }> = []
+
+  // 真实流水大于本单归属：标本单份额（如定金收据 6999、本票仅抵 3000）
+  if (distinct && share > 0.009) {
+    hints.push({
+      key: 'share',
+      kind: 'share',
+      text: t('cashFlow.shareOfDocument', { amount: formatMoney(share) }),
+    })
+  }
+
+  // 整笔归属时标定金；部分归属且纯定金已由「本單」覆盖，不再重复
+  if (deposit > 0.009 && !(distinct && cash <= 0.009)) {
+    hints.push({
+      key: 'deposit',
+      kind: 'deposit',
+      text: t(isOut ? 'cashFlow.shareDepositOut' : 'cashFlow.shareDepositIn', {
+        amount: formatMoney(deposit),
+      }),
+    })
+  }
+  // 与定金并存：现金份标「本單」（橙色），不再用「另收／另收退款」
+  if (cash > 0.009 && deposit > 0.009) {
+    hints.push({
+      key: 'share-cash',
+      kind: 'share',
+      text: t('cashFlow.shareOfDocument', { amount: formatMoney(cash) }),
+    })
+  }
+  return hints
+}
+
 /** 底部：入账合计 / 出账合计 / 盈亏额（入−出） */
 const amountStats = computed(() => {
   let inflow = 0
   let outflow = 0
   for (const row of filtered.value) {
-    const amt = Number(row.amount)
-    if (!Number.isFinite(amt)) continue
+    const amt =
+      useAttributedAmount.value || showReceiptShare.value
+        ? shareAmountOf(row)
+        : flowAmountOf(row)
     if (row.direction === 'out') outflow += amt
     else if (row.direction === 'in') inflow += amt
   }
@@ -133,7 +219,11 @@ const amountStats = computed(() => {
   ]
 })
 const amountStatsVisible = computed(() => filtered.value.length > 0)
-const amountStatsCaption = computed(() => t('common.relatedAmountStatsAll'))
+const amountStatsCaption = computed(() => {
+  if (showReceiptShare.value) return t('common.relatedAmountStatsShare')
+  if (useAttributedAmount.value) return t('common.relatedAmountStatsAttributed')
+  return t('common.relatedAmountStatsAll')
+})
 watch(keyword, () => resetPage())
 
 async function load() {
@@ -189,10 +279,18 @@ watch(
   },
 )
 
+function onOpenSourceRef(row: CashFlowRecord) {
+  if (row.receiptId) {
+    emit('openReceipt', row.receiptId)
+    return
+  }
+  if (row.refundOrderId) emit('openRefundOrder', row.refundOrderId)
+}
+
 function onRowClick(row: CashFlowRecord, column?: { type?: string }, event?: Event) {
   if (column?.type === 'selection') return
   const el = event?.target as HTMLElement | null
-  if (el?.closest('.el-checkbox, .el-table-column--selection, button, a')) return
+  if (el?.closest('.el-checkbox, .el-table-column--selection, button, a, .fk-link')) return
   emit('openCashFlow', row)
 }
 </script>
@@ -269,10 +367,51 @@ function onRowClick(row: CashFlowRecord, column?: { type?: string }, event?: Eve
           <el-table-column
             prop="amount"
             :label="t('cashFlow.fields.amount')"
-            :min-width="colW(t('cashFlow.fields.amount'), { contentMin: 100 })"
+            :min-width="
+              colW(t('cashFlow.fields.amount'), {
+                contentMin: showReceiptShare || useAttributedAmount ? 140 : 100,
+              })
+            "
             align="right"
           >
-            <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+            <template #default="{ row }">
+              <span
+                class="cf-amount-cell"
+                :class="{
+                  'has-share':
+                    (showReceiptShare && hasDistinctShare(row)) ||
+                    invoiceShareHints(row).length > 0,
+                }"
+              >
+                <span
+                  class="cf-amount-cell__main"
+                  :class="{
+                    'is-in': row.direction === 'in',
+                    'is-out': row.direction === 'out',
+                  }"
+                >
+                  {{ formatMoney(displayAmountOf(row)) }}
+                </span>
+                <span
+                  v-if="showReceiptShare && hasDistinctShare(row)"
+                  class="cf-amount-cell__share"
+                >
+                  {{
+                    t('cashFlow.shareOfReceipt', {
+                      amount: formatMoney(shareAmountOf(row)),
+                    })
+                  }}
+                </span>
+                <span
+                  v-for="hint in invoiceShareHints(row)"
+                  :key="`${row.id}-${hint.key}`"
+                  class="cf-amount-cell__share"
+                  :class="{ 'is-share': hint.kind === 'share' }"
+                >
+                  {{ hint.text }}
+                </span>
+              </span>
+            </template>
           </el-table-column>
           <el-table-column
             :label="t('cashFlow.fields.flowDate')"
@@ -305,7 +444,25 @@ function onRowClick(row: CashFlowRecord, column?: { type?: string }, event?: Eve
             class-name="col-code"
             label-class-name="col-code"
           >
-            <template #default="{ row }">{{ sourceRefOf(row) || '—' }}</template>
+            <template #default="{ row }">
+              <button
+                v-if="row.receiptId"
+                type="button"
+                class="fk-link"
+                @click.stop="onOpenSourceRef(row)"
+              >
+                {{ row.receiptCode || '—' }}
+              </button>
+              <button
+                v-else-if="row.refundOrderId"
+                type="button"
+                class="fk-link"
+                @click.stop="onOpenSourceRef(row)"
+              >
+                {{ row.refundOrderCode || '—' }}
+              </button>
+              <template v-else>{{ sourceRefOf(row) || '—' }}</template>
+            </template>
           </el-table-column>
         </el-table>
       </div>
@@ -328,6 +485,38 @@ function onRowClick(row: CashFlowRecord, column?: { type?: string }, event?: Eve
 </template>
 
 <style scoped>
+.cf-amount-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-amount-cell__main {
+  font-weight: 650;
+}
+
+.cf-amount-cell__main.is-in {
+  color: #15803d;
+}
+
+.cf-amount-cell__main.is-out {
+  color: var(--lb-danger, #c0392b);
+}
+
+.cf-amount-cell__share {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--lb-muted, #666);
+}
+
+/* 仅「本單」橙色；原抵扣等非本單说明保持灰色 */
+.cf-amount-cell__share.is-share {
+  color: #b45309 !important;
+}
+
 .related-list {
   display: flex;
   flex-direction: column;

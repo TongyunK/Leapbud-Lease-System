@@ -132,15 +132,35 @@ const showContractColumn = computed(
 const { page, pageSize, pageSizes, paged, total, rowIndex, resetPage } =
   useClientPagination(filtered)
 
+/** 入账＝收款合计；出账＝已退合计；净额＝入−出。发票关联时入账标「本發票收款金額」 */
+const amountStatsFields = computed(() => [
+  {
+    key: 'in',
+    label: props.invoiceId?.trim()
+      ? t('receipt.statsInvoiceAmount')
+      : t('cashFlow.statsIn'),
+    valueOf: (row: ReceiptRecord) => Number(row.amount) || 0,
+  },
+  {
+    key: 'out',
+    label: t('cashFlow.statsOut'),
+    valueOf: (row: ReceiptRecord) => Number(row.refundedAmount) || 0,
+  },
+  {
+    key: 'net',
+    label: t('cashFlow.statsNet'),
+    valueOf: (row: ReceiptRecord) =>
+      (Number(row.amount) || 0) - (Number(row.refundedAmount) || 0),
+  },
+])
+
 const {
   items: amountStats,
   visible: amountStatsVisible,
   caption: amountStatsCaption,
 } = useRelatedAmountStats({
   rows: filtered,
-  fields: [
-    { prop: 'amount', label: t('receipt.fields.amount') },
-  ],
+  fields: amountStatsFields,
 })
 
 watch(keyword, () => resetPage())
@@ -219,7 +239,6 @@ async function onToolbarPrint() {
   printing.value = true
   try {
     await previewReceiptPdfApi(row.id, { autoPrint: false })
-    ElMessage.success(t('receipt.printReceiptPreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('receipt.printReceiptFailed')
     ElMessage.error(msg)
@@ -386,11 +405,33 @@ async function onToolbarDelete() {
           <el-table-column
             prop="amount"
             :label="t('receipt.fields.amount')"
-            :min-width="colW(t('receipt.fields.amount'), { contentMin: 100 })"
+            :min-width="colW(t('receipt.fields.amount'), { contentMin: 120 })"
             align="right"
+            class-name="col-amount"
+            label-class-name="col-amount"
           >
             <template #default="{ row }">
-              {{ row.amount == null ? '—' : formatMoney(row.amount) }}
+              <span
+                class="receipt-amount-cell"
+                :class="{
+                  'is-full': row.refundStatus === 'full',
+                  'is-partial': row.refundStatus === 'partial',
+                }"
+              >
+                <span class="receipt-amount-cell__main">
+                  {{ row.amount == null ? '—' : formatMoney(row.amount) }}
+                </span>
+                <span
+                  v-if="row.refundStatus === 'full' || row.refundStatus === 'partial'"
+                  class="receipt-amount-cell__refunded"
+                >
+                  {{
+                    t('receipt.refundedAmountLine', {
+                      amount: formatMoney(Number(row.refundedAmount) || 0),
+                    })
+                  }}
+                </span>
+              </span>
             </template>
           </el-table-column>
           <el-table-column
@@ -470,6 +511,31 @@ async function onToolbarDelete() {
 </template>
 
 <style scoped>
+.receipt-amount-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-amount-cell.is-full .receipt-amount-cell__main {
+  color: var(--lb-muted, #8a9690);
+  text-decoration: line-through;
+}
+
+.receipt-amount-cell__refunded {
+  font-size: 12px;
+  font-weight: 650;
+  color: #c45656;
+}
+
+.receipt-amount-cell.is-full .receipt-amount-cell__refunded {
+  color: #909399;
+}
+
 .related-list {
   display: flex;
   flex-direction: column;

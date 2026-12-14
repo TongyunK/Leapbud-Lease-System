@@ -86,7 +86,7 @@ export const WHATSAPP_FIELD_CATALOG: WhatsappFieldDef[] = [
     domains: ['invoice', 'reminder'],
   },
   {
-    /** 逾期手續費金額 = 已逾期天數 × 罰金基數 */
+    /** 逾期手續費金額 = 已逾期天數 × 手續費基數 */
     key: 'lateFeeAmount',
     labelZh: '逾期手續費金額（天數×基數）',
     labelEn: 'Late fee amount (days × base)',

@@ -213,7 +213,6 @@ async function onToolbarPrint() {
   printing.value = true
   try {
     await previewInvoicePdfApi(row.id, { autoPrint: false })
-    ElMessage.success(t('invoice.printInvoicePreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('invoice.printInvoiceFailed')
     ElMessage.error(msg)

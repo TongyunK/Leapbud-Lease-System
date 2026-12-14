@@ -54,6 +54,8 @@ export type InvoiceListQuery = {
   createdBys?: string[]
   /** 仅按金票（invoiceType=Deposit）；可与 source=contract 叠加 */
   depositOnly?: boolean
+  /** 收款状态：pending | partial | settled */
+  collectionStatuses?: string[]
   sortBy?: string
   sortDir?: 'asc' | 'desc'
   invoiceDateFrom?: string
@@ -101,6 +103,9 @@ export function fetchInvoices(params?: InvoiceListQuery) {
   if (params?.billingKind) query.billingKind = params.billingKind
   if (params?.createdBys?.length) query.createdBys = params.createdBys.join(',')
   if (params?.depositOnly) query.depositOnly = 'true'
+  if (params?.collectionStatuses?.length) {
+    query.collectionStatuses = params.collectionStatuses.join(',')
+  }
   if (params?.sortBy) query.sortBy = params.sortBy
   if (params?.sortDir) query.sortDir = params.sortDir
   if (params?.invoiceDateFrom) query.invoiceDateFrom = params.invoiceDateFrom
@@ -156,6 +161,51 @@ export function updateInvoiceApi(
 
 export function deleteInvoiceApi(id: string) {
   return request.delete<{ success: boolean }>(`/invoices/${id}`)
+}
+
+export type InvoiceRefundPreview = {
+  invoiceId: string
+  invoiceCode: string
+  status: string
+  contractId: string | null
+  customerId: string
+  roomId: string | null
+  received: number
+  refunded: number
+  refundableNet: number
+  items: Array<{
+    receivableId: string
+    amount: number
+    receiptId: string | null
+    description: string
+  }>
+}
+
+export type InvoiceRefundPayload = {
+  amount?: number
+  refundDate: string
+  paymentMethod?: string
+  remark?: string
+}
+
+/** 发票退款预览（可退净额） */
+export function fetchInvoiceRefundPreview(id: string) {
+  return request.get<InvoiceRefundPreview>(`/invoices/${id}/refund-preview`, {
+    silentError: true,
+  })
+}
+
+/** 取消发票（净挂账须 ≈ 0；须填原因） */
+export function cancelInvoiceApi(id: string, payload: { reason: string }) {
+  return request.post<InvoiceRecord>(`/invoices/${id}/cancel`, payload, { silentError: true })
+}
+
+/** 发票退款（生成退款单并一次打清） */
+export function refundInvoiceApi(id: string, payload: InvoiceRefundPayload) {
+  return request.post<{
+    refundOrder: { id: string; refundCode: string; amount: number; status: string }
+    invoice: InvoiceRecord
+  }>(`/invoices/${id}/refund`, payload, { silentError: true })
 }
 
 /** 手动／测试发送发票 WhatsApp（号码优先客户主使用者） */

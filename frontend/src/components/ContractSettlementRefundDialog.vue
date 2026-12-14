@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
@@ -21,7 +21,10 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import { refundOrderStatusTone } from '@/constants/statusBadges'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useIsMobile } from '@/composables/useMediaQuery'
-import { OVERLAY_ABOVE_FEATURE_MENU_Z } from '@/composables/useOverlayStackZ'
+import {
+  OVERLAY_ABOVE_FEATURE_MENU_Z,
+  useOverlayStackZ,
+} from '@/composables/useOverlayStackZ'
 import { useUserStore } from '@/stores/user'
 import { RECEIPT_PAYMENT_METHODS } from '@/types/receipt'
 import { formatMoney } from '@/utils/format'
@@ -47,17 +50,47 @@ const { t } = useI18n()
 const isMobile = useIsMobile()
 const userStore = useUserStore()
 const refundPerms = useResourcePermissions('refundOrders')
+const { allocZ, peekStack } = useOverlayStackZ()
 
 /**
- * 本弹窗常带抬高 :z-index；日期／下拉默认 nextZIndex 会落在弹窗下。
- * 须 teleport 到 body 并显式抬高 popper（勿 teleported=false，会被 dialog body overflow / header 裁切）。
+ * 本弹窗常叠在取消／退租详情之上（抬高 :z-index）。
+ * 日期／下拉须 teleport 到 body，且 z-index 必须高于本弹窗遮罩；
+ * 仅靠 popper-style 不够稳，打开时再写 CSS 变量 + DOM !important。
  */
+const dialogZ = computed(
+  () => Math.max(Number(props.zIndex) || 0, OVERLAY_ABOVE_FEATURE_MENU_Z) + 40,
+)
+const fieldPopperZ = computed(() => Math.max(dialogZ.value, peekStack()) + 80)
 const fieldPopperStyle = computed(() => ({
-  zIndex: Math.max(Number(props.zIndex) || 0, OVERLAY_ABOVE_FEATURE_MENU_Z) + 20,
+  zIndex: fieldPopperZ.value,
 }))
 
+function applyFieldPopperZInline() {
+  if (typeof document === 'undefined') return
+  const z = String(fieldPopperZ.value)
+  document.documentElement.style.setProperty('--lb-settlement-refund-popper-z', z)
+  document.querySelectorAll<HTMLElement>('.settlement-refund-field-popper').forEach((el) => {
+    el.style.setProperty('z-index', z, 'important')
+  })
+}
+
+function raiseFieldPoppers() {
+  allocZ(fieldPopperZ.value)
+  applyFieldPopperZInline()
+}
+
+async function onFieldPopperVisible(open: boolean) {
+  if (!open) return
+  raiseFieldPoppers()
+  await nextTick()
+  applyFieldPopperZInline()
+  // EP 偶发晚一帧才挂上 popper 节点
+  window.setTimeout(applyFieldPopperZInline, 0)
+  window.setTimeout(applyFieldPopperZInline, 50)
+}
+
 const tipPopperStyle = computed(() => ({
-  zIndex: Math.max(Number(props.zIndex) || 0, OVERLAY_ABOVE_FEATURE_MENU_Z) + 40,
+  zIndex: fieldPopperZ.value,
 }))
 
 const loading = ref(false)
@@ -176,7 +209,7 @@ async function loadOrders() {
 function onOpenRefundOrder() {
   const id = order.value?.id?.trim()
   if (!id) return
-  emit('openRefundOrder', id, { zIndex: props.zIndex })
+  emit('openRefundOrder', id, { zIndex: dialogZ.value })
 }
 
 function onAttachmentsAdd(files: File[]) {
@@ -257,13 +290,14 @@ async function onSubmit() {
 }
 
 watch(
-  () => [visible.value, props.settlement?.id] as const,
+  () => [visible.value, props.settlement?.id, props.zIndex] as const,
   ([open]) => {
     if (!open) {
       order.value = null
       pendingAttachments.value = []
       return
     }
+    raiseFieldPoppers()
     void loadOrders()
   },
 )
@@ -276,8 +310,9 @@ watch(
     :title="t('contractSettlement.processRefundTitle')"
     :width="dialogWidth"
     :fullscreen="isMobile"
+    append-to-body
     destroy-on-close
-    :z-index="zIndex"
+    :z-index="dialogZ"
   >
     <div v-loading="loading" class="settlement-refund">
       <div v-if="settlement" class="settlement-refund__summary">
@@ -363,8 +398,11 @@ watch(
                 v-model="form.refundDate"
                 type="date"
                 value-format="YYYY-MM-DD"
+                teleported
+                popper-class="settlement-refund-field-popper"
                 :popper-style="fieldPopperStyle"
                 style="width: 100%"
+                @visible-change="onFieldPopperVisible"
               />
             </el-form-item>
           </div>
@@ -389,7 +427,12 @@ watch(
                 :key="row.key"
                 class="settlement-refund__alloc-row"
               >
-                <span class="settlement-refund__alloc-code">{{ row.label }}</span>
+                <span class="settlement-refund__alloc-code-wrap">
+                  <span class="settlement-refund__alloc-code">{{ row.label }}</span>
+                  <span v-if="row.isDepositOffset" class="settlement-refund__alloc-tag is-deposit">
+                    {{ t('refundOrder.allocDepositOffset') }}
+                  </span>
+                </span>
                 <span class="settlement-refund__alloc-parts">
                   <span class="settlement-refund__alloc-tag is-due">
                     {{ t('contract.cancelRefundAllocDue', { amount: money(row.due) }) }}
@@ -433,9 +476,12 @@ watch(
                 filterable
                 clearable
                 value-on-clear=""
+                teleported
+                popper-class="settlement-refund-field-popper"
                 :popper-style="fieldPopperStyle"
                 :placeholder="t('common.pleaseSelect')"
                 style="width: 100%"
+                @visible-change="onFieldPopperVisible"
               >
                 <el-option
                   v-for="m in paymentMethodOptions"
@@ -612,6 +658,13 @@ watch(
   background: #fff;
   border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e6e6e6);
 }
+.settlement-refund__alloc-code-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
 .settlement-refund__alloc-code {
   min-width: 0;
   font-size: 0.84rem;
@@ -620,6 +673,10 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.settlement-refund__alloc-tag.is-deposit {
+  color: #b45309;
+  background: #fff7ed;
 }
 .settlement-refund__alloc-parts {
   display: inline-flex;

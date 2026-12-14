@@ -1,6 +1,7 @@
 import type { Building, Customer, DocumentTemplate, Occupant } from '@prisma/client';
 import { ContractSettlementType } from '@prisma/client';
 import { auditActorLabel, auditUserInclude, auditUserSelect, type AuditUserRef } from '../common/audit';
+import { parseOccupantNotifyChannels } from '../common/notify-channels';
 
 function iso(d: Date) {
   return d.toISOString();
@@ -16,6 +17,7 @@ export type PrimaryOccupantRef = Pick<
   | 'email'
   | 'fax'
   | 'address'
+  | 'notifyChannels'
   | 'idCardNo'
   | 'idCardImage'
   | 'addressProofCopy'
@@ -56,6 +58,7 @@ const primaryOccupantSelect = {
   email: true,
   fax: true,
   address: true,
+  notifyChannels: true,
   idCardNo: true,
   idCardImage: true,
   addressProofCopy: true,
@@ -140,6 +143,7 @@ function toPrimaryOccupantDto(
         email?: string
         fax?: string
         address?: string
+        notifyChannels?: string | null
         idCardNo?: string
         idCardImage?: string
         addressProofCopy?: string
@@ -158,6 +162,9 @@ function toPrimaryOccupantDto(
     email: row.email ?? '',
     fax: row.fax ?? '',
     address: row.address ?? '',
+    notifyChannels: parseOccupantNotifyChannels(
+      (row as { notifyChannels?: string | null }).notifyChannels,
+    ),
     idCardNo: row.idCardNo ?? '',
     idCardImage: row.idCardImage ?? '',
     addressProofCopy: row.addressProofCopy ?? '',
@@ -243,6 +250,7 @@ export function toOccupantDto(row: OccupantWithCustomer) {
     email: row.email,
     fax: row.fax,
     address: row.address,
+    notifyChannels: parseOccupantNotifyChannels(row.notifyChannels),
     idCardNo: row.idCardNo,
     idCardImage: row.idCardImage,
     addressProofCopy: row.addressProofCopy,
@@ -279,6 +287,7 @@ export function toOccupantLiteDto(row: {
     email: row.email,
     fax: '',
     address: '',
+    notifyChannels: [],
     idCardNo: '',
     idCardImage: '',
     addressProofCopy: '',

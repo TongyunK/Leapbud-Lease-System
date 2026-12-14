@@ -250,8 +250,9 @@ watch(drawerVisible, (open) => {
   }
 })
 
-onMounted(() => {
-  void loadList()
+onMounted(async () => {
+  await loadList()
+  void autoRefreshStatusOnEnter()
 })
 
 function dash(v?: string | null) {
@@ -472,17 +473,21 @@ async function onSelectAll() {
 
 /**
  * 分块调用后端批量检索（每块最多 100，后端并发 5），并刷新当前页列表。
+ * silent：进入页自动跑时不弹进度／结果窗。
  */
-async function runBatchRefresh(ids: string[]) {
+async function runBatchRefresh(ids: string[], opts?: { silent?: boolean }) {
+  const silent = !!opts?.silent
   const unique = [...new Set(ids.filter(Boolean))]
   if (!unique.length) {
-    await ElMessageBox.alert(t('whatsappSendLog.refreshStatusEmpty'), t('common.tip'), {
-      type: 'warning',
-    })
+    if (!silent) {
+      await ElMessageBox.alert(t('whatsappSendLog.refreshStatusEmpty'), t('common.tip'), {
+        type: 'warning',
+      })
+    }
     return
   }
   batchRefreshing.value = true
-  beginBatch(unique.length)
+  if (!silent) beginBatch(unique.length)
   let ok = 0
   let fail = 0
   let processed = 0
@@ -496,14 +501,27 @@ async function runBatchRefresh(ids: string[]) {
         fail += chunk.length
       }
       processed += chunk.length
-      setBatchProgress({ current: processed, ok, fail })
+      if (!silent) setBatchProgress({ current: processed, ok, fail })
     }
-    finishBatch(ok, fail)
+    if (!silent) finishBatch(ok, fail)
     await loadList()
   } catch {
-    finishBatch(ok, fail || unique.length)
+    if (!silent) finishBatch(ok, fail || unique.length)
   } finally {
     batchRefreshing.value = false
+  }
+}
+
+/** 进入页面自动全局检索：无确认、无结果弹窗；无可刷新时静默跳过 */
+async function autoRefreshStatusOnEnter() {
+  if (!perms.update || batchRefreshing.value || activeChannelChip.value === 'email') return
+  try {
+    const rows = await fetchExportRows('filtered')
+    const ids = idsNeedingStatusRefresh(rows)
+    if (!ids.length) return
+    await runBatchRefresh(ids, { silent: true })
+  } catch {
+    /* ignore */
   }
 }
 

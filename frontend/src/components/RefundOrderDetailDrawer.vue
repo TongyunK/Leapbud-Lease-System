@@ -11,7 +11,10 @@ import RefundOrderAttachmentList from '@/components/RefundOrderAttachmentList.vu
 import StatusBadge from '@/components/StatusBadge.vue'
 import { refundOrderStatusTone } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
-import { buildRefundOrderItemAlloc } from '@/utils/refundOrderAlloc'
+import {
+  buildRefundOrderItemAlloc,
+  type RefundAllocRow,
+} from '@/utils/refundOrderAlloc'
 
 const visible = defineModel<boolean>({ default: false })
 
@@ -31,6 +34,9 @@ const emit = defineEmits<{
   openRoom: [roomId: string]
   openSettlement: [settlementId: string]
   openCashFlows: [record: RefundOrderRecord]
+  openInvoice: [invoiceId: string]
+  openReceivable: [receivableId: string]
+  openReceipt: [receiptId: string]
 }>()
 
 const { t } = useI18n()
@@ -55,6 +61,22 @@ function money(v: number | null | undefined) {
 function onOpenCashFlows() {
   if (!props.record || !(props.record.cashFlowCount ?? 0)) return
   emit('openCashFlows', props.record)
+}
+
+function canOpenAlloc(row: RefundAllocRow) {
+  return !!(row.invoiceId || row.receivableId || row.receiptId)
+}
+
+function onOpenAlloc(row: RefundAllocRow) {
+  if (row.invoiceId) {
+    emit('openInvoice', row.invoiceId)
+    return
+  }
+  if (row.receivableId) {
+    emit('openReceivable', row.receivableId)
+    return
+  }
+  if (row.receiptId) emit('openReceipt', row.receiptId)
 }
 </script>
 
@@ -216,7 +238,20 @@ function onOpenCashFlows() {
           </div>
           <ul class="refund-alloc__list">
             <li v-for="row in allocRows" :key="row.key" class="refund-alloc__row">
-              <span class="refund-alloc__code">{{ row.label }}</span>
+              <span class="refund-alloc__code-wrap">
+                <button
+                  v-if="canOpenAlloc(row)"
+                  type="button"
+                  class="fk-link refund-alloc__code"
+                  @click="onOpenAlloc(row)"
+                >
+                  {{ row.label || '—' }}
+                </button>
+                <span v-else class="refund-alloc__code">{{ row.label || '—' }}</span>
+                <span v-if="row.isDepositOffset" class="refund-alloc__tag is-deposit">
+                  {{ t('refundOrder.allocDepositOffset') }}
+                </span>
+              </span>
               <span class="refund-alloc__parts">
                 <span class="refund-alloc__tag is-due">
                   {{ t('contract.cancelRefundAllocDue', { amount: money(row.due) }) }}
@@ -297,14 +332,32 @@ function onOpenCashFlows() {
   background: #fff;
   border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e6e6e6);
 }
+.refund-alloc__code-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
 .refund-alloc__code {
   min-width: 0;
   font-size: 0.84rem;
   font-weight: 650;
   color: #3a4a42;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  text-overflow: clip;
   white-space: nowrap;
+}
+
+.refund-alloc__code.fk-link {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+.refund-alloc__tag.is-deposit {
+  color: #b45309;
+  background: #fff7ed;
 }
 .refund-alloc__parts {
   display: inline-flex;

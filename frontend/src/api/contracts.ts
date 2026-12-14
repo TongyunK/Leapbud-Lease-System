@@ -324,6 +324,88 @@ export type ContractDepositTransferRecord = {
   direction: 'in' | 'out'
 }
 
+/** 变更缴费周期预览 */
+export type ChangePaymentCycleInvoiceRow = {
+  id: string
+  invoiceCode: string
+  status: string
+  amount: number
+  periodStart: string
+  periodEnd: string
+  receivedAmount: number
+  openAmount: number
+}
+
+export type ChangePaymentCyclePlannedRow = {
+  periodStart: string
+  periodEnd: string
+  amount: number
+  months: number
+}
+
+export type ChangePaymentCycleWaterfallRow = {
+  periodStart: string
+  periodEnd: string
+  amount: number
+  applied: number
+  remain: number
+}
+
+export type ChangePaymentCyclePreview = {
+  contract: {
+    id: string
+    contractCode: string
+    status: string
+    paymentCycle: string
+    monthlyRent: number
+    endDate: string
+  }
+  fromCycle: string
+  toCycle: string
+  direction: 'shorten' | 'lengthen' | 'same'
+  oldMonths: number
+  newMonths: number
+  latestInvoice: ChangePaymentCycleInvoiceRow | null
+  plannedInvoices: ChangePaymentCyclePlannedRow[]
+  /** 缩短时本次不开、交日任务的后续期次 */
+  deferredInvoices?: ChangePaymentCyclePlannedRow[]
+  netReceived: number
+  waterfall: ChangePaymentCycleWaterfallRow[]
+}
+
+export type ChangePaymentCycleResult = ChangePaymentCyclePreview & {
+  applied: boolean
+  cancelledInvoiceId: string | null
+  newInvoiceIds: string[]
+  contract: { id: string; contractCode: string; paymentCycle: string } | null
+}
+
+export function fetchChangePaymentCyclePreviewApi(
+  id: string,
+  paymentCycle?: string,
+  opts?: { silentError?: boolean },
+) {
+  return request.get<ChangePaymentCyclePreview>(
+    `/contracts/${id}/change-payment-cycle-preview`,
+    {
+      ...opts,
+      params: paymentCycle ? { paymentCycle } : undefined,
+    },
+  )
+}
+
+export function changePaymentCycleApi(
+  id: string,
+  payload: { paymentCycle: string; reason: string },
+  opts?: { silentError?: boolean },
+) {
+  return request.post<ChangePaymentCycleResult>(
+    `/contracts/${id}/change-payment-cycle`,
+    payload,
+    opts,
+  )
+}
+
 export function fetchContractRenewalPreviewApi(
   id: string,
   opts?: { silentError?: boolean },

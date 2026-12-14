@@ -99,7 +99,7 @@ export class UpdateWhatsappAutoNotifyDto {
   reminderDaysBeforeDue?: number
 
   @ApiPropertyOptional({
-    description: '收款期限过后每隔 n 日开罰金／通知（从逾期第 1 天起；1–90）',
+    description: '收款期限过后每隔 n 日开手续费票／通知（从逾期第 1 天起；1–90）',
   })
   @IsOptional()
   @Type(() => Number)
@@ -108,7 +108,7 @@ export class UpdateWhatsappAutoNotifyDto {
   @Max(90)
   lateFeeIntervalDays?: number
 
-  @ApiPropertyOptional({ description: '罰金基数（金额 = 迟交天数 × 基数）' })
+  @ApiPropertyOptional({ description: '手续费基数（金额 = 迟交天数 × 基数）' })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -267,4 +267,19 @@ export class UpdateContractExpiringSoonDto {
   @IsString({ each: true })
   @MaxLength(40, { each: true })
   statuses!: string[]
+}
+
+const OPEN_NOTIFY_CHANNEL_VALUES = ['email', 'sms', 'whatsapp'] as const
+
+/** 系统层开放的通知发送方式 */
+export class UpdateOpenNotifyChannelsDto {
+  @ApiPropertyOptional({
+    description: '已开放渠道（email / sms / whatsapp）；未列入者不可选用、不自动发送',
+    enum: OPEN_NOTIFY_CHANNEL_VALUES,
+    isArray: true,
+  })
+  @IsArray()
+  @ArrayMaxSize(8)
+  @IsIn(OPEN_NOTIFY_CHANNEL_VALUES, { each: true })
+  channels!: Array<(typeof OPEN_NOTIFY_CHANNEL_VALUES)[number]>
 }

@@ -5,6 +5,7 @@
 
 export type ScheduledJobResultPart =
   | { k: 'rentCreated'; n: number }
+  | { k: 'rentCreateFailed'; n: number }
   | { k: 'rentBlockedSigning'; n: number }
   | { k: 'monthlyWa'; n: number }
   | { k: 'waFailed'; n: number }

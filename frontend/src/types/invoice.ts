@@ -39,6 +39,10 @@ export interface InvoiceRecord {
   description: string
   amount: number | null
   status: string
+  /** 收款状态：pending=待收款；partial=部分收款；settled=已收齐 */
+  collectionStatus?: 'pending' | 'partial' | 'settled' | string
+  /** 可退净挂账：Σ max(0, 已收 − 已退) */
+  refundableNet?: number
   invoiceDate: string
   paymentDueDate: string
   salesManagerId: string | null
@@ -81,20 +85,29 @@ export const INVOICE_TYPES = [
   'Others',
   '1, Charging Period',
   'Electricity',
-  /** 超时手续费／罚金（系统逾期任务开票） */
+  /** 空调费 */
+  'Air Conditioning',
+  /** 管理费 */
+  'Management Fee',
+  /** 赔偿金（退租／取消损坏加收等） */
   'Fine',
+  /** 手续费（系统逾期未缴费任务开票） */
+  'Handling Fee',
   /** @deprecated 旧导入兼容，展示等同 Others */
   '10, Other charges',
 ] as const
 
 export type InvoiceType = (typeof INVOICE_TYPES)[number]
 
-/** 合约发票可选类型（不含短租；顺序：Deposit / Charging Period / Electricity / Fine / Others） */
+/** 合约发票可选类型（不含短租） */
 export const CONTRACT_INVOICE_TYPES = [
   'Deposit',
   '1, Charging Period',
   'Electricity',
+  'Air Conditioning',
+  'Management Fee',
   'Fine',
+  'Handling Fee',
   'Others',
 ] as const
 
@@ -111,7 +124,10 @@ export const INVOICE_TYPE_I18N_KEY: Record<string, string> = {
   Others: 'others',
   '1, Charging Period': 'chargingPeriod',
   Electricity: 'electricity',
+  'Air Conditioning': 'airConditioning',
+  'Management Fee': 'managementFee',
   Fine: 'fine',
+  'Handling Fee': 'handlingFee',
   '10, Other charges': 'others',
 }
 

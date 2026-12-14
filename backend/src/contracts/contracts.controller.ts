@@ -14,6 +14,7 @@ import { UserRole } from '@prisma/client';
 import { ContractsService } from './contracts.service';
 import { ContractCancelService } from './contract-cancel.service';
 import { ContractRenewalService } from './contract-renewal.service';
+import { ContractPaymentCycleService } from './contract-payment-cycle.service';
 import {
   BatchUpdateContractsDto,
   CreateContractDto,
@@ -26,6 +27,7 @@ import {
   ConductCancelContractDto,
   ConductCancelRefundDto,
 } from './dto/cancel-contract.dto';
+import { ChangePaymentCycleDto } from './dto/change-payment-cycle.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -47,6 +49,7 @@ export class ContractsController {
     private readonly contractsService: ContractsService,
     private readonly contractCancelService: ContractCancelService,
     private readonly contractRenewalService: ContractRenewalService,
+    private readonly contractPaymentCycleService: ContractPaymentCycleService,
   ) {}
 
   @Get()
@@ -255,6 +258,34 @@ export class ContractsController {
     @CurrentUser() user?: JwtPayload,
   ) {
     return this.contractsService.openOrder(id, dto, actorUserId(user));
+  }
+
+  @RequirePermissions('contracts:changePaymentCycle')
+  @Get(':id/change-payment-cycle-preview')
+  @ApiQuery({ name: 'paymentCycle', required: false })
+  @ApiOkResponse({
+    description:
+      'Preview payment-cycle change: cancel latest auto rent invoice and reslice with waterfall',
+  })
+  changePaymentCyclePreview(
+    @Param('id') id: string,
+    @Query('paymentCycle') paymentCycle?: string,
+  ) {
+    return this.contractPaymentCycleService.preview(id, paymentCycle);
+  }
+
+  @RequirePermissions('contracts:changePaymentCycle')
+  @Post(':id/change-payment-cycle')
+  @ApiOkResponse({
+    description:
+      'Change payment cycle: cancel latest auto rent invoice, recreate by new cycle, waterfall receipts',
+  })
+  changePaymentCycle(
+    @Param('id') id: string,
+    @Body() dto: ChangePaymentCycleDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.contractPaymentCycleService.conduct(id, dto, actorUserId(user));
   }
 
   @RequirePermissions('contracts:create')

@@ -18,6 +18,7 @@ import {
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
 import {
+  cancelInvoiceApi,
   createInvoiceApi,
   deleteInvoiceApi,
   batchDeleteInvoicesApi,
@@ -67,6 +68,7 @@ import TablePagination from '@/components/TablePagination.vue'
 import TableColumnHeader from '@/components/TableColumnHeader.vue'
 import ClearTableFiltersButton from '@/components/ClearTableFiltersButton.vue'
 import InvoiceDetailDrawer from '@/components/InvoiceDetailDrawer.vue'
+import InvoiceRefundDialog from '@/components/InvoiceRefundDialog.vue'
 import CountListPill from '@/components/CountListPill.vue'
 import RelatedReceivablesDrawer from '@/components/RelatedReceivablesDrawer.vue'
 import RelatedReceiptsDrawer from '@/components/RelatedReceiptsDrawer.vue'
@@ -80,13 +82,18 @@ import RelatedEntityDrawers from '@/components/RelatedEntityDrawers.vue'
 import type { CashFlowRecord } from '@/types/cash-flow'
 import { fetchCashFlow } from '@/api/cash-flows'
 import SelectWithViewAction from '@/components/SelectWithViewAction.vue'
+import CustomerCreateDialog from '@/components/CustomerCreateDialog.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ExportIcon from '@/components/icons/ExportIcon.vue'
 import RefreshListButton from '@/components/RefreshListButton.vue'
 import ImportProgressDialog from '@/components/ImportProgressDialog.vue'
 import BatchProgressDialog from '@/components/BatchProgressDialog.vue'
 import type { BatchFailureItem } from '@/components/BatchProgressDialog.vue'
-import { invoiceBillingKindTone, invoiceStatusTone } from '@/constants/statusBadges'
+import {
+  collectionStatusTone,
+  invoiceBillingKindTone,
+  invoiceStatusTone,
+} from '@/constants/statusBadges'
 import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
@@ -108,6 +115,7 @@ import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
+import { OVERLAY_ABOVE_FEATURE_MENU_Z } from '@/composables/useOverlayStackZ'
 import {
   previewInvoicePdfApi,
   prefetchInvoicePdfApi,
@@ -131,6 +139,8 @@ const userStore = useUserStore()
 const buildingScope = useBuildingScopeStore()
 const isMobile = useIsMobile()
 const perms = useResourcePermissions('invoices')
+const refundPerms = useResourcePermissions('refundOrders')
+const customerPerms = useResourcePermissions('customers')
 const SELECT_PAGE_SIZE = 20
 const SHORT_ROOM_PAGE_SIZE = 20
 const {
@@ -148,11 +158,98 @@ const invoiceActionColWidth = computed(() => {
   void locale.value
   // 按实际主列按钮测宽（与合约表同一套 CELL_PAD_RIGHT），勿再 Math.max 无关文案
   const labels = [ACTION_COL_ICON, t('invoice.printInvoice')]
-  if (perms.send) labels.push(t('invoice.resendInvoice'))
   if (perms.update) labels.push(t('common.edit'))
+  if (perms.send) labels.push(t('invoice.resendInvoice'))
+  if (refundPerms.create) labels.push(t('invoice.refund'))
+  if (perms.update) labels.push(t('invoice.cancel'))
   if (perms.delete) labels.push(t('common.delete'))
   return measureActionColWidth(labels)
 })
+
+const refundDialogVisible = ref(false)
+const refundTarget = ref<InvoiceRecord | null>(null)
+const cancellingInvoiceId = ref<string | null>(null)
+
+function invoiceRefundableNet(row: InvoiceRecord | null | undefined) {
+  const n = Number(row?.refundableNet)
+  return Number.isFinite(n) ? Math.round(Math.max(0, n) * 100) / 100 : 0
+}
+
+function canRefundInvoice(row: InvoiceRecord) {
+  return row.status !== '已取消' && invoiceRefundableNet(row) > 0.009
+}
+
+function canCancelInvoice(row: InvoiceRecord) {
+  return row.status !== '已取消'
+}
+
+function openRefund(row: InvoiceRecord, opts?: { force?: boolean }) {
+  if (!refundPerms.create) return
+  if (!opts?.force && !canRefundInvoice(row)) return
+  refundTarget.value = row
+  refundDialogVisible.value = true
+}
+
+async function onCancelInvoice(row: InvoiceRecord) {
+  if (!perms.update || !canCancelInvoice(row) || cancellingInvoiceId.value) return
+  let reason = ''
+  try {
+    const res = await ElMessageBox.prompt(
+      t('invoice.cancelConfirm', { code: row.invoiceCode || row.id }),
+      t('common.tip'),
+      {
+        type: 'warning',
+        inputType: 'textarea',
+        inputPlaceholder: t('invoice.cancelReasonPlaceholder'),
+        inputValidator: (v) => {
+          if (!String(v || '').trim()) return t('invoice.cancelReasonRequired')
+          return true
+        },
+        // 全局 warning 默认确认钮文案是「删除」；取消发票须覆盖
+        confirmButtonText: t('common.confirm'),
+        cancelButtonText: t('common.cancel'),
+        confirmButtonClass: 'lb-message-box__confirm',
+        distinguishCancelAndClose: true,
+      },
+    )
+    reason = String(res?.value || '').trim()
+  } catch {
+    return
+  }
+  if (!reason) {
+    await ElMessageBox.alert(t('invoice.cancelReasonRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  cancellingInvoiceId.value = row.id
+  try {
+    await cancelInvoiceApi(row.id, { reason })
+    await ElMessageBox.alert(t('invoice.cancelled'), t('common.tip'), { type: 'success' })
+    await reloadListAndCounts()
+  } catch (e) {
+    const msg = extractApiErrorMessage(e, t('invoice.cancelFailed'))
+    const needRefund = /挂账|退款|refundable|refund/i.test(msg)
+    if (needRefund && refundPerms.create) {
+      try {
+        await ElMessageBox.confirm(msg, t('common.tip'), {
+          type: 'warning',
+          confirmButtonText: t('invoice.goRefund'),
+          cancelButtonText: t('common.close'),
+          distinguishCancelAndClose: true,
+        })
+        openRefund(row, { force: true })
+      } catch {
+        /* closed */
+      }
+    } else {
+      await ElMessageBox.alert(msg, t('common.tip'), { type: 'error' })
+    }
+  } finally {
+    cancellingInvoiceId.value = null
+  }
+}
 
 const printingInvoiceId = ref<string | null>(null)
 const sendingWhatsappId = ref<string | null>(null)
@@ -412,7 +509,6 @@ async function onPrintInvoice(row: InvoiceRecord) {
   printingInvoiceId.value = row.id
   try {
     await previewInvoicePdfApi(row.id, { autoPrint: false })
-    ElMessage.success(t('invoice.printInvoicePreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('invoice.printInvoiceFailed')
     ElMessage.error(msg)
@@ -536,6 +632,7 @@ const {
       invoiceTypes: packFilterValues(f.invoiceType),
       amounts: packFilterValues(f.amount),
       status: packFilterValues(f.status)?.join(','),
+      collectionStatuses: packFilterValues(f.collectionStatus),
       salesManagers: packFilterValues(f.salesManager),
       sources: packFilterValues(f.source),
       billingKind: packFilterValues(f.billingKind)?.join(','),
@@ -964,6 +1061,15 @@ const statusFilterOptions = computed(() =>
   })),
 )
 
+const COLLECTION_STATUSES = ['pending', 'partial', 'settled'] as const
+
+const collectionStatusFilterOptions = computed(() =>
+  COLLECTION_STATUSES.map((s) => ({
+    value: s,
+    label: collectionStatusLabel(s),
+  })),
+)
+
 /**
  * 类型列宽：按当前语言合约常见类型文案自适应（中/英各自测宽，互不影响）。
  * 不含短租长文案，避免整列被撑太宽；短租靠 show-overflow-tooltip。
@@ -973,7 +1079,10 @@ const invoiceTypeWidthLabels = computed(() => [
   t('invoice.types.others'),
   t('invoice.types.chargingPeriod'),
   t('invoice.types.electricity'),
+  t('invoice.types.airConditioning'),
+  t('invoice.types.managementFee'),
   t('invoice.types.fine'),
+  t('invoice.types.handlingFee'),
 ])
 
 const billingKindFilterOptions = computed(() => [
@@ -1153,6 +1262,9 @@ const shortRoomShowBuildingFilter = computed(
   () => !buildingScope.selectedId && buildingScope.options.length > 1,
 )
 
+/** 大厦／尺寸筛选项须盖过房间下拉（teleport 到 body，避免被房间面板挡住） */
+const shortRoomFilterPopperStyle = { zIndex: OVERLAY_ABOVE_FEATURE_MENU_Z }
+
 const selectedShortCustomer = computed(
   () => shortCustomers.value.find((c) => c.id === form.customerId.trim()) || null,
 )
@@ -1190,6 +1302,7 @@ function onShortCustomerChange(customerId: string) {
   const cid = String(customerId || '').trim()
   if (!cid) return
   const cust = shortCustomers.value.find((c) => c.id === cid)
+  if (cust) pinShortCustomer(cust)
   const room = selectedShortRoom.value
   if (cust && room && buildingConflict(room.buildingId, cust.buildingId)) {
     form.customerId = ''
@@ -1200,6 +1313,24 @@ function onShortCustomerChange(customerId: string) {
     shortRoomHasMore.value = true
     void loadShortRoomsPage(true)
   }
+}
+
+const shortCustomerSelectRef = ref<{ blur: () => void } | null>(null)
+const quickCreateCustomerVisible = ref(false)
+
+function openQuickCreateCustomer() {
+  if (!customerPerms.create) return
+  shortCustomerSelectRef.value?.blur()
+  quickCreateCustomerVisible.value = true
+}
+
+function onQuickCustomerCreated(customer: CustomerRecord) {
+  pinShortCustomer(customer)
+  if (!shortCustomers.value.some((c) => c.id === customer.id)) {
+    shortCustomers.value = [customer, ...shortCustomers.value]
+  }
+  form.customerId = customer.id
+  onShortCustomerChange(customer.id)
 }
 
 function onShortRoomChange(roomId: string) {
@@ -1438,6 +1569,13 @@ function statusLabel(status: string) {
   return t(key) === key ? status : t(key)
 }
 
+function collectionStatusLabel(status: string | null | undefined) {
+  const key = String(status || '').trim()
+  if (!key) return '—'
+  const i18nKey = `invoice.collectionStatus.${key}`
+  return t(i18nKey) === i18nKey ? key : t(i18nKey)
+}
+
 function typeLabel(type: string) {
   const key = INVOICE_TYPE_I18N_KEY[type]
   return key ? t(`invoice.types.${key}`) : type
@@ -1607,6 +1745,26 @@ function todayYmd() {
   return `${y}-${m}-${day}`
 }
 
+/** 短租租赁起止：本地墙钟 `YYYY-MM-DD HH:mm` */
+function nowYmdHm() {
+  const d = new Date()
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${m}-${day} ${hh}:${mm}`
+}
+
+function normalizeRentalDateTime(v?: string | null) {
+  const raw = String(v || '').trim()
+  if (!raw) return ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw} 00:00`
+  const m = raw.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})/)
+  if (m) return `${m[1]} ${m[2]}:${m[3]}`
+  return raw
+}
+
 /** 与自动开票任务「收款期限延後天數」一致；缺省 3 */
 const paymentDueOffsetDays = ref(3)
 
@@ -1651,7 +1809,7 @@ function resetCreateFormDefaults(source: 'contract' | 'short_term') {
   const today = todayYmd()
   form.invoiceDate = today
   form.paymentDueDate = paymentDueFromInvoiceDate(today)
-  if (source === 'short_term') form.rentalStartDate = today
+  if (source === 'short_term') form.rentalStartDate = nowYmdHm()
   ensureSalesManagerOption(meId)
   feeRows.value = defaultCreateFeeRows(today)
   feePage.value = 1
@@ -2179,8 +2337,8 @@ function applyInvoiceToForm(row: InvoiceRecord) {
     remark: row.remark || '',
     customerId: row.customerId || '',
     roomId: row.roomId || '',
-    rentalStartDate: row.rentalStartDate || '',
-    rentalEndDate: row.rentalEndDate || '',
+    rentalStartDate: normalizeRentalDateTime(row.rentalStartDate),
+    rentalEndDate: normalizeRentalDateTime(row.rentalEndDate),
     rentalDurationText: row.rentalDurationText || '',
     referredByCustomerId: row.referredByCustomerId || '',
     roomInfoText: [row.roomCode, row.roomName].filter(Boolean).join(' · ') || row.roomNameText || '',
@@ -2349,7 +2507,6 @@ async function onPreviewInvoiceDraft() {
   previewingDraft.value = true
   try {
     await previewInvoiceDraftPdfApi(draft, editing.value?.id || null)
-    ElMessage.success(t('invoice.printInvoicePreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('invoice.printInvoiceFailed')
     ElMessage.error(msg)
@@ -3173,6 +3330,36 @@ async function onImportFile(ev: Event) {
             </template>
           </el-table-column>
           <el-table-column
+            :min-width="
+              Math.max(
+                96,
+                statusColW(
+                  t('invoice.fields.collectionStatus'),
+                  collectionStatusFilterOptions.map((o) => o.label),
+                ) - 18,
+              )
+            "
+          >
+            <template #header>
+              <TableColumnHeader
+                :label="t('invoice.fields.collectionStatus')"
+                filterable
+                sortable
+                :options="collectionStatusFilterOptions"
+                :model-value="filters.collectionStatus || []"
+                :sort-order="sortOrderOf('collectionStatus')"
+                @update:model-value="(v) => setFilter('collectionStatus', v)"
+                @update:sort-order="(v) => setSort('collectionStatus', v)"
+              />
+            </template>
+            <template #default="{ row }">
+              <StatusBadge
+                :tone="collectionStatusTone(row.collectionStatus)"
+                :label="collectionStatusLabel(row.collectionStatus)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column
             :min-width="colW(t('invoice.fields.salesManager'), { interactive: true, contentMin: 100 })"
             show-overflow-tooltip
           >
@@ -3367,6 +3554,15 @@ async function onImportFile(ev: Event) {
                   {{ t('invoice.printInvoice') }}
                 </button>
                 <button
+                  v-if="perms.update"
+                  v-admin-glow="perms.codes.update"
+                  type="button"
+                  class="action-pill action-pill--edit"
+                  @click.stop="openEdit(row)"
+                >
+                  {{ t('common.edit') }}
+                </button>
+                <button
                   v-if="perms.send"
                   v-admin-glow="perms.codes.send"
                   type="button"
@@ -3379,12 +3575,24 @@ async function onImportFile(ev: Event) {
                   {{ t('invoice.resendInvoice') }}
                 </button>
                 <button
-                  v-if="perms.update" v-admin-glow="perms.codes.update"
+                  v-if="refundPerms.create"
+                  v-admin-glow="refundPerms.codes.create"
                   type="button"
-                  class="action-pill action-pill--edit"
-                  @click.stop="openEdit(row)"
+                  class="action-pill action-pill--accent"
+                  :disabled="!canRefundInvoice(row)"
+                  @click.stop="openRefund(row)"
                 >
-                  {{ t('common.edit') }}
+                  {{ t('invoice.refund') }}
+                </button>
+                <button
+                  v-if="perms.update"
+                  v-admin-glow="perms.codes.update"
+                  type="button"
+                  class="action-pill action-pill--cancel-contract"
+                  :disabled="!canCancelInvoice(row) || cancellingInvoiceId === row.id"
+                  @click.stop="onCancelInvoice(row)"
+                >
+                  {{ t('invoice.cancel') }}
                 </button>
                 <button
                   v-if="perms.delete" v-admin-glow="perms.codes.delete"
@@ -3436,6 +3644,12 @@ async function onImportFile(ev: Event) {
       </div>
     </div>
 
+    <InvoiceRefundDialog
+      v-model="refundDialogVisible"
+      :invoice="refundTarget"
+      @done="reloadListAndCounts"
+    />
+
     <InvoiceDetailDrawer
       v-model="drawerVisible"
       :record="current"
@@ -3443,6 +3657,10 @@ async function onImportFile(ev: Event) {
       @open-contract="(id) => openContractSide(id, 'ltr')"
       @open-customer="(id) => openCustomerSide(id, 'ltr')"
       @open-room="(id) => openRoomSide(id, 'ltr')"
+      @open-receivable-ref="
+        ({ code, invoiceId }) =>
+          relationDrawers?.openReceivableByCode(code, { invoiceId })
+      "
       @open-receivables="openReceivablesSide"
       @open-receipts="openReceiptsSide"
       @open-cash-flows="openCashFlowsSide"
@@ -3484,6 +3702,8 @@ async function onImportFile(ev: Event) {
       :title-context="relatedListInvoice?.invoiceCode || ''"
       desktop-direction="ltr"
       @open-cash-flow="openCashFlowSide"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <CashFlowDetailDrawer
       v-model="cashFlowDrawer"
@@ -3534,6 +3754,7 @@ async function onImportFile(ev: Event) {
               @view="openCustomerSide(form.customerId, 'ltr')"
             >
               <el-select
+                ref="shortCustomerSelectRef"
                 v-model="form.customerId"
                 clearable
                 value-on-clear=""
@@ -3562,6 +3783,17 @@ async function onImportFile(ev: Event) {
                 </el-option>
                 <template #empty>
                   <div class="invoice-short-room-empty">{{ t('invoice.shortCustomerEmpty') }}</div>
+                </template>
+                <template v-if="customerPerms.create" #footer>
+                  <button
+                    v-admin-glow="customerPerms.codes.create"
+                    type="button"
+                    class="contract-select-create"
+                    @mousedown.stop.prevent
+                    @click.stop="openQuickCreateCustomer"
+                  >
+                    {{ t('invoice.quickCreateCustomer') }}
+                  </button>
                 </template>
               </el-select>
             </SelectWithViewAction>
@@ -3624,11 +3856,12 @@ async function onImportFile(ev: Event) {
                       v-if="shortRoomShowBuildingFilter"
                       :model-value="shortRoomBuildingId || undefined"
                       size="small"
-                      clearable value-on-clear=""
+                      clearable
+                      value-on-clear=""
                       filterable
-                      :teleported="false"
                       class="invoice-short-room-filter-select"
                       popper-class="invoice-short-room-filter-popper"
+                      :popper-style="shortRoomFilterPopperStyle"
                       :placeholder="t('invoice.shortRoomFilterBuildingAll')"
                       @visible-change="onShortRoomFilterVisible"
                       @change="onShortRoomBuildingFilterChange"
@@ -3646,10 +3879,11 @@ async function onImportFile(ev: Event) {
                     <el-select
                       :model-value="shortRoomSizeRangeId || undefined"
                       size="small"
-                      clearable value-on-clear=""
-                      :teleported="false"
+                      clearable
+                      value-on-clear=""
                       class="invoice-short-room-filter-select"
                       popper-class="invoice-short-room-filter-popper"
+                      :popper-style="shortRoomFilterPopperStyle"
                       :placeholder="t('invoice.shortRoomFilterSizeAll')"
                       @visible-change="onShortRoomFilterVisible"
                       @change="onShortRoomSizeFilterChange"
@@ -3711,16 +3945,22 @@ async function onImportFile(ev: Event) {
           <el-form-item :label="t('invoice.fields.rentalStartDate')" required>
             <el-date-picker
               v-model="form.rentalStartDate"
-              type="date"
-              value-format="YYYY-MM-DD"
+              type="datetime"
+              format="YYYY-MM-DD HH:mm"
+              value-format="YYYY-MM-DD HH:mm"
+              class="invoice-rental-datetime"
+              popper-class="invoice-rental-datetime-popper"
               style="width: 100%"
             />
           </el-form-item>
           <el-form-item :label="t('invoice.fields.rentalEndDate')" required>
             <el-date-picker
               v-model="form.rentalEndDate"
-              type="date"
-              value-format="YYYY-MM-DD"
+              type="datetime"
+              format="YYYY-MM-DD HH:mm"
+              value-format="YYYY-MM-DD HH:mm"
+              class="invoice-rental-datetime"
+              popper-class="invoice-rental-datetime-popper"
               style="width: 100%"
             />
           </el-form-item>
@@ -4083,6 +4323,12 @@ async function onImportFile(ev: Event) {
       </template>
     </el-dialog>
 
+    <CustomerCreateDialog
+      v-model="quickCreateCustomerVisible"
+      :default-building-id="shortTermFormScopeBuildingId()"
+      @saved="onQuickCustomerCreated"
+    />
+
     <ImportProgressDialog
       v-model="importState.visible"
       :phase="importState.phase"
@@ -4417,6 +4663,15 @@ async function onImportFile(ev: Event) {
 .invoice-form :deep(.el-form-item__label) {
   margin-bottom: 4px !important;
   line-height: 1.2;
+}
+
+/* 短租起止时间：日期时间字偏长，EP 默认偏小，略放大与其它表单项对齐 */
+.invoice-form :deep(.invoice-rental-datetime.el-date-editor) {
+  font-size: 15px;
+}
+.invoice-form :deep(.invoice-rental-datetime .el-input__inner),
+.invoice-form :deep(.invoice-rental-datetime .el-input__wrapper) {
+  font-size: 15px;
 }
 
 .form-section--fees {

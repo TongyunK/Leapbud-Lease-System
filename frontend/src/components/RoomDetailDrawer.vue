@@ -64,7 +64,7 @@ function leaseCapabilityLabel(cap?: RoomLeaseCapability | string | null) {
 /** 详情：可整可分时附带份额数，如 可整可分 (2) */
 function leaseCapabilityDetailLabel(row: RoomRecord) {
   const base = leaseCapabilityLabel(row.leaseCapability)
-  if (row.leaseCapability === 'flexible') {
+  if (row.leaseCapability === 'flexible' || row.leaseCapability === 'part_only') {
     const n = row.splitLabels?.length || 0
     if (n > 0) return `${base} (${n})`
   }
@@ -151,7 +151,10 @@ function emitIfCount(
                 :label="leaseCapabilityDetailLabel(room)"
               />
               <span
-                v-if="room.leaseCapability === 'flexible' && (room.splitLabels?.length || 0) > 0"
+                v-if="
+                  (room.leaseCapability === 'flexible' || room.leaseCapability === 'part_only') &&
+                  (room.splitLabels?.length || 0) > 0
+                "
                 class="room-lease-cap-detail__chips"
                 :title="(room.splitLabels || []).join(' / ')"
               >

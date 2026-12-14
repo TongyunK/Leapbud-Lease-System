@@ -136,8 +136,18 @@ const {
   rows: filtered,
   fields: [
     { prop: 'invoiceAmount', label: t('receivable.fields.invoiceAmount') },
-    { prop: 'receivedAmount', label: t('receivable.fields.receivedAmount') },
     { prop: 'receivableAmount', label: t('receivable.fields.receivableAmount') },
+    { prop: 'receivedAmount', label: t('receivable.fields.receivedAmount') },
+    { prop: 'refundedAmount', label: t('receivable.fields.refundedAmount') },
+    {
+      key: 'netReceived',
+      label: t('receivable.fields.netReceived'),
+      valueOf: (row) =>
+        Math.max(
+          0,
+          (Number(row.receivedAmount) || 0) - (Number(row.refundedAmount) || 0),
+        ),
+    },
   ],
   filterRows: (row) => receivableValidityKey(row.invoiceStatus) === 'active',
 })
@@ -389,6 +399,16 @@ async function onToolbarDelete() {
             </template>
           </el-table-column>
           <el-table-column
+            prop="receivableAmount"
+            :label="t('receivable.fields.receivableAmount')"
+            :min-width="colW(t('receivable.fields.receivableAmount'), { contentMin: 100 })"
+            align="right"
+          >
+            <template #default="{ row }">
+              {{ row.receivableAmount == null ? '—' : formatMoney(row.receivableAmount) }}
+            </template>
+          </el-table-column>
+          <el-table-column
             prop="receivedAmount"
             :label="t('receivable.fields.receivedAmount')"
             :min-width="colW(t('receivable.fields.receivedAmount'), { contentMin: 100 })"
@@ -399,13 +419,31 @@ async function onToolbarDelete() {
             </template>
           </el-table-column>
           <el-table-column
-            prop="receivableAmount"
-            :label="t('receivable.fields.receivableAmount')"
-            :min-width="colW(t('receivable.fields.receivableAmount'), { contentMin: 100 })"
+            prop="refundedAmount"
+            :label="t('receivable.fields.refundedAmount')"
+            :min-width="colW(t('receivable.fields.refundedAmount'), { contentMin: 100 })"
             align="right"
           >
             <template #default="{ row }">
-              {{ row.receivableAmount == null ? '—' : formatMoney(row.receivableAmount) }}
+              {{ row.refundedAmount == null ? '—' : formatMoney(row.refundedAmount) }}
+            </template>
+          </el-table-column>
+          <el-table-column
+            :label="t('receivable.fields.netReceived')"
+            :min-width="colW(t('receivable.fields.netReceived'), { contentMin: 100 })"
+            align="right"
+          >
+            <template #default="{ row }">
+              {{
+                formatMoney(
+                  Math.round(
+                    Math.max(
+                      0,
+                      (Number(row.receivedAmount) || 0) - (Number(row.refundedAmount) || 0),
+                    ) * 100,
+                  ) / 100,
+                )
+              }}
             </template>
           </el-table-column>
         </el-table>

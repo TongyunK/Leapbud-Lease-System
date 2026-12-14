@@ -129,7 +129,7 @@ onBeforeUnmount(() => {
       @close="imageViewerVisible = false"
     />
   </div>
-  <el-empty v-else :description="t('refundOrder.noAttachments')" :image-size="56" />
+  <p v-else class="ro-att__empty">-</p>
 </template>
 
 <style scoped>
@@ -137,6 +137,13 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.ro-att__empty {
+  margin: 0;
+  color: var(--lb-muted, #666);
+  font-size: 0.82rem;
+  line-height: 1.4;
 }
 
 .ro-att__chip {

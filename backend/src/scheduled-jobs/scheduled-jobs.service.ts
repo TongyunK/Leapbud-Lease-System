@@ -42,6 +42,11 @@ import {
 import { InvoiceAutoService } from '../invoices/invoice-auto.service'
 import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import { SystemSettingsService } from '../system-settings/system-settings.service'
+import {
+  filterNotifyChannelsAgainstOpen,
+  isNotifyChannelOpen,
+  parseOccupantNotifyChannels,
+} from '../common/notify-channels'
 
 @Injectable()
 export class ScheduledJobsService implements OnModuleInit {
@@ -61,15 +66,19 @@ export class ScheduledJobsService implements OnModuleInit {
     this.handlers.set(HANDLER_RENT_INVOICE_DUE, async (ctx) => {
       const leadDays = ctx.taskParams.rentInvoiceLeadDays ?? 7
       const paymentDueOffsetDays = ctx.taskParams.paymentDueOffsetDays ?? 3
+      const openChannels = await this.systemSettings.getOpenNotifyChannels()
       const sendNotify =
         isSendEnabled(ctx.taskParams) &&
-        (hasChannel(ctx.taskParams, 'whatsapp') || hasChannel(ctx.taskParams, 'email'))
+        ((isNotifyChannelOpen(openChannels, 'whatsapp') &&
+          hasChannel(ctx.taskParams, 'whatsapp')) ||
+          (isNotifyChannelOpen(openChannels, 'email') && hasChannel(ctx.taskParams, 'email')))
       this.logSkippedChannels(ctx.taskParams, 'rent_invoice_due', ['whatsapp', 'email'])
 
-      const { created, blockedSigning, invoiceIds } = await this.invoiceAuto.runDueRentInvoices(
-        undefined,
-        { leadDays, paymentDueOffsetDays },
-      )
+      // 阶段 1：先开票并落库（与通知完全解耦；单期失败不阻断其它期）
+      const { created, blockedSigning, invoiceIds, createFailed, createErrors } =
+        await this.invoiceAuto.runDueRentInvoices(undefined, { leadDays, paymentDueOffsetDays })
+
+      // 阶段 2：再通知；发送失败／大厦未启用等不影响已开出发票
       let waSent = 0
       let waFailed = 0
       let notifySkipped = 0
@@ -89,17 +98,24 @@ export class ScheduledJobsService implements OnModuleInit {
         )
         for (const id of invoiceIds) {
           const label = codeById.get(id) || id
-          const r = await this.whatsappAutoNotify.notifyMonthlyInvoice(id, { categoryCode })
-          if ('ok' in r && r.ok) {
-            waSent += 1
-          } else if ('skipped' in r && r.skipped) {
-            notifySkipped += 1
-            const reason = String(r.reason || 'skipped').trim() || 'skipped'
-            if (skipReasons.length < 8) skipReasons.push(`${label}:${reason}`)
-          } else if ('ok' in r && r.ok === false) {
+          try {
+            const r = await this.whatsappAutoNotify.notifyMonthlyInvoice(id, { categoryCode })
+            if ('ok' in r && r.ok) {
+              waSent += 1
+            } else if ('skipped' in r && r.skipped) {
+              notifySkipped += 1
+              const reason = String(r.reason || 'skipped').trim() || 'skipped'
+              if (skipReasons.length < 8) skipReasons.push(`${label}:${reason}`)
+            } else if ('ok' in r && r.ok === false) {
+              waFailed += 1
+              const reason = String(r.error || 'unknown').trim() || 'unknown'
+              if (waErrors.length < 8) waErrors.push(`${label}:${reason}`)
+            }
+          } catch (e) {
             waFailed += 1
-            const reason = String(r.error || 'unknown').trim() || 'unknown'
+            const reason = e instanceof Error ? e.message : String(e || 'unknown')
             if (waErrors.length < 8) waErrors.push(`${label}:${reason}`)
+            this.logger.warn(`rent_invoice_due notify failed ${label}: ${reason}`)
           }
         }
       }
@@ -108,24 +124,45 @@ export class ScheduledJobsService implements OnModuleInit {
         { k: 'rentBlockedSigning', n: blockedSigning },
         { k: 'monthlyWa', n: waSent },
       ]
+      if (createFailed > 0) {
+        parts.push({ k: 'rentCreateFailed', n: createFailed })
+        if (createErrors.length) parts.push({ k: 'failReasons', text: createErrors.join('; ') })
+      }
       if (notifySkipped > 0) {
         parts.push({ k: 'notifySkipped', n: notifySkipped })
         if (skipReasons.length) parts.push({ k: 'skipReasons', text: skipReasons.join('; ') })
       }
       if (waFailed > 0) {
         parts.push({ k: 'waFailed', n: waFailed })
-        if (waErrors.length) parts.push({ k: 'failReasons', text: waErrors.join('; ') })
+        if (waErrors.length) {
+          // 开票失败原因优先保留；通知失败另附，避免冲掉开票错误
+          const notifyText = waErrors.join('; ')
+          const existingFail = parts.find((p) => p.k === 'failReasons')
+          if (existingFail && existingFail.k === 'failReasons') {
+            existingFail.text = `${existingFail.text} | notify: ${notifyText}`.slice(0, 1800)
+          } else {
+            parts.push({ k: 'failReasons', text: notifyText })
+          }
+        }
       }
       return {
         message: encodeScheduledJobResultMessage(parts),
-        failed: waFailed > 0,
+        // 仅开票失败判任务失败；通知失败只写入摘要，不影响发票已落库
+        failed: createFailed > 0,
       }
     })
 
     this.handlers.set(HANDLER_WHATSAPP_PAYMENT_REMINDER, async (ctx) => {
+      const openChannels = await this.systemSettings.getOpenNotifyChannels()
       const notify = isSendEnabled(ctx.taskParams)
-      const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
-      const sendEmail = notify && hasChannel(ctx.taskParams, 'email')
+      const sendWa =
+        notify &&
+        isNotifyChannelOpen(openChannels, 'whatsapp') &&
+        hasChannel(ctx.taskParams, 'whatsapp')
+      const sendEmail =
+        notify &&
+        isNotifyChannelOpen(openChannels, 'email') &&
+        hasChannel(ctx.taskParams, 'email')
       this.logSkippedChannels(ctx.taskParams, 'whatsapp_payment_reminder', ['whatsapp', 'email'])
       const { reminders, failed, errors, notifySkipped, skipReasons } =
         await this.whatsappAutoNotify.runBeforeDuePaymentReminders(undefined, {
@@ -153,9 +190,16 @@ export class ScheduledJobsService implements OnModuleInit {
     })
 
     this.handlers.set(HANDLER_WHATSAPP_FINAL_DUE, async (ctx) => {
+      const openChannels = await this.systemSettings.getOpenNotifyChannels()
       const notify = isSendEnabled(ctx.taskParams)
-      const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
-      const sendEmail = notify && hasChannel(ctx.taskParams, 'email')
+      const sendWa =
+        notify &&
+        isNotifyChannelOpen(openChannels, 'whatsapp') &&
+        hasChannel(ctx.taskParams, 'whatsapp')
+      const sendEmail =
+        notify &&
+        isNotifyChannelOpen(openChannels, 'email') &&
+        hasChannel(ctx.taskParams, 'email')
       this.logSkippedChannels(ctx.taskParams, 'whatsapp_final_due', ['whatsapp', 'email'])
       const { reminders, failed, errors, notifySkipped, skipReasons } =
         await this.whatsappAutoNotify.runFinalDuePaymentReminders(undefined, {
@@ -188,9 +232,16 @@ export class ScheduledJobsService implements OnModuleInit {
     })
 
     this.handlers.set(HANDLER_WHATSAPP_LATE_FEE, async (ctx) => {
+      const openChannels = await this.systemSettings.getOpenNotifyChannels()
       const notify = isSendEnabled(ctx.taskParams)
-      const sendWa = notify && hasChannel(ctx.taskParams, 'whatsapp')
-      const sendEmail = notify && hasChannel(ctx.taskParams, 'email')
+      const sendWa =
+        notify &&
+        isNotifyChannelOpen(openChannels, 'whatsapp') &&
+        hasChannel(ctx.taskParams, 'whatsapp')
+      const sendEmail =
+        notify &&
+        isNotifyChannelOpen(openChannels, 'email') &&
+        hasChannel(ctx.taskParams, 'email')
       this.logSkippedChannels(ctx.taskParams, 'whatsapp_late_fee', ['whatsapp', 'email'])
       const { lateFees, lateFeeWa, lateFeeEmail, failed, errors, notifySkipped, skipReasons } =
         await this.whatsappAutoNotify.runDailyLateFees(undefined, {
@@ -386,6 +437,16 @@ export class ScheduledJobsService implements OnModuleInit {
     actorId?: string | null,
   ): Promise<Prisma.InputJsonValue> {
     const merged = mergeTaskParamsForHandler(handlerKey, existingRaw, patch)
+    if (patch.channels != null) {
+      const open = await this.systemSettings.getOpenNotifyChannels()
+      const requested = parseOccupantNotifyChannels(patch.channels)
+      const { closed } = filterNotifyChannelsAgainstOpen(requested, open)
+      if (closed.length) {
+        throw new BadRequestException(
+          `发送渠道未开放：${closed.join('、')}。请在系统设置中开放后再选用`,
+        )
+      }
+    }
     try {
       if (handlerKey === HANDLER_RENT_INVOICE_DUE) {
         if (patch.rentInvoiceLeadDays != null) {

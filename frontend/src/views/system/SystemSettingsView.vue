@@ -10,14 +10,25 @@ import {
   QuestionFilled,
   RefreshRight,
   Plus,
+  Promotion,
+  Iphone,
+  InfoFilled,
 } from '@element-plus/icons-vue'
 import WhatsappIcon from '@/components/icons/WhatsappIcon.vue'
+import type { Component } from 'vue'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import {
   fetchSystemSettings,
+  updateOpenNotifyChannelsApi,
   updateSystemSettingsApi,
   updateWhatsappApiApi,
 } from '@/api/system-settings'
+import {
+  DEFAULT_OPEN_NOTIFY_CHANNELS,
+  SYSTEM_OPEN_NOTIFY_CHANNEL_OPTIONS,
+  parseOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '@/constants/notifyChannels'
 import { uploadAttachmentApi } from '@/api/uploads'
 import AttachmentImageViewer from '@/components/AttachmentImageViewer.vue'
 import WhatsappSettingsPanel from '@/components/WhatsappSettingsPanel.vue'
@@ -28,7 +39,7 @@ import { probeImageHasTransparency } from '@/utils/logoFrame'
 import { formatDateTime } from '@/utils/format'
 import type { BrandingConfig, MailSmtpConfig, WhatsappApiConfig } from '@/types/system-setting'
 
-type SettingsSectionId = 'branding' | 'mail' | 'login' | 'whatsapp'
+type SettingsSectionId = 'branding' | 'mail' | 'login' | 'notifyChannels' | 'whatsapp'
 type WhatsappMainTab = 'connect' | 'numbers' | 'categories' | 'templates'
 type MailMainTab = 'smtp' | 'templates'
 
@@ -43,9 +54,11 @@ const brandingStore = useBrandingStore()
 const loading = ref(false)
 const saving = ref(false)
 const savingWhatsappConnect = ref(false)
+const savingOpenChannels = ref(false)
 const uploadingLogo = ref(false)
 const dirty = ref(false)
 const whatsappConnectDirty = ref(false)
+const openChannelsDirty = ref(false)
 const whatsappMainTab = ref<WhatsappMainTab>('connect')
 const mailMainTab = ref<MailMainTab>('smtp')
 const activeSection = ref<SettingsSectionId>('branding')
@@ -92,6 +105,7 @@ const form = reactive({
   mailSmtp: defaultMail(),
   branding: defaultBranding(),
   whatsappApi: defaultWhatsappApi(),
+  openNotifyChannels: [...DEFAULT_OPEN_NOTIFY_CHANNELS] as OccupantNotifyChannel[],
 })
 
 const snapshot = reactive({
@@ -102,7 +116,32 @@ const snapshot = reactive({
   mailSmtp: defaultMail(),
   branding: defaultBranding(),
   whatsappApi: defaultWhatsappApi(),
+  openNotifyChannels: [...DEFAULT_OPEN_NOTIFY_CHANNELS] as OccupantNotifyChannel[],
 })
+
+const openChannelManageOptions = SYSTEM_OPEN_NOTIFY_CHANNEL_OPTIONS
+
+const openChannelMeta: Record<
+  OccupantNotifyChannel,
+  { icon: Component; tone: 'email' | 'whatsapp' | 'sms'; soon?: boolean }
+> = {
+  email: { icon: Message, tone: 'email' },
+  whatsapp: { icon: WhatsappIcon, tone: 'whatsapp' },
+  sms: { icon: Iphone, tone: 'sms', soon: true },
+}
+
+function isOpenChannelOn(ch: OccupantNotifyChannel) {
+  return form.openNotifyChannels.includes(ch)
+}
+
+function setOpenChannelOn(ch: OccupantNotifyChannel, on: boolean) {
+  if (!perms.update) return
+  const next = new Set(form.openNotifyChannels)
+  if (on) next.add(ch)
+  else next.delete(ch)
+  form.openNotifyChannels = SYSTEM_OPEN_NOTIFY_CHANNEL_OPTIONS.filter((x) => next.has(x))
+  markOpenChannelsDirty()
+}
 
 const sections = computed(() => [
   {
@@ -121,6 +160,11 @@ const sections = computed(() => [
     title: t('systemSettings.sections.login'),
   },
   {
+    id: 'notifyChannels' as const,
+    icon: Promotion,
+    title: t('systemSettings.sections.notifyChannels'),
+  },
+  {
     id: 'whatsapp' as const,
     icon: WhatsappIcon,
     title: t('systemSettings.sections.whatsapp'),
@@ -133,6 +177,7 @@ const whatsappConnectTabActive = computed(
 const mailSmtpTabActive = computed(
   () => activeSection.value === 'mail' && mailMainTab.value === 'smtp',
 )
+const notifyChannelsSectionActive = computed(() => activeSection.value === 'notifyChannels')
 const showSettingsFooter = computed(() => {
   if (activeSection.value === 'whatsapp') return whatsappConnectTabActive.value
   if (activeSection.value === 'mail') return mailSmtpTabActive.value
@@ -140,10 +185,12 @@ const showSettingsFooter = computed(() => {
 })
 const footerDirty = computed(() => {
   if (whatsappConnectTabActive.value) return whatsappConnectDirty.value
+  if (notifyChannelsSectionActive.value) return openChannelsDirty.value
   return dirty.value
 })
 const footerSaving = computed(() => {
   if (whatsappConnectTabActive.value) return savingWhatsappConnect.value
+  if (notifyChannelsSectionActive.value) return savingOpenChannels.value
   return saving.value
 })
 
@@ -264,6 +311,13 @@ function whatsappConnectEqual(a: WhatsappApiConfig, b: WhatsappApiConfig) {
   )
 }
 
+function channelsEqual(a: OccupantNotifyChannel[], b: OccupantNotifyChannel[]) {
+  if (a.length !== b.length) return false
+  const sa = [...a].sort().join(',')
+  const sb = [...b].sort().join(',')
+  return sa === sb
+}
+
 function applySnapshot() {
   snapshot.rentInvoiceLeadDays = Math.trunc(Number(form.rentInvoiceLeadDays)) || 7
   snapshot.loginMaxFailedAttempts = Math.trunc(Number(form.loginMaxFailedAttempts)) || 5
@@ -272,12 +326,18 @@ function applySnapshot() {
   snapshot.mailSmtp = { ...form.mailSmtp }
   snapshot.branding = { ...form.branding }
   snapshot.whatsappApi = { ...form.whatsappApi }
+  snapshot.openNotifyChannels = [...form.openNotifyChannels]
   dirty.value = false
   whatsappConnectDirty.value = false
+  openChannelsDirty.value = false
 }
 
 function markWhatsappConnectDirty() {
   whatsappConnectDirty.value = !whatsappConnectEqual(form.whatsappApi, snapshot.whatsappApi)
+}
+
+function markOpenChannelsDirty() {
+  openChannelsDirty.value = !channelsEqual(form.openNotifyChannels, snapshot.openNotifyChannels)
 }
 
 function secretPayload(value: string | undefined): string | undefined {
@@ -310,6 +370,9 @@ async function load() {
     form.mailSmtp = applyMail(data.mailSmtp || defaultMail())
     form.branding = applyBranding(data.branding)
     form.whatsappApi = applyWhatsappApi(data.whatsappApi)
+    form.openNotifyChannels = Array.isArray(data.openNotifyChannels)
+      ? parseOccupantNotifyChannels(data.openNotifyChannels)
+      : [...DEFAULT_OPEN_NOTIFY_CHANNELS]
     meta.updatedAt = data.updatedAt
     meta.updatedBy = data.updatedBy
     brandingStore.patchFromSettings(form.branding)
@@ -338,12 +401,44 @@ function resetWhatsappConnectForm() {
   whatsappConnectDirty.value = false
 }
 
+function resetOpenChannelsForm() {
+  form.openNotifyChannels = [...snapshot.openNotifyChannels]
+  openChannelsDirty.value = false
+}
+
 function resetFooterForm() {
   if (whatsappConnectTabActive.value) {
     resetWhatsappConnectForm()
     return
   }
+  if (notifyChannelsSectionActive.value) {
+    resetOpenChannelsForm()
+    return
+  }
   resetForm()
+}
+
+async function saveOpenNotifyChannels() {
+  if (!perms.update) return
+  savingOpenChannels.value = true
+  try {
+    const { data } = await updateOpenNotifyChannelsApi({
+      channels: [...form.openNotifyChannels],
+    })
+    form.openNotifyChannels = Array.isArray(data.openNotifyChannels)
+      ? parseOccupantNotifyChannels(data.openNotifyChannels)
+      : [...form.openNotifyChannels]
+    meta.updatedAt = data.updatedAt
+    meta.updatedBy = data.updatedBy
+    applySnapshot()
+    await ElMessageBox.alert(t('systemSettings.saved'), t('common.tip'), { type: 'success' })
+  } catch (e: unknown) {
+    await ElMessageBox.alert(apiErrorMessage(e, t('systemSettings.saveFailed')), t('common.tip'), {
+      type: 'error',
+    })
+  } finally {
+    savingOpenChannels.value = false
+  }
 }
 
 async function saveWhatsappConnect() {
@@ -402,6 +497,10 @@ async function copyWebhookCallbackUrl() {
 async function saveFooter() {
   if (whatsappConnectTabActive.value) {
     await saveWhatsappConnect()
+    return
+  }
+  if (notifyChannelsSectionActive.value) {
+    await saveOpenNotifyChannels()
     return
   }
   await save()
@@ -835,6 +934,74 @@ onMounted(() => {
                     v-model="form.loginCaptchaEnabled"
                     :disabled="!perms.update"
                     @change="markDirty"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section v-else-if="activeSection === 'notifyChannels'" class="settings-card">
+            <header class="settings-card__head">
+              <div class="settings-card__icon" aria-hidden="true">
+                <el-icon :size="19"><Promotion /></el-icon>
+              </div>
+              <div class="settings-card__head-text">
+                <h3 class="settings-card__title">
+                  <span>{{ t('systemSettings.sections.notifyChannels') }}</span>
+                  <el-tooltip
+                    :content="t('systemSettings.sections.notifyChannelsDesc')"
+                    placement="top"
+                    :fallback-placements="['top', 'left', 'right']"
+                  >
+                    <el-icon class="settings-tip" :size="15"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </h3>
+              </div>
+            </header>
+
+            <div class="settings-card__body">
+              <div class="open-channels-banner" role="note">
+                <el-icon class="open-channels-banner__icon" :size="16"><InfoFilled /></el-icon>
+                <p class="open-channels-banner__text">{{ t('systemSettings.openChannelsHint') }}</p>
+              </div>
+
+              <div class="open-channels-list" role="list">
+                <div
+                  v-for="ch in openChannelManageOptions"
+                  :key="ch"
+                  class="open-channel-row"
+                  :class="[
+                    `open-channel-row--${openChannelMeta[ch].tone}`,
+                    {
+                      'is-on': isOpenChannelOn(ch),
+                      'is-soon': openChannelMeta[ch].soon,
+                      'is-disabled': !perms.update,
+                    },
+                  ]"
+                  role="listitem"
+                >
+                  <div class="open-channel-row__main">
+                    <span class="open-channel-row__icon" aria-hidden="true">
+                      <el-icon :size="18"><component :is="openChannelMeta[ch].icon" /></el-icon>
+                    </span>
+                    <div class="open-channel-row__copy">
+                      <div class="open-channel-row__title-line">
+                        <span class="open-channel-row__title">
+                          {{ t(`occupant.notifyChannel.${ch}`) }}
+                        </span>
+                        <span v-if="openChannelMeta[ch].soon" class="open-channel-row__badge">
+                          {{ t('systemSettings.openChannelSoon') }}
+                        </span>
+                      </div>
+                      <p class="open-channel-row__desc">
+                        {{ t(`systemSettings.openChannelDesc.${ch}`) }}
+                      </p>
+                    </div>
+                  </div>
+                  <el-switch
+                    :model-value="isOpenChannelOn(ch)"
+                    :disabled="!perms.update"
+                    @change="(v: string | number | boolean) => setOpenChannelOn(ch, !!v)"
                   />
                 </div>
               </div>
@@ -1721,6 +1888,137 @@ onMounted(() => {
   color: var(--lb-muted, #666);
   white-space: nowrap;
   line-height: 40px;
+}
+
+.open-channels-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 6%, #f7faf8);
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 12%, #e8eee9);
+}
+
+.open-channels-banner__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--lb-brand, #0f4a32);
+}
+
+.open-channels-banner__text {
+  margin: 0;
+  font-size: var(--ss-muted);
+  color: var(--lb-muted, #555);
+  line-height: 1.5;
+}
+
+.open-channels-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.open-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 3%, #f5f5f5);
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 10%, #e6e6e6);
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.open-channel-row.is-on {
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 7%, #fff);
+  border-color: color-mix(in srgb, var(--lb-brand, #0f4a32) 22%, #e0e0e0);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--lb-brand, #0f4a32) 6%, transparent);
+}
+
+.open-channel-row.is-disabled {
+  opacity: 0.72;
+}
+
+.open-channel-row__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.open-channel-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  color: var(--lb-brand, #0f4a32);
+  background: color-mix(in srgb, var(--lb-brand, #0f4a32) 10%, #fff);
+  border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e8e8e8);
+}
+
+.open-channel-row--whatsapp .open-channel-row__icon {
+  color: #1faa59;
+  background: color-mix(in srgb, #25d366 14%, #fff);
+  border-color: color-mix(in srgb, #25d366 22%, #e8e8e8);
+}
+
+.open-channel-row--sms .open-channel-row__icon {
+  color: #5b6b7a;
+  background: color-mix(in srgb, #5b6b7a 10%, #fff);
+  border-color: color-mix(in srgb, #5b6b7a 16%, #e8e8e8);
+}
+
+.open-channel-row--sms:not(.is-on) {
+  opacity: 0.92;
+}
+
+.open-channel-row__copy {
+  min-width: 0;
+}
+
+.open-channel-row__title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.open-channel-row__title {
+  font-size: var(--ss-label);
+  font-weight: 700;
+  color: #1f2a24;
+  line-height: 1.3;
+}
+
+.open-channel-row__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #6b7280;
+  background: color-mix(in srgb, #6b7280 10%, #fff);
+  border: 1px solid color-mix(in srgb, #6b7280 16%, #e5e7eb);
+}
+
+.open-channel-row__desc {
+  margin: 4px 0 0;
+  font-size: var(--ss-muted);
+  color: var(--lb-muted, #666);
+  line-height: 1.45;
 }
 
 .ssl-toggle {

@@ -39,7 +39,11 @@ export type ReceivableListQuery = {
   receivedAmounts?: string[]
   refundedAmounts?: string[]
   receivableAmounts?: string[]
+  /** 净额（已收−已退）筛选值 */
+  netReceivedAmounts?: string[]
   createdBys?: string[]
+  /** 收款状态：pending | partial | settled */
+  collectionStatuses?: string[]
   sortBy?: string
   sortDir?: 'asc' | 'desc'
   invoiceDateFrom?: string
@@ -93,7 +97,13 @@ export function fetchReceivables(params?: ReceivableListQuery) {
   if (params?.receivableAmounts?.length) {
     query.receivableAmounts = params.receivableAmounts.join(',')
   }
+  if (params?.netReceivedAmounts?.length) {
+    query.netReceivedAmounts = params.netReceivedAmounts.join(',')
+  }
   if (params?.createdBys?.length) query.createdBys = params.createdBys.join(',')
+  if (params?.collectionStatuses?.length) {
+    query.collectionStatuses = params.collectionStatuses.join(',')
+  }
   if (params?.sortBy) query.sortBy = params.sortBy
   if (params?.sortDir) query.sortDir = params.sortDir
   if (params?.invoiceDateFrom) query.invoiceDateFrom = params.invoiceDateFrom

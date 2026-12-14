@@ -32,7 +32,7 @@ function onOpen() {
 </script>
 
 <template>
-  <span v-if="!key">—</span>
+  <span v-if="!key">-</span>
   <template v-else>
     <button type="button" class="attachment-link" @click="onOpen">
       <span

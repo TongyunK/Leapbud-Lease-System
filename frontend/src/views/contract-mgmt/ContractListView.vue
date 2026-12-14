@@ -94,6 +94,8 @@ import RelatedDepositDeductionsDrawer from '@/components/RelatedDepositDeduction
 import RelatedDepositRefundsDrawer from '@/components/RelatedDepositRefundsDrawer.vue'
 import RelatedEntityDrawers from '@/components/RelatedEntityDrawers.vue'
 import SelectWithViewAction from '@/components/SelectWithViewAction.vue'
+import RoomCreateDialog from '@/components/RoomCreateDialog.vue'
+import CustomerCreateDialog from '@/components/CustomerCreateDialog.vue'
 import ContractReceivePaymentDialog from '@/components/ContractReceivePaymentDialog.vue'
 import ContractTerminateDialog from '@/components/ContractTerminateDialog.vue'
 import ContractVacateDetailDialog from '@/components/ContractVacateDetailDialog.vue'
@@ -102,6 +104,7 @@ import RelatedCashFlowsDrawer from '@/components/RelatedCashFlowsDrawer.vue'
 import CashFlowDetailDrawer from '@/components/CashFlowDetailDrawer.vue'
 import ContractCancelDialog from '@/components/ContractCancelDialog.vue'
 import ContractRenewDialog from '@/components/ContractRenewDialog.vue'
+import ContractChangePaymentCycleDialog from '@/components/ContractChangePaymentCycleDialog.vue'
 import ContractSettlementRefundDialog from '@/components/ContractSettlementRefundDialog.vue'
 import { fetchContractSettlements } from '@/api/contract-settlements'
 import { fetchRefundOrder } from '@/api/refund-orders'
@@ -135,7 +138,6 @@ import { formatDateTime, formatMoney } from '@/utils/format'
 import { EMPTY_FILTER_VALUE, packFilterValues } from '@/utils/columnFilter'
 import {
   addDaysYmd,
-  endDateFromDuration,
   findFirstPeriodOverlap,
   inferPeriodDurationFromDates,
 } from '@/utils/contractPeriodDuration'
@@ -212,6 +214,8 @@ const isMobile = useIsMobile()
 const userStore = useUserStore()
 const buildingScope = useBuildingScopeStore()
 const perms = useResourcePermissions('contracts')
+const roomPerms = useResourcePermissions('rooms')
+const customerPerms = useResourcePermissions('customers')
 const receiptPerms = useResourcePermissions('receipts')
 const refundOrderPerms = useResourcePermissions('refundOrders')
 const { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, tableLayoutKey } =
@@ -264,6 +268,11 @@ function canTerminateContract(row: ContractRecord) {
 function canRenewContract(row: ContractRecord | null | undefined) {
   if (!row || !perms.create) return false
   return (row.status || '').trim() === '租賃中' && !row.renewedToId
+}
+
+function canChangePaymentCycle(row: ContractRecord | null | undefined) {
+  if (!row || !perms.changePaymentCycle) return false
+  return (row.status || '').trim() === '租賃中'
 }
 
 /** 已退租（或已有终止结算）时可查看退租结算详情 */
@@ -561,6 +570,8 @@ function onSettlementRefundDone() {
 
 const renewVisible = ref(false)
 const renewContract = ref<ContractRecord | null>(null)
+const changePaymentCycleVisible = ref(false)
+const changePaymentCycleContract = ref<ContractRecord | null>(null)
 
 function openRenewContract(row: ContractRecord) {
   if (!canRenewContract(row)) {
@@ -575,6 +586,26 @@ function openRenewContract(row: ContractRecord) {
 }
 
 function onRenewContractDone() {
+  void loadList()
+}
+
+function openChangePaymentCycle(row: ContractRecord) {
+  if (!canChangePaymentCycle(row)) {
+    void ElMessageBox.alert(
+      t('contract.changePaymentCycleOnlyLeased'),
+      t('contract.changePaymentCycleTitle'),
+      {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      },
+    )
+    return
+  }
+  changePaymentCycleContract.value = row
+  changePaymentCycleVisible.value = true
+}
+
+function onChangePaymentCycleDone() {
   void loadList()
 }
 
@@ -736,7 +767,6 @@ async function onPrintAgreement(row: ContractRecord) {
   printingAgreementId.value = row.id
   try {
     await previewAgreementPdfApi(row.id, { autoPrint: false })
-    ElMessage.success(t('contract.printAgreementPreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('contract.printAgreementFailed')
     ElMessage.error(msg)
@@ -779,7 +809,6 @@ async function onPreviewAgreementDraft() {
       remark: payload.remark,
       periods: payload.periods,
     })
-    ElMessage.success(t('contract.printAgreementPreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('contract.printAgreementFailed')
     ElMessage.error(msg)
@@ -820,6 +849,11 @@ const roomSelectKeyword = ref('')
 const customerSelectPage = ref(1)
 const customerSelectHasMore = ref(true)
 const customerSelectKeyword = ref('')
+const roomSelectRef = ref<{ blur: () => void } | null>(null)
+const customerSelectRef = ref<{ blur: () => void } | null>(null)
+const quickCreateRoomVisible = ref(false)
+const quickCreateCustomerVisible = ref(false)
+const quickCreateDialogZ = ref<number | undefined>(undefined)
 let roomSelectScrollEl: HTMLElement | null = null
 let customerSelectScrollEl: HTMLElement | null = null
 let roomSelectScrollHandler: ((e: Event) => void) | null = null
@@ -1572,6 +1606,7 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
@@ -2097,7 +2132,10 @@ function buildingConflict(roomBid?: string | null, custBid?: string | null) {
 const roomPartOptions = computed(() => {
   const room = selectedRoom.value
   if (!room) return [] as { label: string; value: string; disabled: boolean }[]
-  if (room.leaseCapability !== 'flexible') return []
+  const cap = room.leaseCapability || 'flexible'
+  const hasSplits = (room.splitLabels?.length || 0) > 0
+  // 可整可分；或只能分租且已配置份位
+  if (cap !== 'flexible' && !(cap === 'part_only' && hasSplits)) return []
   const labels = room.splitLabels?.length ? room.splitLabels : ['A', 'B']
   // 编辑中：本合约占用（含本合约整租占满的份位）不算「已被他人租用」
   const selfId = editing.value?.id
@@ -2119,6 +2157,10 @@ const roomPartOptions = computed(() => {
 const canWholeLease = computed(() => {
   const room = selectedRoom.value
   if (!room) return true
+  const cap = room.leaseCapability || 'flexible'
+  const hasSplits = (room.splitLabels?.length || 0) > 0
+  // 只能分租且已配份位：不可整租
+  if (cap === 'part_only' && hasSplits) return false
   const selfId = editing.value?.id
   // 本合约已是该房整租占用：允许保持／改回整租（旧数据份位可能未带 contractId）
   if (selfId && room.occupancy?.wholeContractId === selfId) return true
@@ -2136,8 +2178,10 @@ const canWholeLease = computed(() => {
 const canPartLease = computed(() => {
   const room = selectedRoom.value
   if (!room) return true
-  // 仅可整可分可在同一房间内选 A/B/C
-  return room.leaseCapability === 'flexible'
+  const cap = room.leaseCapability || 'flexible'
+  const hasSplits = (room.splitLabels?.length || 0) > 0
+  // 可整可分；或只能分租且已配置份位
+  return cap === 'flexible' || (cap === 'part_only' && hasSplits)
 })
 
 const computedDoorKeyDeposit = computed(() =>
@@ -2475,6 +2519,42 @@ async function onCustomerSelectVisible(open: boolean) {
   customerSelectScrollHandler = bound.handler
 }
 
+function allocQuickCreateDialogZ() {
+  const above = formDialogZ.value || FEATURE_DIALOG_ABOVE_MORE_Z
+  if (formDialogZ.value) raiseFloor(formDialogZ.value)
+  quickCreateDialogZ.value = allocZ(above)
+}
+
+function openQuickCreateRoom() {
+  if (formReadonly.value || !roomPerms.create) return
+  roomSelectRef.value?.blur()
+  allocQuickCreateDialogZ()
+  quickCreateRoomVisible.value = true
+}
+
+function openQuickCreateCustomer() {
+  if (formReadonly.value || !customerPerms.create) return
+  customerSelectRef.value?.blur()
+  allocQuickCreateDialogZ()
+  quickCreateCustomerVisible.value = true
+}
+
+function onQuickRoomCreated(room: RoomRecord) {
+  if (!roomSelectOptions.value.some((r) => r.id === room.id)) {
+    roomSelectOptions.value = [room, ...roomSelectOptions.value]
+  }
+  form.roomId = room.id
+  onRoomSelectChange(room.id)
+}
+
+function onQuickCustomerCreated(customer: CustomerRecord) {
+  if (!customerSelectOptions.value.some((c) => c.id === customer.id)) {
+    customerSelectOptions.value = [customer, ...customerSelectOptions.value]
+  }
+  form.customerId = customer.id
+  onCustomerSelectChange(customer.id)
+}
+
 /**
  * 清空后仍保留曾选过的需求（避免仅靠「当前选中」临时 seed，一点 × 选项就从列表消失）。
  * EP clearable 默认 valueOnClear 为 undefined，须配合 value-on-clear=""。
@@ -2645,10 +2725,21 @@ function onRoomSelectChange(roomId: string) {
       messageBoxOpts({ type: 'warning', confirmButtonText: t('common.confirm') }),
     )
   }
-  if (room.leaseCapability === 'whole_only' || room.leaseCapability === 'part_only') {
+  const cap = room.leaseCapability || 'flexible'
+  const hasSplits = (room.splitLabels?.length || 0) > 0
+  if (cap === 'whole_only' || (cap === 'part_only' && !hasSplits)) {
+    // 只能整租，或只能分租但无份位的旧独立后缀房：整间占用
     form.occupancyMode = 'whole'
     form.partLabel = ''
     form.subleaseMark = ''
+    syncLeaseTypeFromOccupancy()
+    return
+  }
+  if (cap === 'part_only' && hasSplits) {
+    // 只能分租且已配份位：必须分租
+    form.occupancyMode = 'part'
+    form.partLabel = firstFreePartLabel(room)
+    form.subleaseMark = form.partLabel
     syncLeaseTypeFromOccupancy()
     return
   }
@@ -2896,7 +2987,11 @@ watch(
   },
 )
 
+/** 複製合約來源編號（僅新增預填時有值，用於標題提示） */
+const copySourceCode = ref('')
+
 watch(formVisible, (open, wasOpen) => {
+  if (!open) copySourceCode.value = ''
   if (!props.embedCreateOnly) return
   if (open) {
     // 抬高栈顶，避免后续 EP nextZIndex 仍落在弹窗遮罩下
@@ -2939,6 +3034,7 @@ watch(
 function openCreate(prefill?: ContractCreatePrefill | null) {
   if (!perms.create) return
   editing.value = null
+  copySourceCode.value = ''
   roomDepositTouched.value = false
   suppressRequirementReset.value = true
   Object.assign(form, emptyForm())
@@ -2987,6 +3083,8 @@ function openCreate(prefill?: ContractCreatePrefill | null) {
         buildingId: p.buildingId || '',
         buildingName: p.buildingName || '',
         monthlyRent: p.monthlyRent ?? null,
+        leaseCapability: p.leaseCapability || 'flexible',
+        splitLabels: p.splitLabels || [],
       } as RoomRecord,
     ]
   }
@@ -3064,124 +3162,53 @@ function syncPeriodDurationFromDates(p: PeriodFormRow) {
   }
 }
 
-/** 缺开始日时：首段用合约开始日，其后用上一段结束日 + 1 */
-function ensurePeriodStartDate(p: PeriodFormRow, index: number): string {
-  const existing = String(p.startDate || '').trim()
-  if (existing) return existing
-  if (index <= 0) {
-    const contractStart = form.startDate?.trim() || ''
-    if (!contractStart) return ''
-    p.startDate = contractStart
-    return contractStart
-  }
-  const prevEnd = periods.value[index - 1]?.endDate?.trim() || ''
-  if (!prevEnd) return ''
-  const next = addDaysYmd(prevEnd, 1)
-  if (!next) return ''
-  p.startDate = next
-  return next
-}
-
 /**
- * 由单位/数值推算结束日；必要时补开始日。
- */
-function syncPeriodDatesFromDuration(p: PeriodFormRow, index: number) {
-  if (periodDateDurationSyncing) return
-  const start = ensurePeriodStartDate(p, index)
-  if (!start) return
-  const end = endDateFromDuration(start, p.dateUnit, p.dateValue)
-  if (!end) return
-  if (p.endDate === end) return
-
-  periodDateDurationSyncing = true
-  try {
-    p.endDate = end
-  } finally {
-    periodDateDurationSyncing = false
-  }
-}
-
-/**
- * 合约期 → 合约总日期（双向）：首段开始日、末段结束日回写上方。
- * 锁延到 nextTick 再放，避免 watch 同拍再向下推一遍。
+ * 合约期 → 合约总日期：始终用首段开始日、末段结束日回写上方。
  */
 function syncContractDatesFromPeriods() {
   const firstStart = String(periods.value[0]?.startDate || '').trim()
   const lastEnd = String(periods.value[periods.value.length - 1]?.endDate || '').trim()
-  const needStart = Boolean(firstStart && form.startDate !== firstStart)
-  const needEnd = Boolean(lastEnd && form.endDate !== lastEnd)
-  if (!needStart && !needEnd) return
-
-  periodDateDurationSyncing = true
-  try {
-    if (needStart) form.startDate = firstStart
-    if (needEnd) form.endDate = lastEnd
-  } finally {
-    nextTick(() => {
-      periodDateDurationSyncing = false
-    })
-  }
+  if (form.startDate !== firstStart) form.startDate = firstStart
+  if (form.endDate !== lastEnd) form.endDate = lastEnd
 }
 
 /**
- * 从 fromIndex 起向后串联：下一段开始日 = 上一段结束日 + 1，
- * 并按该段单位/数值重算结束日；最后与合约总日期双向对齐。
+ * 从 fromIndex 起向后串联：下一段开始日 = 上一段结束日 + 1（不自动填结束日）；
+ * 最后回写合约总日期。
  */
 function cascadeFollowingPeriods(fromIndex: number) {
   if (fromIndex >= 0 && fromIndex < periods.value.length - 1) {
-    periodDateDurationSyncing = true
-    try {
-      for (let i = fromIndex + 1; i < periods.value.length; i++) {
-        const prevEnd = String(periods.value[i - 1]?.endDate || '').trim()
-        if (!prevEnd) break
-        const nextStart = addDaysYmd(prevEnd, 1)
-        if (!nextStart) break
-        const row = periods.value[i]
-        if (row.startDate !== nextStart) row.startDate = nextStart
-        const newEnd = endDateFromDuration(nextStart, row.dateUnit, row.dateValue)
-        if (newEnd && row.endDate !== newEnd) row.endDate = newEnd
-      }
-    } finally {
-      periodDateDurationSyncing = false
+    for (let i = fromIndex + 1; i < periods.value.length; i++) {
+      const prevEnd = String(periods.value[i - 1]?.endDate || '').trim()
+      if (!prevEnd) break
+      const nextStart = addDaysYmd(prevEnd, 1)
+      if (!nextStart) break
+      const row = periods.value[i]
+      if (row.startDate !== nextStart) row.startDate = nextStart
     }
   }
   syncContractDatesFromPeriods()
 }
 
-/** 改起止日期：两端齐全则反推时长；仅有开始 + 单位/数值则推结束日；再向后串联并回写总日期 */
+/** 改起止日期：两端齐全则反推时长；结束日不自动填；再向后串联并回写总日期 */
 function onPeriodDatesChange(p: PeriodFormRow, index: number) {
   const s = String(p.startDate || '').trim()
   const e = String(p.endDate || '').trim()
-  if (s && e) {
-    syncPeriodDurationFromDates(p)
-  } else if (s) {
-    syncPeriodDatesFromDuration(p, index)
-  }
+  if (s && e) syncPeriodDurationFromDates(p)
   cascadeFollowingPeriods(index)
 }
 
-/** 改单位/数值 → 推算结束日，向后串联，并回写合约总日期 */
-function onPeriodDurationChange(p: PeriodFormRow, index: number) {
-  syncPeriodDatesFromDuration(p, index)
-  cascadeFollowingPeriods(index)
+/** 改单位/数值：不自动填结束日；仅回写已有合约期对应的合约总日期 */
+function onPeriodDurationChange(_p: PeriodFormRow, _index: number) {
+  syncContractDatesFromPeriods()
 }
 
 /**
- * 校验合约期是否符合用户填写的合约起止：
- * - 首段开始日 = 合约开始日
- * - 末段结束日 = 合约结束日
- * - 各段不重叠、段内起止合法
+ * 校验合约期与合约起止：
+ * - 各段起止齐全、段内合法、互不重叠
+ * - 合约开始/结束日始终由合约期回写后再校验
  */
 function validatePeriodsAgainstContractDates(): string | null {
-  const contractStart = form.startDate?.trim() || ''
-  const contractEnd = form.endDate?.trim() || ''
-  if (!contractStart || !contractEnd) {
-    return t('contract.contractDatesRequired')
-  }
-  if (contractEnd < contractStart) {
-    return t('contract.contractDateRangeInvalid')
-  }
-
   const ordered = periods.value
   if (!ordered.length) return t('contract.periodRequired')
 
@@ -3197,45 +3224,17 @@ function validatePeriodsAgainstContractDates(): string | null {
     return t('contract.periodOverlap', { a: overlap.i + 1, b: overlap.j + 1 })
   }
 
-  const firstStart = ordered[0].startDate.trim()
-  const lastEnd = ordered[ordered.length - 1].endDate.trim()
-  if (firstStart !== contractStart) {
-    return t('contract.periodMustMatchContractStart')
+  syncContractDatesFromPeriods()
+  const contractStart = form.startDate?.trim() || ''
+  const contractEnd = form.endDate?.trim() || ''
+  if (!contractStart || !contractEnd) {
+    return t('contract.periodRequired')
   }
-  if (lastEnd !== contractEnd) {
-    return t('contract.periodMustMatchContractEnd')
+  if (contractEnd < contractStart) {
+    return t('contract.contractDateRangeInvalid')
   }
   return null
 }
-
-/** 合约开始日 → 自动填入第一段开始日；有结束则反推时长，否则用单位/数值推结束日 */
-watch(
-  () => form.startDate,
-  (v) => {
-    if (periodDateDurationSyncing) return
-    const start = String(v || '').trim()
-    if (!periods.value.length) periods.value = [defaultPeriodRow()]
-    const first = periods.value[0]
-    if (!first) return
-    if (first.startDate !== start) first.startDate = start
-    onPeriodDatesChange(first, 0)
-  },
-)
-
-/** 合约到期日 → 自动填入最后一段结束日，并反推时长 */
-watch(
-  () => form.endDate,
-  (v) => {
-    if (periodDateDurationSyncing) return
-    const end = String(v || '').trim()
-    if (!periods.value.length) periods.value = [defaultPeriodRow()]
-    const last = periods.value[periods.value.length - 1]
-    const lastIndex = periods.value.length - 1
-    if (!last) return
-    if (last.endDate !== end) last.endDate = end
-    onPeriodDatesChange(last, lastIndex)
-  },
-)
 
 /** 合约期表格每页条数：超过后换页显示 */
 const PERIOD_PAGE_SIZE = 5
@@ -3262,15 +3261,11 @@ function addPeriod() {
   const prev = periods.value[periods.value.length - 1]
   const prevEnd = prev?.endDate?.trim() || ''
   if (prevEnd) {
-    row.startDate = addDaysYmd(prevEnd, 1)
-    // 末段应对齐合约结束日：新增时若合约结束日晚于开始日，预填结束日便于衔接
-    const contractEnd = form.endDate?.trim() || ''
-    if (contractEnd && contractEnd >= row.startDate) {
-      row.endDate = contractEnd
-      syncPeriodDurationFromDates(row)
-    }
+    const nextStart = addDaysYmd(prevEnd, 1)
+    if (nextStart) row.startDate = nextStart
   }
   periods.value.push(row)
+  syncContractDatesFromPeriods()
   periodPage.value = Math.ceil(periods.value.length / PERIOD_PAGE_SIZE)
 }
 
@@ -3281,14 +3276,11 @@ function removePeriod(idx: number) {
     return
   }
   clampPeriodPage()
-  // 删除后把后续段重新接到前一段
+  // 删除后把后续段重新接到前一段，并回写合约起止
   if (idx <= 0) {
     const first = periods.value[0]
-    const contractStart = form.startDate?.trim() || ''
-    if (first && contractStart && first.startDate !== contractStart) {
-      first.startDate = contractStart
-    }
     if (first) onPeriodDatesChange(first, 0)
+    else syncContractDatesFromPeriods()
   } else {
     cascadeFollowingPeriods(idx - 1)
   }
@@ -3400,30 +3392,15 @@ function onPeriodDrop(targetUid: string, e: DragEvent) {
   realignPeriodChainFrom(0)
 }
 
-/** 调序/删除后：从某段起按「上一段结束+1 + 本段时长」重串日期链 */
+/** 调序后：从某段起按「上一段结束+1」重串开始日（不自动填结束日），再回写合约起止 */
 function realignPeriodChainFrom(startIndex: number) {
   const row = periods.value[startIndex]
   if (!row) return
-  if (startIndex === 0) {
-    const contractStart = form.startDate?.trim() || ''
-    if (contractStart && row.startDate !== contractStart) row.startDate = contractStart
-  } else {
+  if (startIndex > 0) {
     const prevEnd = periods.value[startIndex - 1]?.endDate?.trim() || ''
     if (prevEnd) {
       const nextStart = addDaysYmd(prevEnd, 1)
       if (nextStart && row.startDate !== nextStart) row.startDate = nextStart
-    }
-  }
-  const start = String(row.startDate || '').trim()
-  if (start) {
-    const end = endDateFromDuration(start, row.dateUnit, row.dateValue)
-    if (end && row.endDate !== end) {
-      periodDateDurationSyncing = true
-      try {
-        row.endDate = end
-      } finally {
-        periodDateDurationSyncing = false
-      }
     }
   }
   cascadeFollowingPeriods(startIndex)
@@ -3626,6 +3603,101 @@ async function openEdit(row: ContractRecord) {
     if (existing) pinRequirementOption(existing)
   }
   formVisible.value = true
+}
+
+/**
+ * 複製合約：打開「新增」彈窗，帶入來源條款（租金／週期／合約期／借出物品／簽約附件／定金憑證等），
+ * 房間與客戶留空由用戶重選；編號／需求關聯／實際結束日重置。
+ */
+async function openCopy(row: ContractRecord) {
+  if (!perms.create) return
+  let src = row
+  try {
+    const { data } = await fetchContract(row.id)
+    src = data
+  } catch {
+    await ElMessageBox.alert(t('contract.copyLoadFailed'), t('common.tip'), { type: 'error' })
+    return
+  }
+
+  editing.value = null
+  copySourceCode.value = src.contractCode || src.id
+  roomDepositTouched.value = true
+  suppressRequirementReset.value = true
+  Object.assign(form, emptyForm())
+  Object.assign(form, {
+    contractCode: '',
+    roomId: '',
+    customerId: '',
+    salesManagerId: src.salesManagerId || userStore.user?.id?.trim() || '',
+    requirementId: '',
+    startDate: src.startDate || '',
+    endDate: src.endDate || '',
+    actualEndDate: '',
+    leaseType: src.leaseType || leaseTypeOptions.value[0]?.label || '',
+    occupancyMode: (src.occupancyMode === 'part' ? 'part' : 'whole') as 'whole' | 'part',
+    partLabel: src.partLabel || src.subleaseMark || '',
+    status: CONTRACT_STATUSES[0],
+    roomDeposit: src.roomDeposit,
+    monthlyRent: src.monthlyRent,
+    bookingDeposit: src.bookingDeposit,
+    paymentDate: src.paymentDate || todayDateStr(),
+    paymentCycle: coerceContractPaymentCycle(src.paymentCycle),
+    paymentMethod: src.paymentMethod?.trim() || null,
+    paymentVoucher: src.paymentVoucher || '',
+    electricityRate: src.electricityRate ?? 0,
+    miscDeposit: src.miscDeposit ?? 0,
+    doorKeyQty: src.doorKeyQty ?? 0,
+    mailboxKeyQty: src.mailboxKeyQty ?? 0,
+    roomNameText: '',
+    subleaseMark: src.subleaseMark || '',
+    attachment: src.attachment || '',
+    remark: (() => {
+      const prefix = t('contract.copyRemarkPrefix', { code: src.contractCode || src.id })
+      const old = (src.remark || '').trim()
+      if (!old) return prefix
+      if (old.includes(prefix)) return old
+      return `${prefix}\n${old}`
+    })(),
+  })
+  periods.value = src.periods?.length
+    ? src.periods.map((p) => ({
+        uid: newPeriodUid(),
+        dateType: p.dateType,
+        dateUnit: p.dateUnit,
+        dateValue: p.dateValue,
+        startDate: p.startDate || '',
+        endDate: p.endDate || '',
+      }))
+    : [defaultPeriodRow()]
+  periodPage.value = 1
+  loanItems.value = mapLoanItemsFromRecord(src.loanItems).map((f) => ({
+    ...f,
+    uid: newLoanItemUid(),
+  }))
+  loanItemPage.value = 1
+  customerRequirements.value = []
+  pinnedRequirements.value = []
+  roomSelectOptions.value = []
+  customerSelectOptions.value = []
+  roomPickMode.value = 'all'
+  roomSelectPage.value = 1
+  roomSelectHasMore.value = true
+  roomSelectKeyword.value = ''
+  customerSelectPage.value = 1
+  customerSelectHasMore.value = true
+  customerSelectKeyword.value = ''
+  formVisible.value = true
+  suppressRequirementReset.value = false
+}
+
+async function onHeaderCopy() {
+  if (!perms.create) return
+  if (selectedRows.value.length !== 1) {
+    await ElMessageBox.alert(t('contract.copyNeedOne'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  await openCopy(selectedRows.value[0])
 }
 
 function payloadFromForm(issueNow = false) {
@@ -3906,6 +3978,11 @@ function openInvoicesFromAction(row: ContractRecord, opts?: { zIndex?: number })
   relatedInvoicesDrawerVisible.value = true
 }
 
+/** 操作列「收款記錄」：與收款彈窗內入口一致，無收據也可打開 */
+function openReceiptsFromAction(row: ContractRecord, opts?: { zIndex?: number }) {
+  openReceiptsList(row, { force: true, zIndex: opts?.zIndex })
+}
+
 /** 整頁共用「更多」菜單（避免每行 el-dropdown 在 fixed 操作列卡死渲染） */
 const MORE_HOVER_CLOSE_MS = 180
 let contractMoreCloseTimer: ReturnType<typeof setTimeout> | null = null
@@ -4043,10 +4120,23 @@ function onContractMorePick(cmd: string) {
     pinContractMoreForFeatureUi()
     return
   }
+  if (cmd === 'receipts') {
+    pinContractMoreForFeatureUi()
+    openReceiptsFromAction(row)
+    pinContractMoreForFeatureUi()
+    return
+  }
   if (cmd === 'renew') {
     if (!canRenewContract(row)) return
     pinContractMoreForFeatureUi()
     openRenewContract(row)
+    pinContractMoreForFeatureUi()
+    return
+  }
+  if (cmd === 'changePaymentCycle') {
+    if (!canChangePaymentCycle(row)) return
+    pinContractMoreForFeatureUi()
+    openChangePaymentCycle(row)
     pinContractMoreForFeatureUi()
     return
   }
@@ -4426,6 +4516,17 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
           </div>
         </div>
       </div>
+      <button
+        v-if="perms.create"
+        v-admin-glow="perms.codes.create"
+        type="button"
+        class="action-pill action-pill--accent contract-head-copy"
+        :disabled="selectedCount !== 1"
+        :title="selectedCount === 1 ? t('contract.copyHint') : t('contract.copyNeedOne')"
+        @click="onHeaderCopy"
+      >
+        {{ t('contract.copy') }}
+      </button>
       <div class="head-actions">
         <el-popover
           v-if="issueBlockedAlerts.length"
@@ -5258,6 +5359,22 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             >
               {{ t('contract.renew') }}
             </button>
+            <button
+              v-if="perms.changePaymentCycle"
+              v-admin-glow="perms.codes.changePaymentCycle"
+              type="button"
+              class="action-pill action-pill--info"
+              role="menuitem"
+              :disabled="!canChangePaymentCycle(contractMoreRow)"
+              :title="
+                canChangePaymentCycle(contractMoreRow)
+                  ? undefined
+                  : t('contract.changePaymentCycleOnlyLeased')
+              "
+              @click="onContractMorePick('changePaymentCycle')"
+            >
+              {{ t('contract.changePaymentCycle') }}
+            </button>
           </div>
         </section>
         <section class="contract-more-menu__group">
@@ -5270,6 +5387,14 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
               @click="onContractMorePick('invoices')"
             >
               {{ t('contract.invoiceRecords') }}
+            </button>
+            <button
+              type="button"
+              class="action-pill action-pill--view"
+              role="menuitem"
+              @click="onContractMorePick('receipts')"
+            >
+              {{ t('contract.receivePaymentRecords') }}
             </button>
           </div>
         </section>
@@ -5405,6 +5530,9 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       @open-room="(id) => relationDrawers?.openRoomSide(id, 'ltr', { zIndex: refundOrderDrawerZIndex })"
       @open-settlement="(id) => relationDrawers?.openSettlementSide(id, { zIndex: refundOrderDrawerZIndex })"
       @open-cash-flows="openRefundOrderCashFlows"
+      @open-invoice="(id) => relationDrawers?.openInvoiceSide(id, { zIndex: refundOrderDrawerZIndex })"
+      @open-receivable="(id) => relationDrawers?.openReceivableSide(id, { zIndex: refundOrderDrawerZIndex })"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id, { zIndex: refundOrderDrawerZIndex })"
     />
     <RelatedCashFlowsDrawer
       v-model="refundOrderCashFlowsVisible"
@@ -5413,6 +5541,8 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       desktop-direction="ltr"
       :z-index="refundOrderCashFlowsZIndex"
       @open-cash-flow="openRefundOrderCashFlowDetail"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id, { zIndex: refundOrderCashFlowsZIndex })"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id, { zIndex: refundOrderCashFlowsZIndex })"
     />
     <CashFlowDetailDrawer
       v-model="refundOrderCashFlowDrawerVisible"
@@ -5431,6 +5561,8 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       desktop-direction="ltr"
       :z-index="relatedCashFlowsZIndex"
       @open-cash-flow="openContractCashFlowDetail"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id, { zIndex: relatedCashFlowsZIndex })"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id, { zIndex: relatedCashFlowsZIndex })"
     />
     <CashFlowDetailDrawer
       v-model="relatedCashFlowDrawerVisible"
@@ -5467,6 +5599,12 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       @done="onRenewContractDone"
       @open-room="(id, opts) => openRoomSide(id, 'ltr', opts)"
       @open-customer="(id, opts) => openCustomerSide(id, 'ltr', opts)"
+    />
+    <ContractChangePaymentCycleDialog
+      v-model="changePaymentCycleVisible"
+      :contract="changePaymentCycleContract"
+      :z-index="contractMoreVisible ? FEATURE_DIALOG_ABOVE_MORE_Z : undefined"
+      @done="onChangePaymentCycleDone"
     />
 
     <RelatedInvoicesDrawer
@@ -5587,11 +5725,16 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 ? t('contract.view')
                 : editing
                   ? t('contract.edit')
-                  : t('contract.create')
+                  : copySourceCode
+                    ? t('contract.copyTitle')
+                    : t('contract.create')
             }}
           </span>
           <span v-if="formReadonly" class="contract-form-dlg-header__hint">
             {{ t('contract.viewOnlyHint') }}
+          </span>
+          <span v-else-if="copySourceCode && !editing" class="contract-form-dlg-header__hint">
+            {{ t('contract.copyHint') }}
           </span>
         </div>
       </template>
@@ -5616,6 +5759,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 @view="openRoomSide(form.roomId, 'ltr')"
               >
                 <el-select
+                  ref="roomSelectRef"
                   v-model="form.roomId"
                   filterable
                   remote
@@ -5670,6 +5814,26 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                       />
                     </div>
                   </el-option>
+                  <template #empty>
+                    <div class="contract-select-empty">
+                      {{
+                        roomSelectLoading
+                          ? t('common.loading')
+                          : t('contract.roomSelectEmpty')
+                      }}
+                    </div>
+                  </template>
+                  <template v-if="!formReadonly && roomPerms.create" #footer>
+                    <button
+                      v-admin-glow="roomPerms.codes.create"
+                      type="button"
+                      class="contract-select-create"
+                      @mousedown.stop.prevent
+                      @click.stop="openQuickCreateRoom"
+                    >
+                      {{ t('contract.quickCreateRoom') }}
+                    </button>
+                  </template>
                 </el-select>
               </SelectWithViewAction>
             </el-form-item>
@@ -5680,6 +5844,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 @view="openCustomerSide(form.customerId, 'ltr')"
               >
                 <el-select
+                  ref="customerSelectRef"
                   v-model="form.customerId"
                   filterable
                   remote
@@ -5715,6 +5880,17 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                           : t('contract.customerSelectEmpty')
                       }}
                     </div>
+                  </template>
+                  <template v-if="!formReadonly && customerPerms.create" #footer>
+                    <button
+                      v-admin-glow="customerPerms.codes.create"
+                      type="button"
+                      class="contract-select-create"
+                      @mousedown.stop.prevent
+                      @click.stop="openQuickCreateCustomer"
+                    >
+                      {{ t('contract.quickCreateCustomer') }}
+                    </button>
                   </template>
                 </el-select>
               </SelectWithViewAction>
@@ -5780,6 +5956,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 type="date"
                 value-format="YYYY-MM-DD"
                 style="width: 100%"
+                editable
                 :popper-style="formFieldPopperStyle"
               />
             </el-form-item>
@@ -5789,6 +5966,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 type="date"
                 value-format="YYYY-MM-DD"
                 style="width: 100%"
+                editable
                 :popper-style="formFieldPopperStyle"
               />
             </el-form-item>
@@ -6219,14 +6397,70 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
         <section class="form-section">
           <h3>{{ t('contract.sections.finance') }}</h3>
           <div class="form-grid form-grid--finance">
+            <el-form-item :label="t('contract.fields.roomDeposit')">
+              <el-input-number
+                v-model="form.roomDeposit"
+                :min="0"
+                :precision="2"
+                :step="10"
+                controls-position="right"
+                style="width: 100%"
+                @change="onRoomDepositUserChange"
+              />
+            </el-form-item>
             <el-form-item :label="t('contract.fields.monthlyRent')">
               <el-input-number
                 v-model="form.monthlyRent"
                 :min="0"
                 :precision="2"
+                :step="10"
                 controls-position="right"
                 style="width: 100%"
               />
+            </el-form-item>
+            <el-form-item :label="t('contract.fields.miscDeposit')">
+              <el-input-number
+                v-model="form.miscDeposit"
+                :min="0"
+                :precision="2"
+                controls-position="right"
+                style="width: 100%"
+              />
+            </el-form-item>
+            <el-form-item :label="doorKeyQtyLabel">
+              <el-input-number
+                v-model="form.doorKeyQty"
+                :min="0"
+                :precision="0"
+                controls-position="right"
+                style="width: 100%"
+              />
+            </el-form-item>
+            <el-form-item :label="mailboxKeyQtyLabel">
+              <el-input-number
+                v-model="form.mailboxKeyQty"
+                :min="0"
+                :precision="0"
+                controls-position="right"
+                style="width: 100%"
+              />
+            </el-form-item>
+            <el-form-item>
+              <template #label>
+                <span class="form-label-with-tip">
+                  {{ t('contract.fields.loanItemsDeposit') }}
+                  <el-tooltip
+                    :content="t('contract.fields.loanItemsDepositHint')"
+                    placement="top"
+                    :popper-style="formTipPopperStyle"
+                  >
+                    <el-icon class="form-label-tip" :size="14"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </span>
+              </template>
+              <div class="total-deposit-field">
+                <span class="total-deposit-field__value">{{ formatMoney(computedLoanItemsDeposit) }}</span>
+              </div>
             </el-form-item>
             <el-form-item :label="t('contract.fields.electricityRate')">
               <el-input-number
@@ -6255,60 +6489,6 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                   :value="pc"
                 />
               </el-select>
-            </el-form-item>
-            <el-form-item :label="t('contract.fields.roomDeposit')">
-              <el-input-number
-                v-model="form.roomDeposit"
-                :min="0"
-                :precision="2"
-                controls-position="right"
-                style="width: 100%"
-                @change="onRoomDepositUserChange"
-              />
-            </el-form-item>
-            <el-form-item>
-              <template #label>
-                <span class="form-label-with-tip">
-                  {{ t('contract.fields.loanItemsDeposit') }}
-                  <el-tooltip
-                    :content="t('contract.fields.loanItemsDepositHint')"
-                    placement="top"
-                    :popper-style="formTipPopperStyle"
-                  >
-                    <el-icon class="form-label-tip" :size="14"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-              </template>
-              <div class="total-deposit-field">
-                <span class="total-deposit-field__value">{{ formatMoney(computedLoanItemsDeposit) }}</span>
-              </div>
-            </el-form-item>
-            <el-form-item :label="t('contract.fields.miscDeposit')">
-              <el-input-number
-                v-model="form.miscDeposit"
-                :min="0"
-                :precision="2"
-                controls-position="right"
-                style="width: 100%"
-              />
-            </el-form-item>
-            <el-form-item :label="doorKeyQtyLabel">
-              <el-input-number
-                v-model="form.doorKeyQty"
-                :min="0"
-                :precision="0"
-                controls-position="right"
-                style="width: 100%"
-              />
-            </el-form-item>
-            <el-form-item :label="mailboxKeyQtyLabel">
-              <el-input-number
-                v-model="form.mailboxKeyQty"
-                :min="0"
-                :precision="0"
-                controls-position="right"
-                style="width: 100%"
-              />
             </el-form-item>
             <el-form-item>
               <template #label>
@@ -6367,6 +6547,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 v-model="form.bookingDeposit"
                 :min="0"
                 :precision="2"
+                :step="10"
                 controls-position="right"
                 style="width: 100%"
                 :disabled="formReadonly || bookingDepositLocked"
@@ -6494,6 +6675,19 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
         </div>
       </template>
     </el-dialog>
+
+    <RoomCreateDialog
+      v-model="quickCreateRoomVisible"
+      :z-index="quickCreateDialogZ"
+      :default-building-id="contractFormScopeBuildingId()"
+      @saved="onQuickRoomCreated"
+    />
+    <CustomerCreateDialog
+      v-model="quickCreateCustomerVisible"
+      :z-index="quickCreateDialogZ"
+      :default-building-id="contractFormScopeBuildingId()"
+      @saved="onQuickCustomerCreated"
+    />
 
     <el-dialog
       v-model="topUpVisible"
@@ -6633,6 +6827,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             v-model="topUpForm.amount"
             :min="0.01"
             :precision="2"
+            :step="10"
             controls-position="right"
             style="width: 100%"
           />
@@ -6807,6 +7002,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             v-model="batchEditForm.monthlyRent"
             :min="0"
             :precision="2"
+            :step="10"
             :disabled="!batchEditEnable.monthlyRent"
             controls-position="right"
             style="width: 100%"
@@ -6820,6 +7016,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             v-model="batchEditForm.roomDeposit"
             :min="0"
             :precision="2"
+            :step="10"
             :disabled="!batchEditEnable.roomDeposit"
             controls-position="right"
             style="width: 100%"
@@ -6860,6 +7057,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             v-model="batchEditForm.bookingDeposit"
             :min="0"
             :precision="2"
+            :step="10"
             :disabled="!batchEditEnable.bookingDeposit"
             controls-position="right"
             style="width: 100%"
@@ -7034,6 +7232,16 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
 
 .head-search {
   width: min(280px, 42vw);
+}
+
+.contract-head-copy {
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.contract-head-copy:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .issue-blocked-chip {

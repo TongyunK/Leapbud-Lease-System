@@ -27,7 +27,7 @@ import { ContractChangeLogsQueryService } from './contract-change-logs-query.ser
     AuthModule,
     NumberingRulesModule,
     forwardRef(() => ReceiptsModule),
-    InvoicesModule,
+    forwardRef(() => InvoicesModule),
     CustomerRequirementsModule,
   ],
   controllers: [

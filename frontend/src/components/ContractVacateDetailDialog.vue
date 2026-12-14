@@ -83,9 +83,8 @@ const dateFieldLabel = computed(() =>
 const showCollectAction = computed(
   () => !isCancelDetail.value && receiptPerms.create,
 )
-const showRefundAction = computed(
-  () => isCancelDetail.value && refundOrderPerms.update,
-)
+/** 按金／定金退还区：取消与退租共用退款快捷入口 */
+const showRefundAction = computed(() => refundOrderPerms.update)
 
 /** 备注与终止原因相同时不重复展示 */
 const showRemark = computed(() => {
@@ -284,6 +283,53 @@ const receivableSettled = computed(
     settlementCollectRemaining.value <= 0.009 && receivableOpenTotal.value <= 0.009,
 )
 
+/** 取消结算明细中的发票现金／按金扣留（按 invoiceId；无发票的旧汇总行后面再摊） */
+const cancelForfeitByInvoiceId = computed(() => {
+  const map = new Map<string, number>()
+  let orphan = 0
+  for (const it of record.value?.items || []) {
+    const remark = (it.remark || '').trim()
+    const desc = it.description || ''
+    const isCashForfeit =
+      remark === 'invoice_cash_forfeit' ||
+      remark === 'room_deposit_cash_forfeit' ||
+      /^取消合[约約](?:扣留|扣除)[发發]票另收/.test(desc) ||
+      /^取消合[约約](?:扣留|扣除)按金/.test(desc)
+    if (!isCashForfeit) continue
+    const amt = round2(Number(it.amount) || 0)
+    if (amt <= 0.009) continue
+    const invId = (it.invoiceId || '').trim()
+    if (invId) map.set(invId, round2((map.get(invId) || 0) + amt))
+    else orphan = round2(orphan + amt)
+  }
+  // 旧数据扣留行无 invoiceId：摊到「已收−已退」最接近扣留额的发票应收
+  if (orphan > 0.009) {
+    let bestId = ''
+    let bestDiff = Number.POSITIVE_INFINITY
+    for (const r of receivables.value) {
+      const invId = (r.invoiceId || '').trim()
+      if (!invId || map.has(invId)) continue
+      const received = round2(Number(r.receivedAmount) || 0)
+      const refunded = round2(Number(r.refundedAmount) || 0)
+      const remain = round2(Math.max(0, received - refunded))
+      if (remain <= 0.009) continue
+      const diff = Math.abs(remain - orphan)
+      if (diff < bestDiff) {
+        bestDiff = diff
+        bestId = invId
+      }
+    }
+    if (bestId) map.set(bestId, round2((map.get(bestId) || 0) + orphan))
+  }
+  return map
+})
+
+function cancelRowForfeit(r: ReceivableRecord) {
+  const invId = (r.invoiceId || '').trim()
+  if (!invId) return 0
+  return round2(cancelForfeitByInvoiceId.value.get(invId) || 0)
+}
+
 /** 取消详情：发票口径（含已作废）— 开票／已收／需退／未退 */
 const cancelInvoiceTotal = computed(() =>
   round2(receivables.value.reduce((s, r) => s + (Number(r.invoiceAmount) || 0), 0)),
@@ -291,8 +337,10 @@ const cancelInvoiceTotal = computed(() =>
 const cancelReceivedTotal = computed(() =>
   round2(receivables.value.reduce((s, r) => s + (Number(r.receivedAmount) || 0), 0)),
 )
-/** 需退＝取消前已收（应退回的收款） */
-const cancelRefundDueTotal = computed(() => cancelReceivedTotal.value)
+/** 需退＝已收 − 扣留不退（扣留不是退款，只是不再应退） */
+const cancelRefundDueTotal = computed(() =>
+  round2(receivables.value.reduce((s, r) => s + cancelRowRefundDue(r), 0)),
+)
 const cancelRefundedTotal = computed(() =>
   round2(receivables.value.reduce((s, r) => s + (Number(r.refundedAmount) || 0), 0)),
 )
@@ -301,8 +349,31 @@ const cancelRefundRemainTotal = computed(() =>
 )
 const cancelInvoiceRefundSettled = computed(() => cancelRefundRemainTotal.value <= 0.009)
 
+/** 退租结算待退（按金／定金退还区禁用「退款」用） */
+const settlementRefundRemaining = computed(() => {
+  if (record.value?.refundRemaining != null) {
+    return round2(Math.max(0, Number(record.value.refundRemaining) || 0))
+  }
+  return round2(
+    Math.max(
+      0,
+      (Number(record.value?.refundDueTotal) || 0) - (Number(record.value?.refundedTotal) || 0),
+    ),
+  )
+})
+const vacateRefundSettled = computed(() => settlementRefundRemaining.value <= 0.009)
+const refundActionSettled = computed(() =>
+  isCancelDetail.value ? cancelInvoiceRefundSettled.value : vacateRefundSettled.value,
+)
+const refundActionSettledHint = computed(() =>
+  isCancelDetail.value
+    ? t('contract.cancelInvoiceRefundSettledOk')
+    : t('contract.vacateRefundSettledOk'),
+)
+
 function cancelRowRefundDue(r: ReceivableRecord) {
-  return round2(Number(r.receivedAmount) || 0)
+  const received = round2(Number(r.receivedAmount) || 0)
+  return round2(Math.max(0, received - cancelRowForfeit(r)))
 }
 function cancelRowRefunded(r: ReceivableRecord) {
   return round2(Number(r.refundedAmount) || 0)
@@ -346,12 +417,16 @@ function isReceivableInvalid(r: ReceivableRecord) {
   return receivableValidityKey(r.invoiceStatus) === 'invalid'
 }
 
-/** 失效应收旁标注说明：有已收净额→「需退」；未交作废→「不退」 */
+/** 失效应收旁标注：按金已收已全额抵扣损坏→「不退」；仍有应退净额→「需退」；否则「不退」 */
 function receivableInvalidNote(r: ReceivableRecord): 'needRefund' | 'noRefund' | null {
   if (!isReceivableInvalid(r)) return null
-  const received = Number(r.receivedAmount) || 0
-  const refunded = Number(r.refundedAmount) || 0
-  return received - refunded > 0.009 ? 'needRefund' : 'noRefund'
+  if (isDepositInvoiceType(r.invoiceType)) {
+    const roomRefundDue = round2(
+      Math.max(0, depositPaid.value - depositDeductionTotal.value),
+    )
+    if (roomRefundDue <= 0.009) return 'noRefund'
+  }
+  return cancelRowRefundRemain(r) > 0.009 ? 'needRefund' : 'noRefund'
 }
 
 /** 退租超额赔付开具的发票／应收（结算明细 remark=excess_compensation，或描述含「超出按金」） */
@@ -657,15 +732,28 @@ function loanToneClass(row: ContractSettlementItemRecord) {
         </section>
 
         <section class="term-dlg__section">
-          <div class="term-dlg__section-head">
-            <span class="term-dlg__step">{{ isCancelDetail ? 2 : 4 }}</span>
-            <h4>
-              {{
-                isCancelDetail
-                  ? t('contract.cancelSectionMoney')
-                  : t('contract.terminateSectionRefund')
-              }}
-            </h4>
+          <div class="term-dlg__section-head term-dlg__section-head--with-action">
+            <div class="term-dlg__section-head-main">
+              <span class="term-dlg__step">{{ isCancelDetail ? 2 : 4 }}</span>
+              <h4>
+                {{
+                  isCancelDetail
+                    ? t('contract.cancelSectionMoney')
+                    : t('contract.terminateSectionRefund')
+                }}
+              </h4>
+            </div>
+            <button
+              v-if="showRefundAction"
+              v-admin-glow="refundOrderPerms.codes.update"
+              type="button"
+              class="action-pill action-pill--accent term-dlg__head-action"
+              :disabled="refundActionSettled"
+              :title="refundActionSettled ? refundActionSettledHint : undefined"
+              @click="emit('refund')"
+            >
+              {{ t('contract.cancelRefund') }}
+            </button>
           </div>
           <div class="term-dlg__tiles term-dlg__tiles--5">
             <div class="term-dlg__tile term-dlg__tile--refund">
@@ -820,21 +908,6 @@ function loanToneClass(row: ContractSettlementItemRecord) {
               @click="emit('collectPayment')"
             >
               {{ t('contract.receivePayment') }}
-            </button>
-            <button
-              v-if="showRefundAction"
-              v-admin-glow="refundOrderPerms.codes.update"
-              type="button"
-              class="action-pill action-pill--accent term-dlg__head-action"
-              :disabled="cancelInvoiceRefundSettled"
-              :title="
-                cancelInvoiceRefundSettled
-                  ? t('contract.cancelInvoiceRefundSettledOk')
-                  : undefined
-              "
-              @click="emit('refund')"
-            >
-              {{ t('contract.cancelRefund') }}
             </button>
           </div>
           <template v-if="isCancelDetail">

@@ -181,6 +181,8 @@ export async function incrementReceivableRefundedAmount(
       receivableAmount: dec(outstanding),
     },
   })
+
+  await recalcSettlementCollectForReceivable(db, id)
 }
 
 /** 同步多张应收的已收（去重） */
@@ -385,15 +387,487 @@ type RefundOrderItemLike = {
 }
 
 /**
+ * 本次打款按明细 FIFO 落在 booking_deposit 上的金额（定金退还份额）。
+ * paidBefore／payAmount 语义同 allocateRefundOrderPayoutToReceivables。
+ */
+export function bookingDepositShareOfRefundPay(
+  items: RefundOrderItemLike[],
+  paidBefore: number,
+  payAmount: number,
+): number {
+  const pay = round2(Math.max(0, Number(payAmount) || 0))
+  if (pay <= 0.009) return 0
+
+  const sorted = [...(items || [])].sort(
+    (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0),
+  )
+
+  let paidLeft = round2(Math.max(0, Number(paidBefore) || 0))
+  const remainingRows: Array<{ itemType: string; due: number }> = []
+  for (const it of sorted) {
+    const full = round2(Number(it.amount?.toString?.() ?? it.amount ?? 0))
+    if (full <= 0.009) continue
+    const covered = round2(Math.min(full, paidLeft))
+    paidLeft = round2(Math.max(0, paidLeft - covered))
+    const due = round2(Math.max(0, full - covered))
+    if (due <= 0.009) continue
+    remainingRows.push({
+      itemType: (it.itemType || '').trim() || 'other',
+      due,
+    })
+  }
+
+  let left = pay
+  let booking = 0
+  for (const row of remainingRows) {
+    if (left <= 0.009) break
+    const slice = round2(Math.min(row.due, left))
+    if (slice <= 0.009) continue
+    left = round2(Math.max(0, left - slice))
+    if (row.itemType === 'booking_deposit') {
+      booking = round2(booking + slice)
+    }
+  }
+  return booking
+}
+
+/** 发票可退净挂账（已收 − 已退）与退款明细建议 */
+export type InvoiceRefundableItem = {
+  receivableId: string
+  amount: number
+  receiptId: string | null
+  description: string
+  /** invoice_cash=另收；invoice_deposit_offset=定金抵扣退回；other=其它仍回写应收已退 */
+  itemType: string
+}
+
+export type InvoiceRefundableSnapshot = {
+  invoiceId: string
+  invoiceCode: string
+  status: string
+  contractId: string | null
+  customerId: string
+  roomId: string | null
+  received: number
+  refunded: number
+  /** Σ max(0, 已收 − 已退) */
+  net: number
+  items: InvoiceRefundableItem[]
+}
+
+type ReceiptCap = { receiptId: string; left: number }
+
+/**
+ * 纠正「定金抵扣退款」误挂到另收收据：按现金分摊额度 FIFO 占满后，
+ * 超额退款明细改挂定金收据（整笔可改挂则改；跨界则拆成两条）。
+ */
+export async function repairReceivableRefundItemReceiptLinks(
+  db: DbClient,
+  receivableId: string,
+) {
+  const id = (receivableId || '').trim()
+  if (!id) return
+
+  const [allocations, depositMovs, legacyReceipts, items] = await Promise.all([
+    db.receiptAllocation.findMany({
+      where: { receivableId: id, receipt: { kind: ReceiptKind.invoice } },
+      select: { receiptId: true, amount: true },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+    }),
+    // apply＝抵扣中；refund＝发票退款已冲抵扣后的定金退回（仍应用来挂回定金收据）
+    db.bookingDepositMovement.findMany({
+      where: {
+        receivableId: id,
+        type: {
+          in: [BookingDepositMovementType.apply, BookingDepositMovementType.refund],
+        },
+      },
+      select: { bookingDepositReceiptId: true, amount: true, type: true },
+      orderBy: [{ movementDate: 'asc' }, { createdAt: 'asc' }],
+    }),
+    db.receipt.findMany({
+      where: { receivableId: id, kind: ReceiptKind.invoice },
+      select: { id: true, amount: true },
+      orderBy: { createdAt: 'asc' },
+    }),
+    db.refundItem.findMany({
+      where: {
+        receivableId: id,
+        refundOrder: { status: { not: 'cancelled' } },
+      },
+      select: {
+        id: true,
+        amount: true,
+        receiptId: true,
+        refundOrderId: true,
+        sortOrder: true,
+        itemType: true,
+        description: true,
+        remark: true,
+      },
+      orderBy: [{ createdAt: 'asc' }, { sortOrder: 'asc' }],
+    }),
+  ])
+
+  if (!items.length) return
+
+  const cashCaps: ReceiptCap[] = []
+  const seenCash = new Set<string>()
+  for (const a of allocations) {
+    const rid = (a.receiptId || '').trim()
+    if (!rid) continue
+    cashCaps.push({ receiptId: rid, left: round2(Number(a.amount.toString())) })
+    seenCash.add(rid)
+  }
+  if (!cashCaps.length) {
+    for (const r of legacyReceipts) {
+      const rid = (r.id || '').trim()
+      if (!rid || seenCash.has(rid)) continue
+      cashCaps.push({ receiptId: rid, left: round2(Number(r.amount.toString())) })
+      seenCash.add(rid)
+    }
+  }
+
+  const depCaps: ReceiptCap[] = []
+  const seenDep = new Set<string>()
+  for (const m of depositMovs) {
+    const rid = (m.bookingDepositReceiptId || '').trim()
+    if (!rid || seenDep.has(rid)) {
+      if (rid) {
+        const hit = depCaps.find((c) => c.receiptId === rid)
+        if (hit) hit.left = round2(hit.left + Number(m.amount.toString()))
+      }
+      continue
+    }
+    depCaps.push({
+      receiptId: rid,
+      left: round2(Number(m.amount.toString())),
+    })
+    seenDep.add(rid)
+  }
+
+  if (!cashCaps.length && !depCaps.length) return
+
+  const isDepositOffsetItem = (it: {
+    itemType?: string | null
+    description?: string | null
+  }) => {
+    const typ = (it.itemType || '').trim()
+    if (typ === 'invoice_deposit_offset') return true
+    return /定金抵扣/.test(it.description || '')
+  }
+
+  const takeFromCaps = (
+    caps: ReceiptCap[],
+    want: number,
+  ): { receiptId: string; take: number } | null => {
+    const need = round2(Math.max(0, want))
+    if (need <= 0.009) return null
+    for (const c of caps) {
+      if (c.left <= 0.009) continue
+      const take = round2(Math.min(c.left, need))
+      if (take <= 0.009) continue
+      c.left = round2(c.left - take)
+      return { receiptId: c.receiptId, take }
+    }
+    return null
+  }
+
+  for (const it of items) {
+    let left = round2(Number(it.amount.toString()))
+    if (left <= 0.009) continue
+
+    const depositOnly = isDepositOffsetItem(it)
+    const slices: Array<{ receiptId: string | null; amount: number }> = []
+    while (left > 0.009) {
+      // 定金抵扣行优先挂定金收据，避免被现金额度「吃掉」或修成 receiptId=null
+      if (depositOnly) {
+        const fromDepFirst = takeFromCaps(depCaps, left)
+        if (fromDepFirst) {
+          slices.push({ receiptId: fromDepFirst.receiptId, amount: fromDepFirst.take })
+          left = round2(left - fromDepFirst.take)
+          continue
+        }
+        const fallbackDep = depCaps[0]?.receiptId || (it.receiptId || '').trim() || null
+        slices.push({ receiptId: fallbackDep, amount: left })
+        left = 0
+        continue
+      }
+      const fromCash = takeFromCaps(cashCaps, left)
+      if (fromCash) {
+        slices.push({ receiptId: fromCash.receiptId, amount: fromCash.take })
+        left = round2(left - fromCash.take)
+        continue
+      }
+      const fromDep = takeFromCaps(depCaps, left)
+      if (fromDep) {
+        slices.push({ receiptId: fromDep.receiptId, amount: fromDep.take })
+        left = round2(left - fromDep.take)
+        continue
+      }
+      // 额度用尽：剩余保持原挂（或清空收据，避免继续虚挂另收）
+      slices.push({ receiptId: null, amount: left })
+      left = 0
+    }
+
+    const nextType = depositOnly
+      ? 'invoice_deposit_offset'
+      : (it.itemType || '').trim() || 'invoice_cash'
+
+    if (slices.length === 1) {
+      const nextId = slices[0]!.receiptId
+      if ((it.receiptId || null) !== nextId || (it.itemType || '') !== nextType) {
+        await db.refundItem.update({
+          where: { id: it.id },
+          data: { receiptId: nextId, itemType: nextType },
+        })
+      }
+      continue
+    }
+
+    // 跨现金／定金：拆成多条（保留首条 id，其余新建）
+    const first = slices[0]!
+    await db.refundItem.update({
+      where: { id: it.id },
+      data: {
+        amount: dec(first.amount),
+        receiptId: first.receiptId,
+        itemType: nextType,
+      },
+    })
+    let sort = (it.sortOrder ?? 0) + 1
+    for (const sl of slices.slice(1)) {
+      await db.refundItem.create({
+        data: {
+          refundOrderId: it.refundOrderId,
+          itemType: nextType,
+          description: it.description || '',
+          amount: dec(sl.amount),
+          receivableId: id,
+          receiptId: sl.receiptId,
+          sortOrder: sort++,
+          remark: it.remark || '',
+        },
+      })
+    }
+  }
+}
+
+export async function getInvoiceRefundableSnapshot(
+  db: DbClient,
+  invoiceId: string,
+): Promise<InvoiceRefundableSnapshot | null> {
+  const id = (invoiceId || '').trim()
+  if (!id) return null
+  const invHead = await db.invoice.findUnique({
+    where: { id },
+    select: { id: true, receivables: { select: { id: true } } },
+  })
+  if (!invHead) return null
+
+  // 先纠正历史误挂，再算可退（避免定金退款继续算在另收收据上）
+  for (const r of invHead.receivables) {
+    await repairReceivableRefundItemReceiptLinks(db, r.id)
+  }
+
+  const inv = await db.invoice.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      invoiceCode: true,
+      status: true,
+      contractId: true,
+      customerId: true,
+      roomId: true,
+      receivables: {
+        select: {
+          id: true,
+          receivedAmount: true,
+          refundedAmount: true,
+          receipts: {
+            where: { kind: ReceiptKind.invoice },
+            select: { id: true, amount: true },
+            orderBy: { createdAt: 'asc' },
+          },
+          receiptAllocations: {
+            where: { receipt: { kind: ReceiptKind.invoice } },
+            select: { receiptId: true, amount: true },
+            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          },
+          refundItems: {
+            where: { refundOrder: { status: { not: 'cancelled' } } },
+            select: { amount: true, receiptId: true },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      },
+    },
+  })
+  if (!inv) return null
+
+  const recvIds = inv.receivables.map((r) => r.id)
+  const applies = recvIds.length
+    ? await db.bookingDepositMovement.findMany({
+        where: {
+          receivableId: { in: recvIds },
+          type: BookingDepositMovementType.apply,
+        },
+        select: {
+          receivableId: true,
+          bookingDepositReceiptId: true,
+          amount: true,
+        },
+        orderBy: [{ movementDate: 'asc' }, { createdAt: 'asc' }],
+      })
+    : []
+  const appliesByRecv = new Map<
+    string,
+    Array<{ bookingDepositReceiptId: string; amount: number }>
+  >()
+  for (const m of applies) {
+    const rid = (m.receivableId || '').trim()
+    const depRid = (m.bookingDepositReceiptId || '').trim()
+    if (!rid || !depRid) continue
+    const list = appliesByRecv.get(rid) || []
+    list.push({
+      bookingDepositReceiptId: depRid,
+      amount: round2(Number(m.amount.toString())),
+    })
+    appliesByRecv.set(rid, list)
+  }
+
+  let received = 0
+  let refunded = 0
+  const items: InvoiceRefundableItem[] = []
+  const invoiceCode = inv.invoiceCode || ''
+
+  for (const r of inv.receivables) {
+    const recv = round2(Number(r.receivedAmount.toString()))
+    const ref = round2(Number(r.refundedAmount.toString()))
+    received = round2(received + recv)
+    refunded = round2(refunded + ref)
+
+    const cashCaps: ReceiptCap[] = []
+    const seenCash = new Set<string>()
+    for (const a of r.receiptAllocations) {
+      const rid = (a.receiptId || '').trim()
+      if (!rid) continue
+      cashCaps.push({ receiptId: rid, left: round2(Number(a.amount.toString())) })
+      seenCash.add(rid)
+    }
+    if (!cashCaps.length) {
+      for (const rc of r.receipts) {
+        const rid = (rc.id || '').trim()
+        if (!rid || seenCash.has(rid)) continue
+        cashCaps.push({
+          receiptId: rid,
+          left: round2(Number(rc.amount.toString())),
+        })
+        seenCash.add(rid)
+      }
+    }
+
+    const depCaps: ReceiptCap[] = []
+    for (const m of appliesByRecv.get(r.id) || []) {
+      const hit = depCaps.find((c) => c.receiptId === m.bookingDepositReceiptId)
+      if (hit) hit.left = round2(hit.left + m.amount)
+      else depCaps.push({ receiptId: m.bookingDepositReceiptId, left: m.amount })
+    }
+
+    // 已退占用额度（与 repair 同序：先现金后定金）
+    for (const it of r.refundItems) {
+      let left = round2(Number(it.amount.toString()))
+      const tagged = (it.receiptId || '').trim()
+      if (tagged) {
+        const cashHit = cashCaps.find((c) => c.receiptId === tagged)
+        if (cashHit) {
+          const take = round2(Math.min(cashHit.left, left))
+          cashHit.left = round2(cashHit.left - take)
+          left = round2(left - take)
+        }
+        const depHit = depCaps.find((c) => c.receiptId === tagged)
+        if (depHit && left > 0.009) {
+          const take = round2(Math.min(depHit.left, left))
+          depHit.left = round2(depHit.left - take)
+          left = round2(left - take)
+        }
+      }
+      for (const c of cashCaps) {
+        if (left <= 0.009) break
+        const take = round2(Math.min(c.left, left))
+        if (take <= 0.009) continue
+        c.left = round2(c.left - take)
+        left = round2(left - take)
+      }
+      for (const c of depCaps) {
+        if (left <= 0.009) break
+        const take = round2(Math.min(c.left, left))
+        if (take <= 0.009) continue
+        c.left = round2(c.left - take)
+        left = round2(left - take)
+      }
+    }
+
+    for (const c of cashCaps) {
+      if (c.left <= 0.009) continue
+      items.push({
+        receivableId: r.id,
+        amount: c.left,
+        receiptId: c.receiptId,
+        description: invoiceCode,
+        itemType: 'invoice_cash',
+      })
+    }
+    for (const c of depCaps) {
+      if (c.left <= 0.009) continue
+      items.push({
+        receivableId: r.id,
+        amount: c.left,
+        receiptId: c.receiptId,
+        description: `${invoiceCode} 定金抵扣`,
+        /** 发票定金抵扣退回：回写应收已退 + 定金台账冲抵扣／记已退 */
+        itemType: 'invoice_deposit_offset',
+      })
+    }
+  }
+
+  const net = round2(Math.max(0, received - refunded))
+  const itemsSum = round2(items.reduce((s, it) => s + it.amount, 0))
+  if (itemsSum > net + 0.009) {
+    let overflow = round2(itemsSum - net)
+    for (let i = items.length - 1; i >= 0 && overflow > 0.009; i--) {
+      const it = items[i]!
+      const cut = round2(Math.min(it.amount, overflow))
+      it.amount = round2(it.amount - cut)
+      overflow = round2(overflow - cut)
+    }
+  }
+
+  return {
+    invoiceId: inv.id,
+    invoiceCode,
+    status: inv.status,
+    contractId: inv.contractId,
+    customerId: inv.customerId,
+    roomId: inv.roomId,
+    received,
+    refunded,
+    net,
+    items: items.filter((it) => it.amount > 0.009),
+  }
+}
+
+/**
  * 退款单打款后：按明细 FIFO（先扣已打再摊本次）回写应收「已退」。
- * - invoice_cash：优先 receivableId；否则按 description 发票号摊到该发票应收
+ * - invoice_cash／invoice_deposit_offset／other：优先 receivableId；否则按 description 发票号摊
  * - room_deposit：摊到合约按金类应收
- * - booking_deposit：无对应应收，跳过
+ * - booking_deposit：无对应应收，跳过（定金余额退还走定金台账）
+ * - contractId 可空：仅当明细带 receivableId 时可回写；按金／按发票号摊仍需合约
  */
 export async function allocateRefundOrderPayoutToReceivables(
   db: DbClient,
   params: {
-    contractId: string
+    contractId?: string | null
     items: RefundOrderItemLike[]
     /** 打款前已打合计 */
     paidBefore: number
@@ -403,7 +877,7 @@ export async function allocateRefundOrderPayoutToReceivables(
 ) {
   const cid = (params.contractId || '').trim()
   const pay = round2(Math.max(0, Number(params.payAmount) || 0))
-  if (!cid || pay <= 0.009) return
+  if (pay <= 0.009) return
 
   const sorted = [...(params.items || [])].sort(
     (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0),
@@ -440,11 +914,16 @@ export async function allocateRefundOrderPayoutToReceivables(
     left = round2(Math.max(0, left - slice))
 
     if (row.itemType === 'room_deposit') {
+      if (!cid) continue
       await allocateRoomDepositRefundToReceivables(db, cid, slice)
       continue
     }
 
-    if (row.itemType === 'invoice_cash' || row.itemType === 'other') {
+    if (
+      row.itemType === 'invoice_cash' ||
+      row.itemType === 'invoice_deposit_offset' ||
+      row.itemType === 'other'
+    ) {
       if (row.receivableId) {
         const recv = await db.receivable.findUnique({
           where: { id: row.receivableId },
@@ -466,7 +945,7 @@ export async function allocateRefundOrderPayoutToReceivables(
         continue
       }
       const code = refundItemLeadingCode(row.description)
-      if (code) {
+      if (code && cid) {
         await allocateInvoiceCashRefundByCode(db, cid, code, slice)
       }
     }

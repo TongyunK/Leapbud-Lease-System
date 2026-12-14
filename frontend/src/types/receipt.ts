@@ -47,6 +47,10 @@ export interface ReceiptRecord {
   paymentDate: string
   paymentMethod: string
   amount: number | null
+  /** 关联未取消退款明细合计（只读派生） */
+  refundedAmount?: number
+  /** none=无退；partial=部分退；full=已全额退 */
+  refundStatus?: 'none' | 'partial' | 'full' | string
   remark: string | null
   /** 分摊明细（一张收据可覆盖多张应收） */
   allocations?: ReceiptAllocationRecord[]

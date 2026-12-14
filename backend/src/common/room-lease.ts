@@ -54,32 +54,127 @@ export function isActiveShortTermInvoiceStatus(status?: string | null): boolean 
   return !!v && v !== '已取消';
 }
 
-/** 两段闭区间日期是否重叠（YYYY-MM-DD 或 Date） */
+/**
+ * 租用情况列展示态（与前端 RoomOccupancyChips 徽章一致）：
+ * idle / short / signing / leased / terminating / split
+ */
+export type OccupancyDisplayKind =
+  | 'idle'
+  | 'short'
+  | 'signing'
+  | 'leased'
+  | 'terminating'
+  | 'split';
+
+export function occupancyDisplayKind(
+  occ?: Pick<RoomOccupancyDto, 'summary' | 'wholeStatus'> | null,
+): OccupancyDisplayKind {
+  const summary = occ?.summary || 'idle';
+  if (summary === 'short') return 'short';
+  if (summary === 'whole') {
+    const st = s(occ?.wholeStatus);
+    if (st === '退租中') return 'terminating';
+    if (st === '租賃中') return 'leased';
+    if (st === '簽約中' || st === '已簽約' || st === '交吉中') return 'signing';
+    return 'leased';
+  }
+  if (summary === 'idle') return 'idle';
+  return 'split';
+}
+
+export const OCCUPANCY_DISPLAY_KIND_SORT_RANK: Record<OccupancyDisplayKind, number> = {
+  idle: 0,
+  short: 1,
+  signing: 2,
+  leased: 3,
+  terminating: 4,
+  split: 5,
+};
+
+/**
+ * 解析为可比较时间戳（毫秒）。
+ * - Date：直接取 getTime
+ * - `YYYY-MM-DD`：当日 00:00:00Z
+ * - `YYYY-MM-DD HH:mm` / `YYYY-MM-DDTHH:mm(:ss)`：按 UTC 墙钟解析（与入库约定一致）
+ */
+export function toInstantMs(v: string | Date | null | undefined): number | null {
+  if (!v) return null;
+  if (v instanceof Date) {
+    const t = v.getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  const raw = s(String(v));
+  const m = raw.match(
+    /^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?/,
+  );
+  if (!m) return null;
+  const hh = m[2] ?? '00';
+  const mm = m[3] ?? '00';
+  const ss = m[4] ?? '00';
+  const d = new Date(`${m[1]}T${hh}:${mm}:${ss}.000Z`);
+  const t = d.getTime();
+  return Number.isNaN(t) ? null : t;
+}
+
+/** 两段闭区间是否重叠（支持日期或日期时间） */
 export function dateRangesOverlap(
   aStart: string | Date | null | undefined,
   aEnd: string | Date | null | undefined,
   bStart: string | Date | null | undefined,
   bEnd: string | Date | null | undefined,
 ): boolean {
-  const as = toYmd(aStart);
-  const ae = toYmd(aEnd);
-  const bs = toYmd(bStart);
-  const be = toYmd(bEnd);
-  if (!as || !ae || !bs || !be) return false;
+  const as = toInstantMs(aStart);
+  const ae = toInstantMs(aEnd);
+  const bs = toInstantMs(bStart);
+  const be = toInstantMs(bEnd);
+  if (as == null || ae == null || bs == null || be == null) return false;
   return as <= be && bs <= ae;
 }
 
-/** 查询日是否落在闭区间内 */
+/** 查询时刻是否落在闭区间内（支持日期或日期时间） */
 export function dateInRange(
   asOf: string | Date | null | undefined,
   start: string | Date | null | undefined,
   end: string | Date | null | undefined,
 ): boolean {
-  const d = toYmd(asOf);
-  const s0 = toYmd(start);
-  const e0 = toYmd(end);
-  if (!d || !s0 || !e0) return false;
+  const d = toInstantMs(asOf);
+  const s0 = toInstantMs(start);
+  const e0 = toInstantMs(end);
+  if (d == null || s0 == null || e0 == null) return false;
   return s0 <= d && d <= e0;
+}
+
+/** 格式化为 UTC 墙钟 `YYYY-MM-DD HH:mm`（短租展示；与入库约定一致） */
+export function dateTimeMinute(v: string | Date | null | undefined): string {
+  if (!v) return '';
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return '';
+    const y = v.getUTCFullYear();
+    const m = String(v.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(v.getUTCDate()).padStart(2, '0');
+    const hh = String(v.getUTCHours()).padStart(2, '0');
+    const mm = String(v.getUTCMinutes()).padStart(2, '0');
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+  const raw = s(String(v));
+  const m = raw.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}):(\d{2}))?/);
+  if (!m) return '';
+  if (!m[2]) return `${m[1]} 00:00`;
+  return `${m[1]} ${m[2]}:${m[3]}`;
+}
+
+/**
+ * 当前本地墙钟，编码为 UTC Instant（与短租字段「墙钟当 UTC」约定对齐），
+ * 用于占用判定／与短租时段比较。
+ */
+export function nowAsUtcWallClock(): Date {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return new Date(`${y}-${m}-${day}T${hh}:${mm}:00.000Z`);
 }
 
 function toYmd(v: string | Date | null | undefined): string {
@@ -152,25 +247,49 @@ export function normalizeLeaseCapability(raw?: string | null): RoomLeaseCapabili
   return RoomLeaseCapability.flexible;
 }
 
-/** 整间出租（只能整租 / 只能分租的独立后缀房 / 可整可分的整租） */
-export function roomAllowsWhole(cap: RoomLeaseCapability | string): boolean {
+/** 表单是否应配置份位（可整可分 / 只能分租） */
+export function roomNeedsSplitPartsConfig(cap: RoomLeaseCapability | string): boolean {
   const c = normalizeLeaseCapability(String(cap));
-  // part_only：旧系统用 6SPi09A/B 等独立房间表示份位，签约时按整间占用该房间
-  return (
-    c === RoomLeaseCapability.whole_only ||
-    c === RoomLeaseCapability.part_only ||
-    c === RoomLeaseCapability.flexible
-  );
+  return c === RoomLeaseCapability.flexible || c === RoomLeaseCapability.part_only;
 }
 
-/** 同一房间内按 A/B/C 份位分租（仅可整可分） */
-export function roomAllowsPart(cap: RoomLeaseCapability | string): boolean {
-  return normalizeLeaseCapability(String(cap)) === RoomLeaseCapability.flexible;
+/**
+ * 可整租占用整间。
+ * - whole_only / flexible：可以
+ * - part_only：已配置份位则不可整租；无份位的旧「独立后缀房」仍按整间占用
+ */
+export function roomAllowsWhole(
+  cap: RoomLeaseCapability | string,
+  splitLabels?: unknown,
+): boolean {
+  const c = normalizeLeaseCapability(String(cap));
+  if (c === RoomLeaseCapability.whole_only || c === RoomLeaseCapability.flexible) return true;
+  if (c === RoomLeaseCapability.part_only) {
+    return normalizeSplitLabels(splitLabels).length === 0;
+  }
+  return false;
 }
 
-/** 是否配置/展示份位标签（仅可整可分） */
+/**
+ * 同一房间内按 A/B/C 份位分租。
+ * - flexible：可以
+ * - part_only：须已配置份位列表
+ */
+export function roomAllowsPart(
+  cap: RoomLeaseCapability | string,
+  splitLabels?: unknown,
+): boolean {
+  const c = normalizeLeaseCapability(String(cap));
+  if (c === RoomLeaseCapability.flexible) return true;
+  if (c === RoomLeaseCapability.part_only) {
+    return normalizeSplitLabels(splitLabels).length > 0;
+  }
+  return false;
+}
+
+/** 是否配置/展示份位标签（可整可分 / 只能分租） */
 export function roomHasSplitParts(cap: RoomLeaseCapability | string): boolean {
-  return roomAllowsPart(cap);
+  return roomNeedsSplitPartsConfig(cap);
 }
 
 /** 新建/导入时根据入参解析租赁能力与份位 */
@@ -184,8 +303,8 @@ export function resolveRoomLeaseFields(input: {
   const roomCode = s(input.roomCode);
   const cap = normalizeLeaseCapability(input.leaseCapability);
 
-  // 只能整租、只能分租：无份位列表（分租用独立后缀房间，如 6SPi09A / 6SPi09B）
-  if (cap === RoomLeaseCapability.whole_only || cap === RoomLeaseCapability.part_only) {
+  // 只能整租：无份位列表
+  if (cap === RoomLeaseCapability.whole_only) {
     return {
       leaseCapability: cap,
       splitLabels: [] as string[],
@@ -193,6 +312,7 @@ export function resolveRoomLeaseFields(input: {
     };
   }
 
+  // 可整可分 / 只能分租：须有份位（A/B/C…）
   let labels = normalizeSplitLabels(input.splitLabels);
   if (!labels.length && input.splitCount != null) {
     labels = defaultSplitLabels(Number(input.splitCount));
@@ -200,9 +320,12 @@ export function resolveRoomLeaseFields(input: {
   if (!labels.length) labels = defaultSplitLabels(2);
 
   return {
-    leaseCapability: RoomLeaseCapability.flexible,
+    leaseCapability: cap,
     splitLabels: labels,
-    subleaseMark: s(input.subleaseMark) || null,
+    subleaseMark:
+      s(input.subleaseMark) ||
+      (cap === RoomLeaseCapability.part_only ? detectFixedPartLabel(roomCode) : '') ||
+      null,
   };
 }
 
@@ -254,8 +377,9 @@ export function buildRoomOccupancy(
 ): RoomOccupancyDto {
   const cap = normalizeLeaseCapability(String(room.leaseCapability));
   const whole = contracts.find((c) => normalizeOccupancyMode(c.occupancyMode) === 'whole');
-  const labels =
-    cap === RoomLeaseCapability.flexible ? normalizeSplitLabels(room.splitLabels) : [];
+  const labels = roomAllowsPart(cap, room.splitLabels)
+    ? normalizeSplitLabels(room.splitLabels)
+    : [];
 
   if (whole) {
     return {
@@ -285,8 +409,8 @@ export function buildRoomOccupancy(
     if (!byPart.has(label)) byPart.set(label, c);
   }
 
-  // 只能整租 / 只能分租（独立后缀房）：无份位列表，有占用合约即视为整间占用
-  if (cap === RoomLeaseCapability.whole_only || cap === RoomLeaseCapability.part_only) {
+  // 只能整租，或只能分租但未配置份位的旧「独立后缀房」：有占用合约即视为整间占用
+  if (!labels.length) {
     const hit = contracts[0];
     if (!hit) {
       return { summary: 'idle', wholeOccupied: false, slots: [] };

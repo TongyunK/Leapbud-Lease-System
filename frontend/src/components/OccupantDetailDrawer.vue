@@ -8,10 +8,15 @@ import {
 } from '@/api/occupants'
 import { useIsMobile } from '@/composables/useMediaQuery'
 import { formatDateTime } from '@/utils/format'
+import { formatWhatsappPhoneDisplay } from '@/utils/whatsappPhone'
 import AuditDetailSection from '@/components/AuditDetailSection.vue'
 import AttachmentLink from '@/components/AttachmentLink.vue'
 import CountListPill from '@/components/CountListPill.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
+import {
+  formatOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '@/constants/notifyChannels'
 
 const visible = defineModel<boolean>({ default: false })
 
@@ -71,6 +76,15 @@ watch(
 function dash(v?: string | null) {
   return v?.trim() ? v : '—'
 }
+
+function notifyChannelLabel(ch: OccupantNotifyChannel) {
+  return t(`occupant.notifyChannel.${ch}`)
+}
+
+const notifyChannelsDisplay = computed(() => {
+  const text = formatOccupantNotifyChannels(props.occupant?.notifyChannels, notifyChannelLabel)
+  return text || t('occupant.notifyChannelsUnset')
+})
 
 function periodLabel(startedAt: string, endedAt: string) {
   return `${formatDateTime(startedAt)} → ${formatDateTime(endedAt)}`
@@ -150,7 +164,7 @@ function openPastCustomer(customerId: string) {
         <dl class="detail-grid two">
           <div>
             <dt>{{ t('occupant.fields.whatsapp') }}</dt>
-            <dd>{{ dash(occupant.whatsapp) }}</dd>
+            <dd>{{ dash(formatWhatsappPhoneDisplay(occupant.whatsapp) || occupant.whatsapp) }}</dd>
           </div>
           <div>
             <dt>{{ t('occupant.fields.mobilePhone') }}</dt>
@@ -163,6 +177,10 @@ function openPastCustomer(customerId: string) {
           <div>
             <dt>{{ t('occupant.fields.email') }}</dt>
             <dd>{{ dash(occupant.email) }}</dd>
+          </div>
+          <div class="full">
+            <dt>{{ t('occupant.fields.notifyChannels') }}</dt>
+            <dd>{{ notifyChannelsDisplay }}</dd>
           </div>
           <div>
             <dt>{{ t('occupant.fields.fax') }}</dt>

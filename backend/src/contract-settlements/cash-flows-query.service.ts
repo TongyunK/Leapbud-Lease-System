@@ -1,5 +1,11 @@
 import { Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common'
-import { CashFlowDirection, CashFlowSourceType, Prisma } from '@prisma/client'
+import {
+  BookingDepositMovementType,
+  CashFlowDirection,
+  CashFlowSourceType,
+  Prisma,
+  ReceiptKind,
+} from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import {
   dateRangeFilter,
@@ -20,6 +26,7 @@ import { CashFlowsService } from './cash-flows.service'
 import { RefundOrdersService } from './refund-orders.service'
 import { ContractSettlementsService } from './contract-settlements.service'
 import { round2 } from './settlement-code.util'
+import { repairReceivableRefundItemReceiptLinks } from '../receipts/receivable-received.sync'
 
 function s(v?: string | null) {
   return (v || '').trim()
@@ -48,7 +55,7 @@ function num(v: Prisma.Decimal | number | null | undefined) {
 const include = {
   contract: { select: { id: true, contractCode: true } },
   customer: { select: { id: true, customerCode: true, name: true } },
-  receipt: { select: { id: true, receiptCode: true } },
+  receipt: { select: { id: true, receiptCode: true, kind: true } },
   refundOrder: { select: { id: true, refundCode: true } },
   ...auditUserInclude,
 } satisfies Prisma.CashFlowInclude
@@ -69,6 +76,12 @@ export class CashFlowsQueryService {
       flowCode: row.flowCode,
       direction: row.direction,
       amount: num(row.amount),
+      /** 按发票／应收／收据打开时：本单据归属金额；未限定时为 null */
+      relatedAmount: null as number | null,
+      /** 归属中另收（现金收据）份额 */
+      relatedCashAmount: null as number | null,
+      /** 归属中定金抵扣份额（入账=apply；出账=退原抵扣） */
+      relatedDepositAmount: null as number | null,
       flowDate: dateOnly(row.flowDate),
       paymentMethod: row.paymentMethod ?? '',
       sourceType: row.sourceType,
@@ -80,6 +93,7 @@ export class CashFlowsQueryService {
       customerName: row.customer?.name ?? '',
       receiptId: row.receiptId,
       receiptCode: row.receipt?.receiptCode ?? '',
+      receiptKind: row.receipt?.kind ?? '',
       refundOrderId: row.refundOrderId,
       refundOrderCode: row.refundOrder?.refundCode ?? '',
       receiptCount: row.receiptId ? 1 : 0,
@@ -90,6 +104,253 @@ export class CashFlowsQueryService {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     }
+  }
+
+  /**
+   * 收据关联列表：relatedAmount = 本收据份额（入账整笔；出账=挂本收据的退款明细合计）。
+   * 前端金额列仍显示流水全额，份额另标；合计按份额。
+   */
+  private async attachRelatedAmountsForReceipt(
+    items: Array<ReturnType<CashFlowsQueryService['toDto']>>,
+    receiptIdRaw: string,
+  ) {
+    const receiptId = (receiptIdRaw || '').trim()
+    if (!receiptId) return items
+    const refundOrderIds = [
+      ...new Set(items.map((i) => i.refundOrderId).filter((id): id is string => !!id)),
+    ]
+    const refundRelated = new Map<string, number>()
+    if (refundOrderIds.length) {
+      const matched = await this.prisma.refundItem.findMany({
+        where: {
+          refundOrderId: { in: refundOrderIds },
+          receiptId,
+        },
+        select: { refundOrderId: true, amount: true },
+      })
+      for (const it of matched) {
+        refundRelated.set(
+          it.refundOrderId,
+          round2((refundRelated.get(it.refundOrderId) || 0) + num(it.amount)),
+        )
+      }
+    }
+    for (const item of items) {
+      if (item.receiptId === receiptId) {
+        item.relatedAmount = item.amount
+      } else if (item.refundOrderId) {
+        const related = refundRelated.get(item.refundOrderId)
+        item.relatedAmount =
+          related != null ? round2(Math.min(related, item.amount)) : item.amount
+      } else {
+        item.relatedAmount = item.amount
+      }
+    }
+    return items
+  }
+
+  /**
+   * 发票／应收关联列表：relatedAmount + 另收／定金份额拆分。
+   * 入账：现金分摊 → relatedCash；定金 apply → relatedDeposit。
+   * 出账：退款明细挂定金收据 → relatedDeposit（原抵扣）；挂另收收据 → relatedCash。
+   */
+  private async attachRelatedAmounts(
+    items: Array<ReturnType<CashFlowsQueryService['toDto']>>,
+    opts: { invoiceId?: string; receivableId?: string },
+  ) {
+    const invoiceId = (opts.invoiceId || '').trim()
+    const receivableId = (opts.receivableId || '').trim()
+    if (!invoiceId && !receivableId) return items
+
+    const receiptIds = [
+      ...new Set(items.map((i) => i.receiptId).filter((id): id is string => !!id)),
+    ]
+    const refundOrderIds = [
+      ...new Set(items.map((i) => i.refundOrderId).filter((id): id is string => !!id)),
+    ]
+
+    const bump = (map: Map<string, number>, id: string, amount: number) => {
+      map.set(id, round2((map.get(id) || 0) + amount))
+    }
+
+    const receiptCash = new Map<string, number>()
+    const receiptDeposit = new Map<string, number>()
+
+    // 本票／本应收上的定金收据 id（用于判定退款明细是否「原抵扣」）
+    // 含：仍在账的 apply，以及发票退款已冲抵扣后留下的 refund 动账（挂 invoice／应收）
+    const depositReceiptIds = new Set<string>()
+    const depositMovWhere: Prisma.BookingDepositMovementWhereInput = {
+      OR: [
+        {
+          type: BookingDepositMovementType.apply,
+          ...(receivableId ? { receivableId } : { invoiceId }),
+        },
+        {
+          type: BookingDepositMovementType.refund,
+          ...(receivableId ? { receivableId } : { invoiceId }),
+        },
+      ],
+    }
+    const allDepositMovs = await this.prisma.bookingDepositMovement.findMany({
+      where: depositMovWhere,
+      select: {
+        type: true,
+        amount: true,
+        bookingDepositReceiptId: true,
+        offsetReceiptId: true,
+      },
+    })
+    for (const m of allDepositMovs) {
+      if (m.bookingDepositReceiptId) depositReceiptIds.add(m.bookingDepositReceiptId)
+      if (m.offsetReceiptId) depositReceiptIds.add(m.offsetReceiptId)
+    }
+
+    if (receiptIds.length) {
+      const allocWhere: Prisma.ReceiptAllocationWhereInput = {
+        receiptId: { in: receiptIds },
+      }
+      if (receivableId) allocWhere.receivableId = receivableId
+      else allocWhere.invoiceId = invoiceId
+
+      const allocations = await this.prisma.receiptAllocation.findMany({
+        where: allocWhere,
+        select: { receiptId: true, amount: true },
+      })
+      for (const a of allocations) {
+        bump(receiptCash, a.receiptId, num(a.amount))
+      }
+
+      for (const m of allDepositMovs) {
+        const amt = num(m.amount)
+        if (m.bookingDepositReceiptId && receiptIds.includes(m.bookingDepositReceiptId)) {
+          bump(receiptDeposit, m.bookingDepositReceiptId, amt)
+        }
+        if (m.offsetReceiptId && receiptIds.includes(m.offsetReceiptId)) {
+          bump(receiptDeposit, m.offsetReceiptId, amt)
+        }
+      }
+
+      const covered = new Set([...receiptCash.keys(), ...receiptDeposit.keys()])
+      const headerMatched = await this.prisma.receipt.findMany({
+        where: {
+          id: { in: receiptIds.filter((id) => !covered.has(id)) },
+          ...(receivableId ? { receivableId } : { invoiceId }),
+        },
+        select: { id: true, amount: true, kind: true },
+      })
+      for (const r of headerMatched) {
+        if (r.kind === ReceiptKind.booking_deposit || depositReceiptIds.has(r.id)) {
+          bump(receiptDeposit, r.id, num(r.amount))
+        } else {
+          bump(receiptCash, r.id, num(r.amount))
+        }
+      }
+    }
+
+    const refundCash = new Map<string, number>()
+    const refundDeposit = new Map<string, number>()
+    if (refundOrderIds.length) {
+      let invoiceCode = ''
+      if (invoiceId) {
+        const inv = await this.prisma.invoice.findUnique({
+          where: { id: invoiceId },
+          select: { invoiceCode: true },
+        })
+        invoiceCode = (inv?.invoiceCode || '').trim()
+      } else if (receivableId) {
+        const recv = await this.prisma.receivable.findUnique({
+          where: { id: receivableId },
+          select: { invoice: { select: { invoiceCode: true } } },
+        })
+        invoiceCode = (recv?.invoice?.invoiceCode || '').trim()
+      }
+
+      const itemOr: Prisma.RefundItemWhereInput[] = []
+      if (receivableId) {
+        itemOr.push({ receivableId }, { receipt: { receivableId } })
+      } else if (invoiceId) {
+        itemOr.push(
+          { receivable: { invoiceId } },
+          { receipt: { invoiceId } },
+        )
+        if (invoiceCode) {
+          itemOr.push({ description: { startsWith: invoiceCode } })
+        }
+      }
+
+      const itemsMatched = await this.prisma.refundItem.findMany({
+        where: {
+          refundOrderId: { in: refundOrderIds },
+          OR: itemOr,
+        },
+        select: {
+          refundOrderId: true,
+          amount: true,
+          receiptId: true,
+          itemType: true,
+          description: true,
+          receipt: { select: { kind: true } },
+        },
+      })
+      for (const it of itemsMatched) {
+        const amt = num(it.amount)
+        const rid = (it.receiptId || '').trim()
+        const typ = (it.itemType || '').trim()
+        // 定金抵扣退回：receiptId 可能已被修挂清空，仍须靠类型／描述／定金收据识别
+        const isDeposit =
+          typ === 'invoice_deposit_offset' ||
+          it.receipt?.kind === ReceiptKind.booking_deposit ||
+          /定金抵扣/.test(it.description || '') ||
+          (!!rid && depositReceiptIds.has(rid))
+        if (isDeposit) bump(refundDeposit, it.refundOrderId, amt)
+        else bump(refundCash, it.refundOrderId, amt)
+      }
+    }
+
+    for (const item of items) {
+      let cash = 0
+      let deposit = 0
+      if (item.receiptId) {
+        cash = receiptCash.get(item.receiptId) || 0
+        deposit = receiptDeposit.get(item.receiptId) || 0
+        if (cash <= 0.009 && deposit <= 0.009) {
+          // 未命中分摊／抵扣：按收据类型回退整笔
+          if (
+            item.receiptKind === ReceiptKind.booking_deposit ||
+            depositReceiptIds.has(item.receiptId)
+          ) {
+            deposit = item.amount
+          } else {
+            cash = item.amount
+          }
+        }
+      } else if (item.refundOrderId) {
+        cash = refundCash.get(item.refundOrderId) || 0
+        deposit = refundDeposit.get(item.refundOrderId) || 0
+        if (cash <= 0.009 && deposit <= 0.009) {
+          cash = item.amount
+        }
+      } else {
+        cash = item.amount
+      }
+
+      const total = round2(cash + deposit)
+      const capped = round2(Math.min(total > 0.009 ? total : item.amount, item.amount))
+      // 若合计被流水全额封顶，按比例压现金／定金
+      if (total > item.amount + 0.009 && total > 0.009) {
+        const scale = item.amount / total
+        cash = round2(cash * scale)
+        deposit = round2(Math.max(0, item.amount - cash))
+      } else {
+        cash = round2(Math.min(cash, item.amount))
+        deposit = round2(Math.min(deposit, Math.max(0, item.amount - cash)))
+      }
+
+      item.relatedCashAmount = cash
+      item.relatedDepositAmount = deposit
+      item.relatedAmount = round2(cash + deposit) || capped
+    }
+    return items
   }
 
   private buildListOrderBy(
@@ -199,7 +460,32 @@ export class CashFlowsQueryService {
     const and: Prisma.CashFlowWhereInput[] = []
     if (params.contractId?.trim()) and.push({ contractId: params.contractId.trim() })
     if (params.customerId?.trim()) and.push({ customerId: params.customerId.trim() })
-    if (params.receiptId?.trim()) and.push({ receiptId: params.receiptId.trim() })
+    if (params.receiptId?.trim()) {
+      const receiptId = params.receiptId.trim()
+      // 打开收据流水前：纠正「定金抵扣退款」误挂本另收收据
+      const recvIds = new Set<string>()
+      const receipt = await this.prisma.receipt.findUnique({
+        where: { id: receiptId },
+        select: {
+          receivableId: true,
+          allocations: { select: { receivableId: true } },
+        },
+      })
+      if (receipt?.receivableId) recvIds.add(receipt.receivableId)
+      for (const a of receipt?.allocations ?? []) {
+        if (a.receivableId) recvIds.add(a.receivableId)
+      }
+      for (const rid of recvIds) {
+        await repairReceivableRefundItemReceiptLinks(this.prisma, rid)
+      }
+      // 入账：本收据流水；出账：退款明细挂了本收据的退款单流水（发票退款等）
+      and.push({
+        OR: [
+          { receiptId },
+          { refundOrder: { items: { some: { receiptId } } } },
+        ],
+      })
+    }
     if (params.refundOrderId?.trim()) and.push({ refundOrderId: params.refundOrderId.trim() })
     if (params.invoiceId?.trim()) {
       const invoiceId = params.invoiceId.trim()
@@ -208,10 +494,25 @@ export class CashFlowsQueryService {
         select: { invoiceCode: true },
       })
       const invoiceCode = (inv?.invoiceCode || '').trim()
+      // 入账：合并收据分摊 + 定金抵扣（apply 中或已退冲后的 refund 动账）；出账勿用分摊误挂
       and.push({
         OR: [
           { receipt: { invoiceId } },
           { receipt: { allocations: { some: { invoiceId } } } },
+          {
+            receipt: {
+              bookingDepositMovements: {
+                some: { type: { in: ['apply', 'refund'] }, invoiceId },
+              },
+            },
+          },
+          {
+            receipt: {
+              bookingDepositOffsetOf: {
+                some: { type: { in: ['apply', 'refund'] }, invoiceId },
+              },
+            },
+          },
           {
             refundOrder: {
               items: {
@@ -219,7 +520,6 @@ export class CashFlowsQueryService {
                   OR: [
                     { receivable: { invoiceId } },
                     { receipt: { invoiceId } },
-                    { receipt: { allocations: { some: { invoiceId } } } },
                     ...(invoiceCode
                       ? [{ description: { startsWith: invoiceCode } }]
                       : []),
@@ -243,17 +543,26 @@ export class CashFlowsQueryService {
           { receipt: { receivableId } },
           { receipt: { allocations: { some: { receivableId } } } },
           {
+            receipt: {
+              bookingDepositMovements: {
+                some: { type: { in: ['apply', 'refund'] }, receivableId },
+              },
+            },
+          },
+          {
+            receipt: {
+              bookingDepositOffsetOf: {
+                some: { type: { in: ['apply', 'refund'] }, receivableId },
+              },
+            },
+          },
+          {
             refundOrder: {
               items: {
                 some: {
                   OR: [
                     { receivableId },
                     { receipt: { receivableId } },
-                    {
-                      receipt: {
-                        allocations: { some: { receivableId } },
-                      },
-                    },
                     ...(invoiceCode
                       ? [{ description: { startsWith: invoiceCode } }]
                       : []),
@@ -354,8 +663,17 @@ export class CashFlowsQueryService {
         take,
       }),
     ])
+    const invoiceId = params.invoiceId?.trim()
+    const receivableId = params.receivableId?.trim()
+    const receiptId = params.receiptId?.trim()
+    let items = rows.map((r) => this.toDto(r))
+    if (invoiceId || receivableId) {
+      items = await this.attachRelatedAmounts(items, { invoiceId, receivableId })
+    } else if (receiptId) {
+      items = await this.attachRelatedAmountsForReceipt(items, receiptId)
+    }
     return {
-      items: rows.map((r) => this.toDto(r)),
+      items,
       total,
       page: pageSize == null ? 1 : page,
       pageSize: pageSize == null ? total : pageSize,

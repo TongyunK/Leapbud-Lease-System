@@ -44,6 +44,10 @@ function groupNational(cc: string, national: string): string {
     }
     return `${national.slice(0, 4)} ${national.slice(4, 7)} ${national.slice(7)}`
   }
+  if (cc === '44' && national.length === 10) {
+    // 英國手機：7xxx xxx xxx
+    return `${national.slice(0, 4)} ${national.slice(4, 7)} ${national.slice(7)}`
+  }
   const parts: string[] = []
   let rest = national
   while (rest.length > 4) {

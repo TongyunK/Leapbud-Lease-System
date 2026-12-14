@@ -38,6 +38,8 @@ import { runBatchRemove } from '../common/batch-delete'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import { actorLabelsOrEmpty } from '../common/audit'
 import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
+import { cashFlowCountsForReceipts } from '../common/cash-flow-entity-counts'
+import { repairReceivableRefundItemReceiptLinks } from './receivable-received.sync'
 import {
   syncReceivableReceivedAmount,
   syncReceivableReceivedAmounts,
@@ -229,19 +231,51 @@ export class ReceiptsService {
     await this.access.constrain(where, 'viaCustomer')
     const { skip, take } = paginateArgs(page, pageSize)
 
-    const [total, rows] = await this.prisma.$transaction([
+    const [total, rowIds] = await this.prisma.$transaction([
       this.prisma.receipt.count({ where }),
       this.prisma.receipt.findMany({
         where,
-        include: receiptInclude,
+        select: {
+          id: true,
+          receivableId: true,
+          allocations: { select: { receivableId: true } },
+        },
         orderBy: this.buildListOrderBy(params.sortBy, params.sortDir),
         ...(skip != null ? { skip, take } : {}),
       }),
     ])
 
+    // 纠正定金抵扣退款误挂另收收据，再取完整行（已退／流水计数才准）
+    const recvIds = new Set<string>()
+    for (const r of rowIds) {
+      if (r.receivableId) recvIds.add(r.receivableId)
+      for (const a of r.allocations) {
+        if (a.receivableId) recvIds.add(a.receivableId)
+      }
+    }
+    for (const rid of recvIds) {
+      await repairReceivableRefundItemReceiptLinks(this.prisma, rid)
+    }
+
+    const rows = await this.prisma.receipt.findMany({
+      where: { id: { in: rowIds.map((r) => r.id) } },
+      include: receiptInclude,
+      orderBy: this.buildListOrderBy(params.sortBy, params.sortDir),
+    })
+    // 保持原分页顺序
+    const order = new Map(rowIds.map((r, i) => [r.id, i]))
+    rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+
     const items = await this.enrichChangeLogInvoiceCodes(rows.map(toReceiptDto))
+    const cashFlowCounts = await cashFlowCountsForReceipts(
+      this.prisma,
+      items.map((r) => r.id),
+    )
     return {
-      items,
+      items: items.map((row) => ({
+        ...row,
+        cashFlowCount: cashFlowCounts.get(row.id) ?? 0,
+      })),
       total,
       page: pageSize == null ? 1 : page,
       pageSize: pageSize == null ? total : pageSize,
@@ -422,7 +456,7 @@ export class ReceiptsService {
     return where
   }
 
-  /** 资金流水条数表头筛选 */
+  /** 资金流水条数表头筛选（入账 ∪ 退款明细挂本收据的出账，按流水去重） */
   private async resolveReceiptIdsByCashFlowCount(
     raw?: string[],
   ): Promise<string[] | null> {
@@ -432,21 +466,25 @@ export class ReceiptsService {
       .map((n) => Math.floor(n))
     if (!nums.length) return null
     const matched = new Set<string>()
+    const countExpr = `(
+      SELECT COUNT(DISTINCT c.id)::int
+      FROM cash_flows c
+      WHERE c.receipt_id = r.id
+         OR c.refund_order_id IN (
+              SELECT ri.refund_order_id
+              FROM refund_items ri
+              WHERE ri.receipt_id = r.id
+            )
+    )`
     for (const n of [...new Set(nums)]) {
       if (n === 0) {
         const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
-          `SELECT r.id FROM receipts r
-           WHERE NOT EXISTS (
-             SELECT 1 FROM cash_flows c WHERE c.receipt_id = r.id
-           )`,
+          `SELECT r.id FROM receipts r WHERE ${countExpr} = 0`,
         )
         for (const r of rows) matched.add(r.id)
       } else {
         const rows = await this.prisma.$queryRawUnsafe<Array<{ id: string }>>(
-          `SELECT r.id FROM receipts r
-           WHERE (
-             SELECT COUNT(*)::int FROM cash_flows c WHERE c.receipt_id = r.id
-           ) = $1`,
+          `SELECT r.id FROM receipts r WHERE ${countExpr} = $1`,
           n,
         )
         for (const r of rows) matched.add(r.id)
@@ -480,14 +518,36 @@ export class ReceiptsService {
   }
 
   async findOne(id: string) {
+    const head = await this.prisma.receipt.findUnique({
+      where: { id },
+      select: {
+        customerId: true,
+        receivableId: true,
+        allocations: { select: { receivableId: true } },
+      },
+    })
+    if (!head) throw new NotFoundException('Receipt not found')
+    await this.access.assertCustomerId(head.customerId)
+    const recvIds = new Set<string>()
+    if (head.receivableId) recvIds.add(head.receivableId)
+    for (const a of head.allocations) {
+      if (a.receivableId) recvIds.add(a.receivableId)
+    }
+    for (const rid of recvIds) {
+      await repairReceivableRefundItemReceiptLinks(this.prisma, rid)
+    }
+
     const row = await this.prisma.receipt.findUnique({
       where: { id },
       include: receiptInclude,
     })
     if (!row) throw new NotFoundException('Receipt not found')
-    await this.access.assertCustomerId(row.customerId)
     const [dto] = await this.enrichChangeLogInvoiceCodes([toReceiptDto(row)])
-    return dto
+    const cashFlowCounts = await cashFlowCountsForReceipts(this.prisma, [dto.id])
+    return {
+      ...dto,
+      cashFlowCount: cashFlowCounts.get(dto.id) ?? 0,
+    }
   }
 
   private async resolveReceivable(dto: {

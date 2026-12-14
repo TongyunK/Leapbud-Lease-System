@@ -17,8 +17,10 @@ import { InvoiceAutoService } from './invoice-auto.service'
 import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
 import {
   BatchUpdateInvoicesDto,
+  CancelInvoiceDto,
   CreateInvoiceDto,
   ImportInvoicesDto,
+  RefundInvoiceDto,
   UpdateInvoiceDto,
 } from './dto/invoice.dto'
 import { IsOptional, IsString } from 'class-validator'
@@ -88,6 +90,11 @@ export class InvoicesController {
     required: false,
     description: 'true=仅按金发票（invoiceType=Deposit）；可与 source=contract 叠加',
   })
+  @ApiQuery({
+    name: 'collectionStatuses',
+    required: false,
+    description: 'Comma-separated: pending | partial | settled',
+  })
   @ApiQuery({ name: 'sortBy', required: false })
   @ApiQuery({ name: 'sortDir', required: false })
   @ApiQuery({ name: 'invoiceDateFrom', required: false })
@@ -121,6 +128,7 @@ export class InvoicesController {
     @Query('billingKind') billingKind?: string,
     @Query('createdBys') createdBys?: string,
     @Query('depositOnly') depositOnly?: string,
+    @Query('collectionStatuses') collectionStatuses?: string,
     @Query('sortBy') sortBy?: string,
     @Query('sortDir') sortDir?: 'asc' | 'desc',
     @Query('invoiceDateFrom') invoiceDateFrom?: string,
@@ -157,6 +165,7 @@ export class InvoicesController {
       billingKind,
       createdBys: splitCsv(createdBys),
       depositOnly: depositFlag || undefined,
+      collectionStatuses: splitCsv(collectionStatuses),
       sortBy,
       sortDir: sortDir === 'desc' ? 'desc' : sortDir === 'asc' ? 'asc' : undefined,
       invoiceDateFrom,
@@ -228,6 +237,35 @@ export class InvoicesController {
   @ApiOkResponse({ description: 'Invoice detail' })
   findOne(@Param('id') id: string) {
     return this.invoicesService.findOne(id)
+  }
+
+  @Get(':id/refund-preview')
+  @RequirePermissions('refundOrders:create')
+  @ApiOkResponse({ description: 'Invoice refund preview (refundable net + items)' })
+  refundPreview(@Param('id') id: string) {
+    return this.invoicesService.getRefundPreview(id)
+  }
+
+  @Post(':id/cancel')
+  @RequirePermissions('invoices:update')
+  @ApiOkResponse({ description: 'Cancel invoice when refundable net is ~0 (reason required)' })
+  cancel(
+    @Param('id') id: string,
+    @Body() dto: CancelInvoiceDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.invoicesService.cancel(id, dto, actorUserId(user))
+  }
+
+  @Post(':id/refund')
+  @RequirePermissions('refundOrders:create')
+  @ApiOkResponse({ description: 'Refund invoice via refund order disbursement' })
+  refund(
+    @Param('id') id: string,
+    @Body() dto: RefundInvoiceDto,
+    @CurrentUser() user?: JwtPayload,
+  ) {
+    return this.invoicesService.refund(id, dto, actorUserId(user))
   }
 
   @RequirePermissions('invoices:whatsappTest', 'invoices:send')

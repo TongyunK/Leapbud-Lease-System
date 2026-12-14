@@ -63,6 +63,14 @@ export function receiptKindTone(kind: string | null | undefined): StatusTone {
   return RECEIPT_KIND_TONES[key] || 'neutral'
 }
 
+/** 收据退款派生状态色：已全额退 / 部分退 */
+export function receiptRefundStatusTone(status: string | null | undefined): StatusTone {
+  const key = String(status || '').trim()
+  if (key === 'full') return 'disabled'
+  if (key === 'partial') return 'terminating'
+  return 'neutral'
+}
+
 /** WhatsApp 模板分类可选胶囊色（与 StatusBadge tone / 后端 badge_tone 一致） */
 export const WHATSAPP_CATEGORY_BADGE_TONE_OPTIONS: StatusTone[] = [
   'idle',
@@ -251,6 +259,17 @@ const INVOICE_STATUS_TONES: Record<string, StatusTone> = {
 export function invoiceStatusTone(status: string | null | undefined): StatusTone {
   const key = (status || '').trim()
   return INVOICE_STATUS_TONES[key] || 'neutral'
+}
+
+/** 发票／应收收款状态色 */
+const COLLECTION_STATUS_TONES: Record<string, StatusTone> = {
+  pending: 'signing',
+  partial: 'contracting',
+  settled: 'idle',
+}
+
+export function collectionStatusTone(status: string | null | undefined): StatusTone {
+  return COLLECTION_STATUS_TONES[(status || '').trim()] || 'neutral'
 }
 
 /** 应收有效性：有效绿 / 失效红（按所属发票是否已取消） */

@@ -73,6 +73,12 @@ export function parseLoginCaptchaEnabled(raw: string | null | undefined): boolea
 export const SETTING_CONTRACT_EXPIRING_SOON = 'contract_expiring_soon'
 
 /**
+ * 系统层已开放的通知发送方式（JSON 数组：email / sms / whatsapp）。
+ * 未开放的方式不可用于联络人偏好、定时任务渠道，也不会自动发送。
+ */
+export const SETTING_NOTIFY_CHANNELS_OPEN = 'notify_channels_open'
+
+/**
  * 系统发信 SMTP（与其它系统参数一样：一键一值）
  * 命名对齐运营侧 data_backup_sending_email_* 风格
  */

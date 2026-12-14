@@ -30,6 +30,13 @@ import {
 } from '../common/pagination'
 import { runBatchRemove } from '../common/batch-delete'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
+import {
+  COLLECTION_STATUS_SORT_RANK,
+  collectionStatusFromAmounts,
+  netReceivedAmount,
+  parseCollectionStatuses,
+  type CollectionStatus,
+} from '../common/collection-status'
 import { actorLabelsOrEmpty } from '../common/audit'
 import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
 import { syncReceivableReceivedAmount } from '../receipts/receivable-received.sync'
@@ -80,6 +87,37 @@ function hkTodayYmd(): string {
 /** 待收款：应收额 > 0（含部分收款、待收款） */
 function outstandingWhereClause(): Prisma.ReceivableWhereInput {
   return { receivableAmount: { gt: 0 } }
+}
+
+/**
+ * 收款状态列筛选（pending / partial / settled）。
+ * 与 collectionStatusFromAmounts 一致：用净已收（已收−已退）。
+ * Prisma 不支持两列直接比较，由 findAll 先 raw 查 id 再 `id in (...)`。
+ */
+async function receivableIdsMatchingCollectionStatuses(
+  prisma: PrismaService,
+  statuses: CollectionStatus[],
+): Promise<string[] | null> {
+  if (!statuses.length) return null
+  const parts: string[] = []
+  if (statuses.includes('settled')) {
+    parts.push(`receivable_amount <= 0.009`)
+  }
+  if (statuses.includes('pending')) {
+    parts.push(
+      `(receivable_amount > 0.009 AND (received_amount - COALESCE(refunded_amount, 0)) <= 0.009)`,
+    )
+  }
+  if (statuses.includes('partial')) {
+    parts.push(
+      `(receivable_amount > 0.009 AND (received_amount - COALESCE(refunded_amount, 0)) > 0.009)`,
+    )
+  }
+  if (!parts.length) return null
+  const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    `SELECT id FROM receivables WHERE (${parts.join(' OR ')})`,
+  )
+  return rows.map((r) => r.id)
 }
 
 /** 已逾期：收款期限 < 今日，且应收额 > 0 */
@@ -179,7 +217,11 @@ export class ReceivablesService {
     receivedAmounts?: string[]
     refundedAmounts?: string[]
     receivableAmounts?: string[]
+    /** 净额 max(0,已收−已退) 筛选 */
+    netReceivedAmounts?: string[]
     createdBys?: string[]
+    /** 收款状态：pending | partial | settled */
+    collectionStatuses?: string[]
     sortBy?: string
     sortDir?: 'asc' | 'desc'
     invoiceDateFrom?: string
@@ -199,9 +241,114 @@ export class ReceivablesService {
   }): Promise<PaginatedResult<ReturnType<typeof toReceivableDto>>> {
     const page = parsePage(params.page)
     const pageSize = parsePageSize(params.pageSize)
-    const where = this.buildListWhere(params)
+    const collectionStatuses = parseCollectionStatuses(params.collectionStatuses)
+    const where = this.buildListWhere({ ...params, collectionStatuses })
+    if (collectionStatuses.length) {
+      const ids = await receivableIdsMatchingCollectionStatuses(
+        this.prisma,
+        collectionStatuses,
+      )
+      if (!ids?.length) {
+        return {
+          items: [],
+          total: 0,
+          page: pageSize == null ? 1 : page,
+          pageSize: pageSize == null ? 0 : pageSize,
+        }
+      }
+      pushAndClause(where, { id: { in: ids } })
+    }
     await this.access.constrain(where, 'viaCustomer')
+    const netReceivedWant = [
+      ...new Set(
+        (params.netReceivedAmounts || [])
+          .map((v) => Math.round(Number(v) * 100) / 100)
+          .filter((n) => Number.isFinite(n)),
+      ),
+    ]
+    if (netReceivedWant.length) {
+      const candidates = await this.prisma.receivable.findMany({
+        where,
+        select: { id: true, receivedAmount: true, refundedAmount: true },
+      })
+      const want = new Set(netReceivedWant.map((n) => n.toFixed(2)))
+      const ids = candidates
+        .filter((r) =>
+          want.has(
+            netReceivedAmount(
+              Number(r.receivedAmount),
+              Number(r.refundedAmount),
+            ).toFixed(2),
+          ),
+        )
+        .map((r) => r.id)
+      if (!ids.length) {
+        return {
+          items: [],
+          total: 0,
+          page: pageSize == null ? 1 : page,
+          pageSize: pageSize == null ? 0 : pageSize,
+        }
+      }
+      pushAndClause(where, { id: { in: ids } })
+    }
     const { skip, take } = paginateArgs(page, pageSize)
+    const sortKey = (params.sortBy || '').trim()
+    const sortByCollection = sortKey === 'collectionStatus'
+    const sortByNetReceived = sortKey === 'netReceived'
+
+    if (sortByCollection || sortByNetReceived) {
+      const rows = await this.prisma.receivable.findMany({
+        where,
+        include: receivableInclude,
+        orderBy: [{ createdAt: 'desc' }, { receivableCode: 'desc' }],
+      })
+      const dir = parseSortDir(params.sortDir) === 'desc' ? -1 : 1
+      const sorted = [...rows].sort((a, b) => {
+        if (sortByNetReceived) {
+          const na = netReceivedAmount(
+            Number(a.receivedAmount),
+            Number(a.refundedAmount),
+          )
+          const nb = netReceivedAmount(
+            Number(b.receivedAmount),
+            Number(b.refundedAmount),
+          )
+          if (na !== nb) return (na - nb) * dir
+          return a.receivableCode.localeCompare(b.receivableCode, 'zh-Hant')
+        }
+        const sa = collectionStatusFromAmounts({
+          receivableAmount: Number(a.receivableAmount),
+          receivedAmount: Number(a.receivedAmount),
+          refundedAmount: Number(a.refundedAmount),
+        })
+        const sb = collectionStatusFromAmounts({
+          receivableAmount: Number(b.receivableAmount),
+          receivedAmount: Number(b.receivedAmount),
+          refundedAmount: Number(b.refundedAmount),
+        })
+        const ra = COLLECTION_STATUS_SORT_RANK[sa]
+        const rb = COLLECTION_STATUS_SORT_RANK[sb]
+        if (ra !== rb) return (ra - rb) * dir
+        return a.receivableCode.localeCompare(b.receivableCode, 'zh-Hant')
+      })
+      const total = sorted.length
+      const pageRows =
+        skip != null && take != null ? sorted.slice(skip, skip + take) : sorted
+      const cashFlowCounts = await cashFlowCountsForReceivables(
+        this.prisma,
+        pageRows.map((r) => r.id),
+      )
+      return {
+        items: pageRows.map((row) => ({
+          ...toReceivableDto(row),
+          cashFlowCount: cashFlowCounts.get(row.id) ?? 0,
+        })),
+        total,
+        page: pageSize == null ? 1 : page,
+        pageSize: pageSize == null ? total : pageSize,
+      }
+    }
 
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.receivable.count({ where }),
@@ -242,6 +389,7 @@ export class ReceivablesService {
     refundedAmounts?: string[]
     receivableAmounts?: string[]
     createdBys?: string[]
+    collectionStatuses?: string[]
     invoiceDateFrom?: string
     invoiceDateTo?: string
     paymentDueDateFrom?: string
@@ -334,6 +482,7 @@ export class ReceivablesService {
 
     if (params.outstanding) pushAndClause(where, outstandingWhereClause())
     if (params.overdue) pushAndClause(where, overdueWhereClause())
+    // collectionStatuses：由 findAll 先 raw 解析 id 后再 AND，见 receivableIdsMatchingCollectionStatuses
 
     return where
   }
@@ -362,14 +511,21 @@ export class ReceivablesService {
     return [{ createdAt: 'desc' }, { receivableCode: 'desc' }]
   }
 
-  private async loadBookingDepositApplies(receivableId: string) {
+  /**
+   * 定金抵扣明细 + 已收／已退中的定金份额。
+   * 退回时会冲减／删除 apply 并写 refund 动账，故「已收中的定金」= 仍在账 apply + 已冲回 refund。
+   */
+  private async loadBookingDepositBreakdown(receivableId: string) {
     const rows = await this.prisma.bookingDepositMovement.findMany({
       where: {
         receivableId,
-        type: BookingDepositMovementType.apply,
+        type: {
+          in: [BookingDepositMovementType.apply, BookingDepositMovementType.refund],
+        },
       },
       select: {
         id: true,
+        type: true,
         amount: true,
         movementDate: true,
         remark: true,
@@ -377,20 +533,55 @@ export class ReceivablesService {
       },
       orderBy: [{ movementDate: 'asc' }, { createdAt: 'asc' }],
     })
-    return rows.map((r) => {
-      const d = r.movementDate
-      const movementDate = d
-        ? `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
-        : ''
-      return {
-        id: r.id,
-        amount: Number(r.amount.toString()),
-        movementDate,
-        bookingDepositReceiptId: r.bookingDepositReceipt.id,
-        bookingDepositReceiptCode: r.bookingDepositReceipt.receiptCode,
-        remark: r.remark || '',
+    const applies: Array<{
+      id: string
+      amount: number
+      movementDate: string
+      bookingDepositReceiptId: string
+      bookingDepositReceiptCode: string
+      remark: string
+    }> = []
+    let applySum = 0
+    let refundSum = 0
+    for (const r of rows) {
+      const amount = Number(r.amount.toString())
+      if (!Number.isFinite(amount) || amount <= 0) continue
+      if (r.type === BookingDepositMovementType.apply) {
+        applySum += amount
+        const d = r.movementDate
+        const movementDate = d
+          ? `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+          : ''
+        applies.push({
+          id: r.id,
+          amount,
+          movementDate,
+          bookingDepositReceiptId: r.bookingDepositReceipt.id,
+          bookingDepositReceiptCode: r.bookingDepositReceipt.receiptCode,
+          remark: r.remark || '',
+        })
+      } else if (r.type === BookingDepositMovementType.refund) {
+        refundSum += amount
       }
-    })
+    }
+    // 动账缺失时回退退款单明细（invoice_deposit_offset）
+    if (refundSum <= 0.009) {
+      const items = await this.prisma.refundItem.findMany({
+        where: {
+          receivableId,
+          itemType: 'invoice_deposit_offset',
+          refundOrder: { status: { not: 'cancelled' } },
+        },
+        select: { amount: true },
+      })
+      refundSum = items.reduce((s, it) => s + Number(it.amount.toString()), 0)
+    }
+    const round2 = (n: number) => Math.round(n * 100) / 100
+    return {
+      applies,
+      bookingDepositReceivedAmount: round2(applySum + refundSum),
+      bookingDepositRefundedAmount: round2(refundSum),
+    }
   }
 
   async findOne(id: string) {
@@ -400,10 +591,12 @@ export class ReceivablesService {
     })
     if (!row) throw new NotFoundException('Receivable not found')
     await this.access.assertCustomerId(row.customerId)
-    const applies = await this.loadBookingDepositApplies(row.id)
+    const breakdown = await this.loadBookingDepositBreakdown(row.id)
     const cashFlowCounts = await cashFlowCountsForReceivables(this.prisma, [row.id])
     return {
-      ...toReceivableDto(row, applies),
+      ...toReceivableDto(row, breakdown.applies),
+      bookingDepositReceivedAmount: breakdown.bookingDepositReceivedAmount,
+      bookingDepositRefundedAmount: breakdown.bookingDepositRefundedAmount,
       cashFlowCount: cashFlowCounts.get(row.id) ?? 0,
     }
   }

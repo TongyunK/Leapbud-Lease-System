@@ -51,6 +51,7 @@ import { BOOKING_OFFSET_EXCESS_REMARK } from './settlement-item.constants'
 import {
   recalcSettlementCollectForReceivable,
   recalcSettlementCollectTotals,
+  sumContractOpenReceivableBySettlements,
 } from './settlement-collect.sync'
 
 type Db = Prisma.TransactionClient | PrismaService
@@ -183,11 +184,33 @@ export class ContractSettlementsService {
       }),
     ])
     return {
-      items: rows.map((r) => toContractSettlementDto(r)),
+      items: await this.mapSettlementsWithContractOpen(rows),
       total,
       page: pageSize == null ? 1 : page,
       pageSize: pageSize == null ? total : pageSize,
     }
+  }
+
+  /** 批量附带合约待收（租金／电费等） */
+  private async mapSettlementsWithContractOpen(
+    rows: Array<Parameters<typeof toContractSettlementDto>[0]>,
+  ) {
+    const openMap = await sumContractOpenReceivableBySettlements(
+      this.prisma,
+      rows.map((r) => ({
+        id: r.id,
+        contractId: r.contractId,
+        items: (r.items || []).map((it) => ({
+          itemType: String(it.itemType || ''),
+          receivableId: it.receivableId,
+        })),
+      })),
+    )
+    return rows.map((r) =>
+      toContractSettlementDto(r, {
+        contractOpenReceivable: openMap.get(r.id)?.openTotal ?? 0,
+      }),
+    )
   }
 
   private async buildListWhere(params: {
@@ -537,7 +560,8 @@ export class ContractSettlementsService {
       include: settlementInclude,
     })
     if (!row) throw new NotFoundException(`Settlement ${id} not found`)
-    return toContractSettlementDto(row)
+    const [dto] = await this.mapSettlementsWithContractOpen([row])
+    return dto
   }
 
   /**
@@ -580,7 +604,21 @@ export class ContractSettlementsService {
       include: settlementInclude,
       orderBy: [{ settlementDate: 'desc' }, { createdAt: 'desc' }],
     })
-    return rows.map((r) => toContractSettlementDto(r))
+    return this.mapSettlementsWithContractOpen(rows)
+  }
+
+  /** 回写全部结算应收状态（含合约待收）；运维／修复用 */
+  async recalcAllCollectTotals(actorId?: string | null) {
+    const rows = await this.prisma.contractSettlement.findMany({
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    })
+    let updated = 0
+    for (const row of rows) {
+      const r = await recalcSettlementCollectTotals(this.prisma, row.id, actorId)
+      if (r) updated += 1
+    }
+    return { total: rows.length, updated }
   }
 
   async create(input: CreateSettlementInput, db?: Db) {
@@ -935,7 +973,7 @@ export class ContractSettlementsService {
     }
   }
 
-  /** 按 ADDITIONAL_CHARGE 关联应收回写已收与应收状态 */
+  /** 按 ADDITIONAL_CHARGE 已收 + 合约待收回写应收状态 */
   async recalcCollectTotals(
     settlementId: string,
     actorId?: string | null,
@@ -944,7 +982,7 @@ export class ContractSettlementsService {
     return recalcSettlementCollectTotals(db ?? this.prisma, settlementId, actorId)
   }
 
-  /** 应收收款后：若挂在结算 ADDITIONAL_CHARGE，则回写该结算应收进度 */
+  /** 应收收款后：按所属合约回写其下全部结算应收进度／状态 */
   async recalcCollectTotalsForReceivable(
     receivableId: string,
     actorId?: string | null,

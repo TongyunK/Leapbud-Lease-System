@@ -85,6 +85,12 @@ export class RoomsController {
     required: false,
     description: 'Comma-separated occupancy fill statuses: idle,whole,partial,full,short',
   })
+  @ApiQuery({
+    name: 'occupancyKinds',
+    required: false,
+    description:
+      'Comma-separated occupancy display kinds: idle,short,signing,leased,terminating,split',
+  })
   @ApiQuery({ name: 'roomCodes', required: false })
   @ApiQuery({ name: 'names', required: false })
   @ApiQuery({ name: 'monthlyRents', required: false })
@@ -126,6 +132,7 @@ export class RoomsController {
     @Query('dailyRents') dailyRents?: string,
     @Query('hourlyRents') hourlyRents?: string,
     @Query('occupancySummaries') occupancySummaries?: string,
+    @Query('occupancyKinds') occupancyKinds?: string,
     @Query('roomTypes') roomTypes?: string,
     @Query('sizeRangeIds') sizeRangeIds?: string,
     @Query('windowConfigs') windowConfigs?: string,
@@ -167,6 +174,7 @@ export class RoomsController {
       dailyRents: splitCsv(dailyRents),
       hourlyRents: splitCsv(hourlyRents),
       occupancySummaries: splitCsv(occupancySummaries),
+      occupancyKinds: splitCsv(occupancyKinds),
       roomTypes: splitCsv(roomTypes),
       sizeRangeIds: splitCsv(sizeRangeIds),
       windowConfigs: splitCsv(windowConfigs),

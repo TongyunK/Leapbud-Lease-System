@@ -100,7 +100,7 @@ export class CreateBuildingDto {
   @IsBoolean()
   whatsappPaymentReminderEnabled?: boolean;
 
-  @ApiPropertyOptional({ description: '大厦：超时手续费（开罰金票）' })
+  @ApiPropertyOptional({ description: '大厦：超时手续费（开手续费票）' })
   @IsOptional()
   @IsBoolean()
   whatsappLateFeeEnabled?: boolean;
@@ -223,7 +223,7 @@ export class UpdateBuildingDto {
   @IsBoolean()
   whatsappPaymentReminderEnabled?: boolean;
 
-  @ApiPropertyOptional({ description: '大厦：超时手续费（开罰金票）' })
+  @ApiPropertyOptional({ description: '大厦：超时手续费（开手续费票）' })
   @IsOptional()
   @IsBoolean()
   whatsappLateFeeEnabled?: boolean;
@@ -311,7 +311,7 @@ export class UpdateBuildingNotifyConfigDto {
   @IsBoolean()
   whatsappPaymentReminderEnabled?: boolean;
 
-  @ApiPropertyOptional({ description: '大厦：超时手续费（开罰金票）' })
+  @ApiPropertyOptional({ description: '大厦：超时手续费（开手续费票）' })
   @IsOptional()
   @IsBoolean()
   whatsappLateFeeEnabled?: boolean;

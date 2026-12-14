@@ -39,6 +39,10 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime } from '@/utils/format'
+import {
+  formatWhatsappPhoneDisplay,
+  normalizeWhatsappPhone,
+} from '@/utils/whatsappPhone'
 import { packFilterValues } from '@/utils/columnFilter'
 import { ACTION_COL_ICON, useActionColWidth } from '@/composables/useActionColWidth'
 import { useTableColWidth } from '@/composables/useTableColWidth'
@@ -51,8 +55,19 @@ import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
+import {
+  formatOccupantNotifyChannels,
+  parseOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '@/constants/notifyChannels'
+import { useOpenNotifyChannels } from '@/composables/useOpenNotifyChannels'
 
 const { t } = useI18n()
+const { occupantChannelOptions, defaultOccupantChannels } = useOpenNotifyChannels()
+
+function notifyChannelLabel(ch: OccupantNotifyChannel) {
+  return t(`occupant.notifyChannel.${ch}`)
+}
 const route = useRoute()
 const userStore = useUserStore()
 const isMobile = useIsMobile()
@@ -65,7 +80,7 @@ const listActionColWidth = computed(() =>
     perms.delete && t('common.delete'),
   ]),
 )
-const { colW, textColW, datetimeColWidth, tableLayoutKey } = useTableColWidth()
+const { colW, textColW, codeColW, datetimeColWidth, tableLayoutKey } = useTableColWidth()
 
 const keyword = ref('')
 /** Silent filter from ?customerId= (no header dropdown) */
@@ -145,6 +160,7 @@ const batchEditEnable = reactive({
   email: false,
   fax: false,
   address: false,
+  notifyChannels: false,
   idCardNo: false,
   remark: false,
 })
@@ -156,6 +172,7 @@ const batchEditForm = reactive({
   email: '',
   fax: '',
   address: '',
+  notifyChannels: [...defaultOccupantChannels.value] as OccupantNotifyChannel[],
   idCardNo: '',
   remark: '',
 })
@@ -221,6 +238,7 @@ function resetBatchEditForm() {
   batchEditForm.email = ''
   batchEditForm.fax = ''
   batchEditForm.address = ''
+  batchEditForm.notifyChannels = [...defaultOccupantChannels.value]
   batchEditForm.idCardNo = ''
   batchEditForm.remark = ''
 }
@@ -234,12 +252,17 @@ function openBatchEdit() {
 function buildBatchUpdatePayload(ids: string[]): OccupantBatchUpdatePayload {
   const payload: OccupantBatchUpdatePayload = { ids }
   if (batchEditEnable.name) payload.name = batchEditForm.name
-  if (batchEditEnable.whatsapp) payload.whatsapp = batchEditForm.whatsapp
+  if (batchEditEnable.whatsapp) {
+    payload.whatsapp = normalizeWhatsappPhone(batchEditForm.whatsapp)
+  }
   if (batchEditEnable.mobilePhone) payload.mobilePhone = batchEditForm.mobilePhone
   if (batchEditEnable.contactPhone) payload.contactPhone = batchEditForm.contactPhone
   if (batchEditEnable.email) payload.email = batchEditForm.email
   if (batchEditEnable.fax) payload.fax = batchEditForm.fax
   if (batchEditEnable.address) payload.address = batchEditForm.address
+  if (batchEditEnable.notifyChannels) {
+    payload.notifyChannels = [...batchEditForm.notifyChannels]
+  }
   if (batchEditEnable.idCardNo) payload.idCardNo = batchEditForm.idCardNo
   if (batchEditEnable.remark) payload.remark = batchEditForm.remark
   return payload
@@ -250,6 +273,13 @@ async function onBatchEditSubmit() {
   const enabled = Object.values(batchEditEnable).some(Boolean)
   if (!enabled) {
     await ElMessageBox.alert(t('occupant.batchEdit.needField'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  if (batchEditEnable.notifyChannels && !batchEditForm.notifyChannels.length) {
+    await ElMessageBox.alert(t('occupant.notifyChannelsRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   const ids = [...selectedIds.value]
@@ -329,6 +359,7 @@ const emptyForm = () => ({
   email: '',
   fax: '',
   address: '',
+  notifyChannels: [...defaultOccupantChannels.value] as OccupantNotifyChannel[],
   idCardNo: '',
   idCardImage: '',
   addressProofCopy: '',
@@ -373,15 +404,19 @@ function openCreate() {
 
 function openEdit(row: OccupantRecord) {
   editing.value = row
+  const channels = parseOccupantNotifyChannels(row.notifyChannels)
   Object.assign(form, {
     name: row.name || '',
     customerId: row.customerId || '',
-    whatsapp: row.whatsapp || '',
+    whatsapp: formatOccupantWhatsapp(row.whatsapp || ''),
     mobilePhone: row.mobilePhone || '',
     contactPhone: row.contactPhone || '',
     email: row.email || '',
     fax: row.fax || '',
     address: row.address || '',
+    notifyChannels: channels.length
+      ? channels.filter((ch) => occupantChannelOptions.value.includes(ch))
+      : [...defaultOccupantChannels.value],
     idCardNo: row.idCardNo || '',
     idCardImage: row.idCardImage || '',
     addressProofCopy: row.addressProofCopy || '',
@@ -390,17 +425,36 @@ function openEdit(row: OccupantRecord) {
   formVisible.value = true
 }
 
+function formatOccupantWhatsapp(raw: string) {
+  const n = normalizeWhatsappPhone(raw)
+  return n ? formatWhatsappPhoneDisplay(n) : ''
+}
+
+function onWhatsappBlur() {
+  const raw = form.whatsapp.trim()
+  if (!raw) return
+  form.whatsapp = formatOccupantWhatsapp(raw)
+}
+
+function onBatchWhatsappBlur() {
+  if (!batchEditEnable.whatsapp) return
+  const raw = batchEditForm.whatsapp.trim()
+  if (!raw) return
+  batchEditForm.whatsapp = formatOccupantWhatsapp(raw)
+}
+
 function payloadFromForm() {
   const customerId = form.customerId.trim() || undefined
   return {
     name: form.name.trim(),
     customerId,
-    whatsapp: form.whatsapp.trim(),
+    whatsapp: normalizeWhatsappPhone(form.whatsapp),
     mobilePhone: form.mobilePhone.trim(),
     contactPhone: form.contactPhone.trim(),
     email: form.email.trim(),
     fax: form.fax.trim(),
     address: form.address.trim(),
+    notifyChannels: [...form.notifyChannels],
     idCardNo: form.idCardNo.trim(),
     idCardImage: form.idCardImage.trim(),
     addressProofCopy: form.addressProofCopy.trim(),
@@ -419,6 +473,13 @@ async function saveForm() {
   }
   if (!form.mobilePhone.trim()) {
     ElMessage.warning(t('occupant.mobilePhoneRequired'))
+    return
+  }
+  if (!form.notifyChannels.length) {
+    await ElMessageBox.alert(t('occupant.notifyChannelsRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   try {
@@ -816,14 +877,38 @@ async function onImportFile(ev: Event) {
           <el-table-column
             prop="whatsapp"
             :label="t('occupant.fields.whatsapp')"
-            :min-width="colW(t('occupant.fields.whatsapp'), { contentMin: 120 })"
-          />
+            class-name="col-code"
+            label-class-name="col-code"
+            :min-width="
+              codeColW(t('occupant.fields.whatsapp'), {
+                samples: list.map(
+                  (r) => formatWhatsappPhoneDisplay(r.whatsapp) || r.whatsapp || '',
+                ),
+              })
+            "
+          >
+            <template #default="{ row }">
+              {{ formatWhatsappPhoneDisplay(row.whatsapp) || row.whatsapp || '-' }}
+            </template>
+          </el-table-column>
           <el-table-column
             prop="email"
             :label="t('occupant.fields.email')"
             :min-width="colW(t('occupant.fields.email'), { contentMin: 180 })"
             show-overflow-tooltip
           />
+          <el-table-column
+            :label="t('occupant.fields.notifyChannels')"
+            :min-width="colW(t('occupant.fields.notifyChannels'), { contentMin: 140 })"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{
+                formatOccupantNotifyChannels(row.notifyChannels, notifyChannelLabel) ||
+                t('occupant.notifyChannelsUnset')
+              }}
+            </template>
+          </el-table-column>
           <el-table-column
             prop="idCardNo"
             :label="t('occupant.fields.idCardNo')"
@@ -967,7 +1052,11 @@ async function onImportFile(ev: Event) {
             </SelectWithViewAction>
           </el-form-item>
           <el-form-item :label="t('occupant.fields.whatsapp')" required>
-            <el-input v-model="form.whatsapp" />
+            <el-input
+              v-model="form.whatsapp"
+              :placeholder="t('occupant.whatsappHint')"
+              @blur="onWhatsappBlur"
+            />
           </el-form-item>
           <el-form-item :label="t('occupant.fields.mobilePhone')" required>
             <el-input v-model="form.mobilePhone" />
@@ -980,6 +1069,13 @@ async function onImportFile(ev: Event) {
           </el-form-item>
           <el-form-item :label="t('occupant.fields.fax')">
             <el-input v-model="form.fax" />
+          </el-form-item>
+          <el-form-item :label="t('occupant.fields.notifyChannels')" required>
+            <el-checkbox-group v-model="form.notifyChannels" class="occupant-notify-channels">
+              <el-checkbox v-for="ch in occupantChannelOptions" :key="ch" :value="ch">
+                {{ notifyChannelLabel(ch) }}
+              </el-checkbox>
+            </el-checkbox-group>
           </el-form-item>
           <el-form-item :label="t('occupant.fields.idCardNo')">
             <el-input v-model="form.idCardNo" />
@@ -1060,7 +1156,12 @@ async function onImportFile(ev: Event) {
         </div>
         <div class="batch-edit-row">
           <el-checkbox v-model="batchEditEnable.whatsapp">{{ t('occupant.fields.whatsapp') }}</el-checkbox>
-          <el-input v-model="batchEditForm.whatsapp" :disabled="!batchEditEnable.whatsapp" />
+          <el-input
+            v-model="batchEditForm.whatsapp"
+            :disabled="!batchEditEnable.whatsapp"
+            :placeholder="t('occupant.whatsappHint')"
+            @blur="onBatchWhatsappBlur"
+          />
         </div>
         <div class="batch-edit-row">
           <el-checkbox v-model="batchEditEnable.mobilePhone">{{ t('occupant.fields.mobilePhone') }}</el-checkbox>
@@ -1079,6 +1180,25 @@ async function onImportFile(ev: Event) {
         <div class="batch-edit-row">
           <el-checkbox v-model="batchEditEnable.fax">{{ t('occupant.fields.fax') }}</el-checkbox>
           <el-input v-model="batchEditForm.fax" :disabled="!batchEditEnable.fax" />
+        </div>
+        <div class="batch-edit-row batch-edit-row--top">
+          <el-checkbox v-model="batchEditEnable.notifyChannels">
+            {{ t('occupant.fields.notifyChannels') }}
+          </el-checkbox>
+          <el-checkbox-group
+            v-model="batchEditForm.notifyChannels"
+            class="occupant-notify-channels"
+            :disabled="!batchEditEnable.notifyChannels"
+          >
+            <el-checkbox
+              v-for="ch in occupantChannelOptions"
+              :key="ch"
+              :value="ch"
+              :disabled="!batchEditEnable.notifyChannels"
+            >
+              {{ notifyChannelLabel(ch) }}
+            </el-checkbox>
+          </el-checkbox-group>
         </div>
         <div class="batch-edit-row">
           <el-checkbox v-model="batchEditEnable.idCardNo">{{ t('occupant.fields.idCardNo') }}</el-checkbox>
@@ -1121,6 +1241,12 @@ async function onImportFile(ev: Event) {
   font-size: 12px;
   line-height: 1.45;
   color: var(--lb-muted, #666);
+}
+
+.occupant-notify-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .batch-edit-fields {

@@ -1,20 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type {
-  ContractSettlementRecord,
-  ReceivableWriteoffRecord,
-} from '@/types/contract-settlement'
+import type { ContractSettlementRecord } from '@/types/contract-settlement'
 import { normalizeCollectStatus } from '@/types/contract-settlement'
-import { fetchSettlementWriteoffs } from '@/api/contract-settlements'
-import { fetchReceivables } from '@/api/receivables'
 import { useIsMobile } from '@/composables/useMediaQuery'
-import {
-  OVERLAY_ABOVE_FEATURE_MENU_Z,
-  useOverlayStackZ,
-} from '@/composables/useOverlayStackZ'
+import AttachmentLink from '@/components/AttachmentLink.vue'
 import AuditDetailSection from '@/components/AuditDetailSection.vue'
-import CountListPill from '@/components/CountListPill.vue'
 import ContractSettlementItemsDialog from '@/components/ContractSettlementItemsDialog.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -22,7 +13,6 @@ import {
   contractSettlementCollectStatusTone,
   contractSettlementRefundStatusTone,
   contractSettlementTypeTone,
-  receivableValidityKey,
 } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
 
@@ -48,21 +38,17 @@ const emit = defineEmits<{
   openRoom: [roomId: string]
   openReceivable: [receivableId: string]
   openInvoice: [invoiceId: string]
+  openReceipt: [receiptId: string]
   openRefundOrders: [settlement: ContractSettlementRecord]
+  openRefundOrder: [refundOrderId: string]
 }>()
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const isMobile = useIsMobile()
-const { allocZ, raiseFloor } = useOverlayStackZ()
-const writeoffs = ref<ReceivableWriteoffRecord[]>([])
-const writeoffsLoading = ref(false)
-/** 关联合约当前有效应收未收合计 */
-const contractOpenReceivable = ref<number | null>(null)
-const itemsDialogVisible = ref(false)
-const itemsDialogZ = ref<number | undefined>(undefined)
 
 const direction = computed(() => (isMobile.value ? 'btt' : props.desktopDirection))
-const drawerSize = computed(() => (isMobile.value ? '100%' : '640px'))
+/** 内嵌終止結算明細表格较宽，抽屉略加宽 */
+const drawerSize = computed(() => (isMobile.value ? '100%' : '710px'))
 
 const refundStatus = computed(
   () => props.record?.refundStatus || props.record?.status || '',
@@ -93,39 +79,6 @@ const showRemark = computed(() => {
   return remark !== reason
 })
 
-function round2(n: number) {
-  return Math.round(n * 100) / 100
-}
-
-/** 豁免未实现、定金抵扣并入应加收公式：条数均不计入 */
-function isHiddenSettlementItem(it: { itemType?: string | null; remark?: string | null }) {
-  const ty = (it.itemType || '').trim()
-  if (ty === 'WAIVER' || ty === 'BOOKING_DEPOSIT_OFFSET') return true
-  return (it.remark || '').trim() === 'booking_offset_excess'
-}
-
-const visibleItemCount = computed(
-  () => (props.record?.items || []).filter((it) => !isHiddenSettlementItem(it)).length,
-)
-
-function openItemsDialog() {
-  if (!visibleItemCount.value) return
-  itemsDialogZ.value = allocZ(
-    Math.max(Number(props.zIndex) || 0, OVERLAY_ABOVE_FEATURE_MENU_Z),
-  )
-  itemsDialogVisible.value = true
-}
-
-function onItemsDialogOpenReceivable(id: string) {
-  if (itemsDialogZ.value != null) raiseFloor(itemsDialogZ.value)
-  emit('openReceivable', id)
-}
-
-function onItemsDialogOpenInvoice(id: string) {
-  if (itemsDialogZ.value != null) raiseFloor(itemsDialogZ.value)
-  emit('openInvoice', id)
-}
-
 function dash(v?: string | null) {
   return v?.trim() ? v : '—'
 }
@@ -134,67 +87,21 @@ function money(v: number | null | undefined) {
   return v == null ? '—' : formatMoney(v)
 }
 
-function writeoffReasonLabel(code?: string | null) {
-  const c = (code || '').trim()
-  if (!c) return '—'
-  const key = `contractSettlement.writeoffReason.${c}`
-  return te(key) ? t(key) : c
+function refundStatusLabel(status: string | null | undefined) {
+  const key = String(status || 'pending_refund').trim() || 'pending_refund'
+  return t(`contractSettlement.refundStatus.${key}`)
 }
 
-defineExpose({ openItemsDialog })
-
-async function loadWriteoffs(id: string) {
-  writeoffsLoading.value = true
-  try {
-    const { data } = await fetchSettlementWriteoffs(id)
-    writeoffs.value = data ?? []
-  } catch {
-    writeoffs.value = []
-  } finally {
-    writeoffsLoading.value = false
-  }
+function collectStatusLabel(status: string | null | undefined) {
+  return t(`contractSettlement.collectStatus.${normalizeCollectStatus(status)}`)
 }
 
-async function loadContractOpenReceivable(contractId?: string | null) {
-  const id = (contractId || '').trim()
-  if (!id) {
-    contractOpenReceivable.value = null
-    return
-  }
-  try {
-    const { data } = await fetchReceivables({
-      contractId: id,
-      validity: 'all',
-      page: 1,
-      pageSize: 200,
-    })
-    const open = (data.items ?? [])
-      .filter((r) => receivableValidityKey(r.invoiceStatus) !== 'invalid')
-      .reduce((s, r) => s + (Number(r.receivableAmount) || 0), 0)
-    contractOpenReceivable.value = round2(open)
-  } catch {
-    contractOpenReceivable.value = null
-  }
-}
+const refundOrderList = computed(() => props.record?.refundOrders || [])
 
-watch(
-  () => [visible.value, props.record?.id, props.record?.contractId] as const,
-  ([open, id, contractId]) => {
-    if (open && id) {
-      void loadWriteoffs(id)
-      void loadContractOpenReceivable(contractId)
-    }
-    if (!open) {
-      writeoffs.value = []
-      contractOpenReceivable.value = null
-      itemsDialogVisible.value = false
-    }
-  },
-)
-
-function onOpenRefundOrders() {
-  if (!props.record || !(props.record.refundOrderCount ?? 0)) return
-  emit('openRefundOrders', props.record)
+function onOpenRefundOrder(id: string) {
+  const rid = (id || '').trim()
+  if (!rid) return
+  emit('openRefundOrder', rid)
 }
 </script>
 
@@ -227,7 +134,7 @@ function onOpenRefundOrders() {
 
       <section class="detail-section">
         <h3>{{ t('contractSettlement.sections.basic') }}</h3>
-        <dl class="detail-grid two">
+        <dl class="detail-grid three">
           <div>
             <dt>{{ t('contractSettlement.fields.settlementCode') }}</dt>
             <dd>{{ record.settlementCode }}</dd>
@@ -242,67 +149,9 @@ function onOpenRefundOrders() {
             </dd>
           </div>
           <div>
-            <dt>{{ t('contractSettlement.fields.refundStatus') }}</dt>
-            <dd>
-              <StatusBadge
-                :tone="contractSettlementRefundStatusTone(record.refundStatus || record.status)"
-                :label="
-                  t(
-                    `contractSettlement.refundStatus.${record.refundStatus || record.status}`,
-                    record.refundStatus || record.status,
-                  )
-                "
-              />
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t('contractSettlement.fields.collectStatus') }}</dt>
-            <dd>
-              <StatusBadge
-                :tone="contractSettlementCollectStatusTone(record.collectStatus)"
-                :label="
-                  t(
-                    `contractSettlement.collectStatus.${normalizeCollectStatus(record.collectStatus)}`,
-                  )
-                "
-              />
-            </dd>
-          </div>
-          <div>
             <dt>{{ terminationDateLabel }}</dt>
             <dd>{{ dash(record.terminationDate || record.settlementDate) }}</dd>
           </div>
-          <div>
-            <dt>{{ t('contractSettlement.fields.refundOrderCount') }}</dt>
-            <dd>
-              <CountListPill
-                :count="record.refundOrderCount ?? 0"
-                @click="onOpenRefundOrders"
-              />
-            </dd>
-          </div>
-          <template v-if="record.type === 'VACATE'">
-            <div class="full">
-              <dt>{{ t('contractSettlement.fields.reason') }}</dt>
-              <dd>{{ dash(record.reason) }}</dd>
-            </div>
-            <div class="full">
-              <dt>{{ t('contractSettlement.fields.siteCondition') }}</dt>
-              <dd>{{ dash(record.siteCondition) }}</dd>
-            </div>
-            <div>
-              <dt>{{ t('contractSettlement.fields.doorKeyReturnedQty') }}</dt>
-              <dd>{{ record.doorKeyReturnedQty ?? 0 }}</dd>
-            </div>
-            <div>
-              <dt>{{ t('contractSettlement.fields.smartCardReturnedQty') }}</dt>
-              <dd>{{ record.smartCardReturnedQty ?? 0 }}</dd>
-            </div>
-            <div class="full">
-              <dt>{{ t('contractSettlement.fields.noticeAttachment') }}</dt>
-              <dd class="path-text">{{ dash(record.noticeAttachment) }}</dd>
-            </div>
-          </template>
           <div>
             <dt>{{ t('contractSettlement.fields.contractCode') }}</dt>
             <dd>
@@ -345,9 +194,72 @@ function onOpenRefundOrders() {
               <template v-else>{{ dash(record.roomCode) }}</template>
             </dd>
           </div>
-          <div v-if="showRemark">
+          <div>
+            <dt>{{ t('contractSettlement.fields.refundStatus') }}</dt>
+            <dd>
+              <StatusBadge
+                :tone="contractSettlementRefundStatusTone(record.refundStatus || record.status)"
+                :label="refundStatusLabel(record.refundStatus || record.status)"
+              />
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t('contractSettlement.fields.collectStatus') }}</dt>
+            <dd>
+              <StatusBadge
+                :tone="contractSettlementCollectStatusTone(record.collectStatus)"
+                :label="collectStatusLabel(record.collectStatus)"
+              />
+            </dd>
+          </div>
+          <div class="settlement-detail__refunds">
+            <dt>{{ t('contractSettlement.fields.refundOrderCount') }}</dt>
+            <dd>
+              <template v-if="refundOrderList.length">
+                <ul class="settlement-detail__refund-list">
+                  <li v-for="o in refundOrderList" :key="o.id">
+                    <button
+                      type="button"
+                      class="fk-link"
+                      @click="onOpenRefundOrder(o.id)"
+                    >
+                      {{ o.refundCode || '—' }}
+                    </button>
+                  </li>
+                </ul>
+              </template>
+              <template v-else>—</template>
+            </dd>
+          </div>
+          <template v-if="record.type === 'VACATE'">
+            <div>
+              <dt>{{ t('contractSettlement.fields.siteCondition') }}</dt>
+              <dd>{{ dash(record.siteCondition) }}</dd>
+            </div>
+            <div>
+              <dt>{{ t('contractSettlement.fields.doorKeyReturnedQty') }}</dt>
+              <dd>{{ record.doorKeyReturnedQty ?? 0 }}</dd>
+            </div>
+            <div>
+              <dt>{{ t('contractSettlement.fields.smartCardReturnedQty') }}</dt>
+              <dd>{{ record.smartCardReturnedQty ?? 0 }}</dd>
+            </div>
+          </template>
+          <div>
+            <dt>{{ t('contractSettlement.fields.reason') }}</dt>
+            <dd>{{ record.type === 'VACATE' ? dash(record.reason) : '—' }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('contractSettlement.fields.noticeAttachment') }}</dt>
+            <dd>
+              <AttachmentLink
+                :value="record.type === 'VACATE' ? record.noticeAttachment : null"
+              />
+            </dd>
+          </div>
+          <div>
             <dt>{{ t('common.remark') }}</dt>
-            <dd>{{ dash(record.remark) }}</dd>
+            <dd>{{ showRemark ? dash(record.remark) : '—' }}</dd>
           </div>
         </dl>
       </section>
@@ -355,18 +267,6 @@ function onOpenRefundOrders() {
       <section class="detail-section">
         <h3>{{ t('contractSettlement.sections.amounts') }}</h3>
         <dl class="detail-grid three">
-          <div>
-            <dt>{{ t('contractSettlement.fields.deductionTotal') }}</dt>
-            <dd>{{ money(record.deductionTotal) }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('contractSettlement.fields.additionalTotal') }}</dt>
-            <dd>{{ money(record.additionalTotal) }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('contractSettlement.fields.contractOpenReceivable') }}</dt>
-            <dd>{{ money(contractOpenReceivable) }}</dd>
-          </div>
           <div>
             <dt>{{ t('contractSettlement.fields.refundDueTotal') }}</dt>
             <dd>{{ money(record.refundDueTotal) }}</dd>
@@ -392,42 +292,47 @@ function onOpenRefundOrders() {
               }}
             </dd>
           </div>
+          <div>
+            <dt>{{ t('contractSettlement.fields.collectDueTotal') }}</dt>
+            <dd>{{ money(record.collectDueTotal) }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('contractSettlement.fields.collectedTotal') }}</dt>
+            <dd>{{ money(record.collectedTotal) }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('contractSettlement.fields.collectRemaining') }}</dt>
+            <dd>
+              {{
+                money(
+                  record.collectRemaining != null
+                    ? record.collectRemaining
+                    : Math.max(
+                        0,
+                        Math.round(
+                          (Number(record.collectDueTotal) - Number(record.collectedTotal)) * 100,
+                        ) / 100,
+                      ),
+                )
+              }}
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t('contractSettlement.fields.contractOpenReceivable') }}</dt>
+            <dd>{{ money(record.contractOpenReceivable ?? 0) }}</dd>
+          </div>
         </dl>
       </section>
 
       <section class="detail-section">
         <h3>{{ t('contractSettlement.sections.items') }}</h3>
-        <CountListPill :count="visibleItemCount" @click="openItemsDialog" />
-        <p v-if="!visibleItemCount" class="settlement-detail__empty">
-          {{ t('contractSettlement.itemGroups.empty') }}
-        </p>
-      </section>
-
-      <section v-if="writeoffsLoading || writeoffs.length" class="detail-section">
-        <h3>{{ t('contractSettlement.sections.writeoffs') }}</h3>
-        <el-table v-loading="writeoffsLoading" :data="writeoffs" border>
-          <el-table-column prop="writeoffCode" :label="t('contractSettlement.fields.writeoffCode')" min-width="140" />
-          <el-table-column :label="t('contractSettlement.fields.receivableCode')" min-width="120">
-            <template #default="{ row }">
-              <button
-                v-if="row.receivableId"
-                type="button"
-                class="fk-link"
-                @click="emit('openReceivable', row.receivableId)"
-              >
-                {{ row.receivableCode || '—' }}
-              </button>
-              <template v-else>{{ dash(row.receivableCode) }}</template>
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('common.amount')" width="110" align="right">
-            <template #default="{ row }">{{ money(row.amount) }}</template>
-          </el-table-column>
-          <el-table-column :label="t('contractSettlement.fields.reasonType')" min-width="120">
-            <template #default="{ row }">{{ writeoffReasonLabel(row.reasonType) }}</template>
-          </el-table-column>
-          <el-table-column prop="writeoffDate" :label="t('contractSettlement.fields.writeoffDate')" width="120" />
-        </el-table>
+        <ContractSettlementItemsDialog
+          embedded
+          :record="record"
+          @open-receivable="emit('openReceivable', $event)"
+          @open-invoice="emit('openInvoice', $event)"
+          @open-receipt="emit('openReceipt', $event)"
+        />
       </section>
 
       <AuditDetailSection
@@ -438,14 +343,6 @@ function onOpenRefundOrders() {
       />
     </template>
   </el-drawer>
-
-  <ContractSettlementItemsDialog
-    v-model="itemsDialogVisible"
-    :record="record"
-    :z-index="itemsDialogZ"
-    @open-receivable="onItemsDialogOpenReceivable"
-    @open-invoice="onItemsDialogOpenInvoice"
-  />
 </template>
 
 <style scoped>
@@ -480,12 +377,6 @@ function onOpenRefundOrders() {
   line-height: 1.45;
 }
 
-.settlement-detail__empty {
-  margin: 8px 0 0;
-  color: var(--lb-muted, #666);
-  font-size: 0.95rem;
-}
-
 /* 金额汇总与基本信息略加大，与明细一致 */
 :deep(.detail-grid dt) {
   font-size: 0.82rem;
@@ -494,4 +385,31 @@ function onOpenRefundOrders() {
 :deep(.detail-grid dd) {
   font-size: 0.95rem;
 }
+
+.settlement-detail__refund-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.settlement-detail__refund-list li {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 退款单编号完整显示，不走全局 fk-link 省略 */
+.settlement-detail__refund-list .fk-link {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  word-break: break-all;
+}
+
 </style>

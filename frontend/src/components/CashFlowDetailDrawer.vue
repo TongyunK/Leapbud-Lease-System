@@ -93,7 +93,15 @@ function onOpenSourceRef() {
           </div>
           <div>
             <dt>{{ t('cashFlow.fields.amount') }}</dt>
-            <dd>{{ money(record.amount) }}</dd>
+            <dd
+              class="cf-amount"
+              :class="{
+                'is-in': record.direction === 'in',
+                'is-out': record.direction === 'out',
+              }"
+            >
+              {{ money(record.amount) }}
+            </dd>
           </div>
           <div>
             <dt>{{ t('cashFlow.fields.flowDate') }}</dt>
@@ -172,3 +180,18 @@ function onOpenSourceRef() {
     </template>
   </el-drawer>
 </template>
+
+<style scoped>
+.cf-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.cf-amount.is-in {
+  color: #15803d;
+}
+
+.cf-amount.is-out {
+  color: var(--lb-danger, #c0392b);
+}
+</style>

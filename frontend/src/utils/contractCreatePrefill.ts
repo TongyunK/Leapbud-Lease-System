@@ -11,6 +11,9 @@ export type ContractCreatePrefill = {
   roomName?: string
   buildingName?: string
   monthlyRent?: number | null
+  /** 房间入口预填：租赁能力与份位，供合约表单决定整租／分租 */
+  leaseCapability?: string
+  splitLabels?: string[]
   requirementId?: string
   requirementCode?: string
   salesManagerId?: string

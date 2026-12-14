@@ -1,4 +1,9 @@
 import type { OccupantRecord } from '@/types/customer'
+import {
+  formatOccupantNotifyChannels,
+  parseOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '@/constants/notifyChannels'
 
 /** 使用者导入/导出字段（兼容旧系统「使用者.xlsx」表头） */
 export const OCCUPANT_IO_FIELD_KEYS = [
@@ -11,6 +16,7 @@ export const OCCUPANT_IO_FIELD_KEYS = [
   'email',
   'fax',
   'address',
+  'notifyChannels',
   'idCardNo',
   'idCardImage',
   'addressProofCopy',
@@ -45,6 +51,12 @@ const HEADER_ALIASES: Record<OccupantIoFieldKey, string[]> = {
   email: ['電郵', '郵箱', '邮箱'],
   fax: ['傳真', '传真'],
   address: ['通訊地址', '通信地址', '地址'],
+  notifyChannels: [
+    '通知接收方式',
+    '通知方式',
+    'Notification channels',
+    'notifyChannels',
+  ],
   idCardNo: ['身份證號碼', '身份證號', '身份证号码', '身份证号'],
   idCardImage: ['身份證圖片', '身份證副本', '身份证图片', '身份证副本'],
   addressProofCopy: ['住址証明副本', '地址證明副本', '住址证明副本', '地址证明副本'],
@@ -70,6 +82,10 @@ export function occupantToIoRow(
     [h('email')]: o.email || '',
     [h('fax')]: o.fax || '',
     [h('address')]: o.address || '',
+    [h('notifyChannels')]: formatOccupantNotifyChannels(
+      o.notifyChannels,
+      (ch) => t(`occupant.notifyChannel.${ch}`),
+    ),
     [h('idCardNo')]: o.idCardNo || '',
     [h('idCardImage')]: o.idCardImage || '',
     [h('addressProofCopy')]: o.addressProofCopy || '',
@@ -93,6 +109,7 @@ export function occupantIoTemplateExampleRow(t: Translate): Record<string, strin
     [h('email')]: '',
     [h('fax')]: '',
     [h('address')]: '',
+    [h('notifyChannels')]: 'Email / WhatsApp',
     [h('idCardNo')]: '',
     [h('idCardImage')]: '',
     [h('addressProofCopy')]: '',
@@ -138,6 +155,7 @@ export type OccupantIoPayload = {
   email: string
   fax: string
   address: string
+  notifyChannels: OccupantNotifyChannel[]
   idCardNo: string
   idCardImage: string
   addressProofCopy: string
@@ -160,6 +178,7 @@ export function rowToOccupantIoPayload(
     email: pickOccupantIoValue(row, 'email', t),
     fax: pickOccupantIoValue(row, 'fax', t),
     address: pickOccupantIoValue(row, 'address', t),
+    notifyChannels: parseOccupantNotifyChannels(pickOccupantIoValue(row, 'notifyChannels', t)),
     idCardNo: pickOccupantIoValue(row, 'idCardNo', t),
     idCardImage: pickOccupantIoValue(row, 'idCardImage', t),
     addressProofCopy: pickOccupantIoValue(row, 'addressProofCopy', t),

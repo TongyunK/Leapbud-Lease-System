@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  forwardRef,
 } from '@nestjs/common'
 import { NumberingBizKey, Prisma } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
@@ -10,14 +12,22 @@ import { BuildingAccessService } from '../building-access/building-access.servic
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import {
   BatchUpdateInvoicesDto,
+  CancelInvoiceDto,
   CreateInvoiceDto,
   ImportInvoicesDto,
   InvoiceServiceDetailDto,
+  RefundInvoiceDto,
   UpdateInvoiceDto,
 } from './dto/invoice.dto'
 import { cashFlowCountsForInvoices } from '../common/cash-flow-entity-counts'
 import { invoiceInclude, toInvoiceDto } from './invoice.mapper'
 import { InvoiceAutoService } from './invoice-auto.service'
+import { RefundOrdersService } from '../contract-settlements/refund-orders.service'
+import { BookingDepositService } from '../receipts/booking-deposit.service'
+import {
+  allocateRefundOrderPayoutToReceivables,
+  getInvoiceRefundableSnapshot,
+} from '../receipts/receivable-received.sync'
 import {
   dateRangeFilter,
   paginateArgs,
@@ -34,6 +44,10 @@ import {
   invoiceRoomSuffix,
   OCCUPYING_CONTRACT_STATUSES,
 } from '../common/room-lease'
+import {
+  COLLECTION_STATUS_SORT_RANK,
+  parseCollectionStatuses,
+} from '../common/collection-status'
 import { actorLabelsOrEmpty } from '../common/audit'
 import {
   numberFieldInOrEmpty,
@@ -67,6 +81,38 @@ function parseDateOnly(v: string | null | undefined, field: string): Date | null
   return new Date(`${raw}T00:00:00.000Z`)
 }
 
+/** 香港时间戳（变更记录） */
+function hkStamp(now = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).format(now)
+}
+
+/** changeLog 管道分隔字段：去掉 |／换行，避免破坏解析 */
+function sanitizeChangeLogField(v: string) {
+  return s(v).replace(/\|/g, '｜').replace(/\r?\n/g, ' ')
+}
+
+/** 短租租赁起止：`YYYY-MM-DD HH:mm`（兼容仅日期，按当日 00:00） */
+function parseDateTimeMinute(v: string | null | undefined, field: string): Date | null {
+  const raw = s(v)
+  if (!raw) return null
+  const m = raw.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}):(\d{2}))?$/)
+  if (!m) {
+    throw new BadRequestException(`${field} must be YYYY-MM-DD HH:mm`)
+  }
+  const hh = m[2] ?? '00'
+  const mm = m[3] ?? '00'
+  return new Date(`${m[1]}T${hh}:${mm}:00.000Z`)
+}
+
 function decimalField(v: number | null | undefined, field: string): Prisma.Decimal {
   const n = Number(v ?? 0)
   if (Number.isNaN(n)) throw new BadRequestException(`${field} must be a number`)
@@ -96,6 +142,10 @@ export class InvoicesService {
     private readonly numberingRules: NumberingRulesService,
     private readonly access: BuildingAccessService,
     private readonly invoiceAuto: InvoiceAutoService,
+    @Inject(forwardRef(() => RefundOrdersService))
+    private readonly refundOrders: RefundOrdersService,
+    @Inject(forwardRef(() => BookingDepositService))
+    private readonly bookingDeposit: BookingDepositService,
   ) {}
 
   /** 当前大厦范围内按来源统计（页头芯片；deposit=合约票且类型 Deposit） */
@@ -151,6 +201,8 @@ export class InvoicesService {
     createdBys?: string[]
     /** 快捷筛选：仅按金票（invoiceType=Deposit）；常与 source=contract 叠加 */
     depositOnly?: boolean
+    /** 收款状态：pending | partial | settled */
+    collectionStatuses?: string[]
     sortBy?: string
     sortDir?: 'asc' | 'desc'
     invoiceDateFrom?: string
@@ -167,9 +219,51 @@ export class InvoicesService {
   }): Promise<PaginatedResult<ReturnType<typeof toInvoiceDto>>> {
     const page = parsePage(params.page)
     const pageSize = parsePageSize(params.pageSize)
+    const collectionStatuses = parseCollectionStatuses(params.collectionStatuses)
     const where = this.buildListWhere(params)
     await this.access.constrain(where, 'viaRoom')
     const { skip, take } = paginateArgs(page, pageSize)
+    const sortByCollection = (params.sortBy || '').trim() === 'collectionStatus'
+
+    if (collectionStatuses.length || sortByCollection) {
+      const rows = await this.prisma.invoice.findMany({
+        where,
+        include: invoiceInclude,
+        orderBy: sortByCollection
+          ? [{ createdAt: 'desc' }, { invoiceCode: 'asc' }]
+          : this.buildListOrderBy(params.sortBy, params.sortDir),
+      })
+      let items = rows.map((row) => toInvoiceDto(row))
+      if (collectionStatuses.length) {
+        const allow = new Set(collectionStatuses)
+        items = items.filter((r) => allow.has(r.collectionStatus))
+      }
+      if (sortByCollection) {
+        const dir = parseSortDir(params.sortDir) === 'desc' ? -1 : 1
+        items = [...items].sort((a, b) => {
+          const ra = COLLECTION_STATUS_SORT_RANK[a.collectionStatus] ?? 0
+          const rb = COLLECTION_STATUS_SORT_RANK[b.collectionStatus] ?? 0
+          if (ra !== rb) return (ra - rb) * dir
+          return String(a.invoiceCode || '').localeCompare(String(b.invoiceCode || ''), 'zh-Hant')
+        })
+      }
+      const total = items.length
+      const paged =
+        skip != null && take != null ? items.slice(skip, skip + take) : items
+      const cashFlowCounts = await cashFlowCountsForInvoices(
+        this.prisma,
+        paged.map((r) => r.id),
+      )
+      return {
+        items: paged.map((row) => ({
+          ...row,
+          cashFlowCount: cashFlowCounts.get(row.id) ?? 0,
+        })),
+        total,
+        page: pageSize == null ? 1 : page,
+        pageSize: pageSize == null ? total : pageSize,
+      }
+    }
 
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.invoice.count({ where }),
@@ -410,6 +504,168 @@ export class InvoicesService {
     return {
       ...toInvoiceDto(row),
       cashFlowCount: cashFlowCounts.get(row.id) ?? 0,
+    }
+  }
+
+  private async assertInvoiceAccess(snap: {
+    roomId?: string | null
+    customerId?: string | null
+  }) {
+    if (snap.roomId) {
+      await this.access.assertRoomId(snap.roomId)
+      return
+    }
+    await this.access.assertCustomerId(snap.customerId)
+  }
+
+  /** 发票退款预览：可退净额与建议明细 */
+  async getRefundPreview(id: string) {
+    const snap = await getInvoiceRefundableSnapshot(this.prisma, id)
+    if (!snap) throw new NotFoundException('Invoice not found')
+    await this.assertInvoiceAccess(snap)
+    return {
+      invoiceId: snap.invoiceId,
+      invoiceCode: snap.invoiceCode,
+      status: snap.status,
+      contractId: snap.contractId,
+      customerId: snap.customerId,
+      roomId: snap.roomId,
+      received: snap.received,
+      refunded: snap.refunded,
+      refundableNet: snap.net,
+      items: snap.items,
+    }
+  }
+
+  /**
+   * 取消发票：须填原因；仅当净挂账 Σ(已收−已退) ≈ 0。
+   * 有挂账时抛错，引导先退款。
+   */
+  async cancel(id: string, dto: CancelInvoiceDto, actorId?: string | null) {
+    const reason = sanitizeChangeLogField(dto.reason)
+    if (!reason) throw new BadRequestException('请填写取消原因')
+
+    const snap = await getInvoiceRefundableSnapshot(this.prisma, id)
+    if (!snap) throw new NotFoundException('Invoice not found')
+    await this.assertInvoiceAccess(snap)
+    if (s(snap.status) === '已取消') {
+      throw new BadRequestException('发票已取消')
+    }
+    if (snap.net > 0.009) {
+      throw new BadRequestException(
+        `发票仍有收款挂账 ${snap.net.toFixed(2)}，请先退款（出账）至挂账为 0 后再取消`,
+      )
+    }
+
+    const existing = await this.prisma.invoice.findUnique({
+      where: { id },
+      select: { changeLog: true },
+    })
+    const logLine = `#inv|manual_cancel|reason|${hkStamp()}|${reason}`
+    const prevLog = (existing?.changeLog || '').trim()
+    const nextLog = prevLog ? `${prevLog}\n${logLine}` : logLine
+
+    const row = await this.prisma.invoice.update({
+      where: { id },
+      data: {
+        status: '已取消',
+        changeLog: nextLog,
+        updatedById: actorId || null,
+      },
+      include: invoiceInclude,
+    })
+    const cashFlowCounts = await cashFlowCountsForInvoices(this.prisma, [row.id])
+    return {
+      ...toInvoiceDto(row),
+      cashFlowCount: cashFlowCounts.get(row.id) ?? 0,
+    }
+  }
+
+  /**
+   * 发票退款：生成退款单（可无合约）并默认一次打清，回写应收已退。
+   */
+  async refund(id: string, dto: RefundInvoiceDto, actorId?: string | null) {
+    const snap = await getInvoiceRefundableSnapshot(this.prisma, id)
+    if (!snap) throw new NotFoundException('Invoice not found')
+    await this.assertInvoiceAccess(snap)
+    if (s(snap.status) === '已取消') {
+      throw new BadRequestException('已取消的发票不可退款')
+    }
+    if (snap.net <= 0.009 || !snap.items.length) {
+      throw new BadRequestException('该发票无可退挂账')
+    }
+
+    const payRaw =
+      dto.amount != null && String(dto.amount).trim() !== ''
+        ? Number(dto.amount)
+        : snap.net
+    const pay = Math.round(Math.max(0, Number.isFinite(payRaw) ? payRaw : 0) * 100) / 100
+    if (pay <= 0.009) throw new BadRequestException('退款金额须大于 0')
+    if (pay > snap.net + 0.009) {
+      throw new BadRequestException(`退款金额不可超过可退净额 ${snap.net.toFixed(2)}`)
+    }
+
+    const refundDateRaw = s(dto.refundDate)
+    if (!refundDateRaw) throw new BadRequestException('请填写打款日期')
+    const refundDate = parseDateOnly(refundDateRaw, 'refundDate')
+    if (!refundDate) throw new BadRequestException('打款日期格式须为 YYYY-MM-DD')
+
+    // 按可退明细 FIFO 切到本次金额（现金分摊与定金抵扣已拆开，各挂对应收据）
+    let left = pay
+    const items: Array<{
+      itemType: string
+      description: string
+      amount: number
+      receivableId: string
+      receiptId: string | null
+    }> = []
+    for (const it of snap.items) {
+      if (left <= 0.009) break
+      const slice = Math.round(Math.min(it.amount, left) * 100) / 100
+      if (slice <= 0.009) continue
+      items.push({
+        itemType: (it.itemType || '').trim() || 'invoice_cash',
+        description: it.description || snap.invoiceCode,
+        amount: slice,
+        receivableId: it.receivableId,
+        receiptId: it.receiptId,
+      })
+      left = Math.round((left - slice) * 100) / 100
+    }
+    if (!items.length) throw new BadRequestException('无法生成退款明细')
+
+    const order = await this.refundOrders.create({
+      contractId: snap.contractId,
+      customerId: snap.customerId,
+      roomId: snap.roomId,
+      amount: pay,
+      initialPaidAmount: pay,
+      refundDate,
+      paymentMethod: s(dto.paymentMethod),
+      handlerId: actorId || null,
+      remark: s(dto.remark) || `发票退款 ${snap.invoiceCode}`,
+      items,
+      actorId: actorId || null,
+    })
+
+    await allocateRefundOrderPayoutToReceivables(this.prisma, {
+      contractId: snap.contractId,
+      items: order.items || [],
+      paidBefore: 0,
+      payAmount: pay,
+    })
+    // 定金抵扣退回：冲 apply + 记已退還（收据详情「已退還」）
+    await this.bookingDeposit.syncRefundOrderDepositOffsets(order.id, actorId || null)
+
+    const invoice = await this.findOne(id)
+    return {
+      refundOrder: {
+        id: order.id,
+        refundCode: order.refundCode,
+        amount: pay,
+        status: order.status,
+      },
+      invoice,
     }
   }
 
@@ -688,13 +944,13 @@ export class InvoicesService {
     if (!roomId) throw new BadRequestException('短租发票须选择房间')
     const customer = await this.assertCustomerExists(customerId)
 
-    const rentalStart = parseDateOnly(dto.rentalStartDate, 'rentalStartDate')
-    const rentalEnd = parseDateOnly(dto.rentalEndDate, 'rentalEndDate')
+    const rentalStart = parseDateTimeMinute(dto.rentalStartDate, 'rentalStartDate')
+    const rentalEnd = parseDateTimeMinute(dto.rentalEndDate, 'rentalEndDate')
     if (!rentalStart || !rentalEnd) {
-      throw new BadRequestException('短租发票须填写租赁开始与结束日期')
+      throw new BadRequestException('短租发票须填写租赁开始与结束时间')
     }
     if (rentalStart > rentalEnd) {
-      throw new BadRequestException('租赁开始日期不能晚于结束日期')
+      throw new BadRequestException('租赁开始时间不能晚于结束时间')
     }
     if (!s(dto.invoiceDate)) throw new BadRequestException('发票日期必填')
     if (!s(dto.paymentDueDate)) throw new BadRequestException('收款期限必填')
@@ -806,16 +1062,16 @@ export class InvoicesService {
         roomId = s(dto.roomId) || existing.roomId
       }
       if (dto.rentalStartDate !== undefined) {
-        rentalStartDate = parseDateOnly(dto.rentalStartDate, 'rentalStartDate')
+        rentalStartDate = parseDateTimeMinute(dto.rentalStartDate, 'rentalStartDate')
       }
       if (dto.rentalEndDate !== undefined) {
-        rentalEndDate = parseDateOnly(dto.rentalEndDate, 'rentalEndDate')
+        rentalEndDate = parseDateTimeMinute(dto.rentalEndDate, 'rentalEndDate')
       }
       if (!rentalStartDate || !rentalEndDate) {
-        throw new BadRequestException('短租发票须填写租赁开始与结束日期')
+        throw new BadRequestException('短租发票须填写租赁开始与结束时间')
       }
       if (rentalStartDate > rentalEndDate) {
-        throw new BadRequestException('租赁开始日期不能晚于结束日期')
+        throw new BadRequestException('租赁开始时间不能晚于结束时间')
       }
       if (dto.rentalDurationText !== undefined) {
         rentalDurationText = s(dto.rentalDurationText)

@@ -7,7 +7,11 @@ export type RefundItemRecord = {
   description: string
   amount: number
   receivableId: string | null
+  receivableCode?: string
+  invoiceId?: string | null
+  invoiceCode?: string
   receiptId: string | null
+  receiptCode?: string
   settlementItemId: string | null
   sortOrder: number
   remark: string

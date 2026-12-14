@@ -10,6 +10,7 @@
  * - #inv|contract_cancel|{cash_refund|cash_forfeit|cash_defer|deposit_offset_*}|stamp|amount|invoiceCode
  * - #inv|cancel_refund|{cash|deposit_offset}|stamp|amount|invoiceCode
  * - #inv|cancel_refund|remark|stamp|remarkText
+ * - #inv|manual_cancel|reason|stamp|reasonText
  * - #inv|vacate_settlement|void_unpaid_deposit|stamp|invoiceCode|contractCode
  */
 
@@ -59,6 +60,16 @@ function parseInvPipeLine(raw: string): ParsedInvLine | null {
   const kind = parts[2] || ''
   const stamp = parts[3] || ''
   if (action === 'cancel_refund' && kind === 'remark') {
+    return {
+      raw,
+      action,
+      kind,
+      stamp,
+      amountRaw: '',
+      remark: parts.slice(4).join('|') || '',
+    }
+  }
+  if (action === 'manual_cancel' && kind === 'reason') {
     return {
       raw,
       action,
@@ -154,6 +165,13 @@ function formatSingleInvLine(parsed: ParsedInvLine, t: ChangeLogTranslate): stri
 
   if (action === 'contract_cancel') {
     return formatContractCancelGroup(stamp, [parsed], t)
+  }
+
+  if (action === 'manual_cancel' && kind === 'reason') {
+    return t('invoice.changeLog.manualCancelReason', {
+      stamp,
+      reason: remark || '—',
+    })
   }
 
   if (action === 'cancel_refund') {

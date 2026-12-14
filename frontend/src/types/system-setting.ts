@@ -60,7 +60,7 @@ export type WhatsappAutoNotifyConfig = {
   lateFeeNotifyEnabled: boolean
   monthlyLeadDays: number
   reminderDaysBeforeDue: number
-  /** 收款期限过后每隔 n 日开罰金／通知 */
+  /** 收款期限过后每隔 n 日开手续费票／通知 */
   lateFeeIntervalDays: number
   lateFeeBaseAmount: number
 }
@@ -77,6 +77,8 @@ export type SystemSettings = {
   branding: BrandingConfig
   whatsappApi: WhatsappApiConfig
   whatsappAutoNotify: WhatsappAutoNotifyConfig
+  /** 系统层已开放的通知发送方式 */
+  openNotifyChannels: Array<'email' | 'sms' | 'whatsapp'>
   updatedAt: string | null
   updatedBy: string | null
 }

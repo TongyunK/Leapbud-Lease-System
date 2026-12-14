@@ -85,12 +85,12 @@ export class CreateInvoiceDto {
   @IsString()
   roomId?: string
 
-  @ApiPropertyOptional({ description: '短租：租赁开始日期 YYYY-MM-DD' })
+  @ApiPropertyOptional({ description: '短租：租赁开始时间 YYYY-MM-DD HH:mm' })
   @IsOptional()
   @IsString()
   rentalStartDate?: string
 
-  @ApiPropertyOptional({ description: '短租：租赁结束日期 YYYY-MM-DD' })
+  @ApiPropertyOptional({ description: '短租：租赁结束时间 YYYY-MM-DD HH:mm' })
   @IsOptional()
   @IsString()
   rentalEndDate?: string
@@ -219,12 +219,12 @@ export class UpdateInvoiceDto {
   @IsString()
   roomId?: string
 
-  @ApiPropertyOptional({ description: '短租：租赁开始日期 YYYY-MM-DD' })
+  @ApiPropertyOptional({ description: '短租：租赁开始时间 YYYY-MM-DD HH:mm' })
   @IsOptional()
   @IsString()
   rentalStartDate?: string
 
-  @ApiPropertyOptional({ description: '短租：租赁结束日期 YYYY-MM-DD' })
+  @ApiPropertyOptional({ description: '短租：租赁结束时间 YYYY-MM-DD HH:mm' })
   @IsOptional()
   @IsString()
   rentalEndDate?: string
@@ -326,6 +326,38 @@ export class ImportInvoicesDto {
   @ValidateNested({ each: true })
   @Type(() => CreateInvoiceDto)
   items!: CreateInvoiceDto[]
+}
+
+/** 取消发票（须填原因；净挂账 ≈ 0） */
+export class CancelInvoiceDto {
+  @ApiProperty({ description: '取消原因（必填）' })
+  @IsString()
+  @MinLength(1)
+  reason!: string
+}
+
+/** 发票退款（出账；可无合约，含短租） */
+export class RefundInvoiceDto {
+  @ApiPropertyOptional({ description: '退款金额；默认=可退净额，不可超过净额' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  amount?: number
+
+  @ApiProperty({ description: '打款日期 YYYY-MM-DD' })
+  @IsString()
+  @MinLength(1)
+  refundDate!: string
+
+  @ApiPropertyOptional({ description: '付款方式' })
+  @IsOptional()
+  @IsString()
+  paymentMethod?: string
+
+  @ApiPropertyOptional({ description: '备注' })
+  @IsOptional()
+  @IsString()
+  remark?: string
 }
 
 /** 批量修改发票字段（仅 SuperAdmin；仅提交的字段会被更新） */

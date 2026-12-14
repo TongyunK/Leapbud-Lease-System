@@ -96,6 +96,7 @@ export type OccupantBatchUpdatePayload = {
   email?: string
   fax?: string
   address?: string
+  notifyChannels?: Array<'email' | 'sms' | 'whatsapp'>
   idCardNo?: string
   remark?: string
 }

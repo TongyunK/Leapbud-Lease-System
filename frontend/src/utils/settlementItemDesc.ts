@@ -4,8 +4,9 @@
  * 約定：
  * - #csi|void_receivable_cancel|{invoiceCode}
  * - #csi|booking_deposit_forfeit
- * - #csi|invoice_cash_forfeit
- * - #csi|invoice_deposit_offset_forfeit
+ * - #csi|room_deposit_cash_forfeit|{invoiceCode}
+ * - #csi|invoice_cash_forfeit|{invoiceType?}|{invoiceCode?}
+ * - #csi|invoice_deposit_offset_forfeit|{invoiceType?}|{invoiceCode?}
  * - #csi|refund_allocation_cancel
  */
 
@@ -29,24 +30,35 @@ export type SettlementItemDescParts = {
 
 const REMARK_KEYS: Record<string, string> = {
   booking_deposit_forfeit: 'contractSettlement.itemDesc.bookingDepositForfeit',
+  room_deposit_cash_forfeit: 'contractSettlement.itemDesc.roomDepositCashForfeit',
   invoice_cash_forfeit: 'contractSettlement.itemDesc.invoiceCashForfeit',
   invoice_deposit_offset_forfeit: 'contractSettlement.itemDesc.invoiceDepositOffsetForfeit',
   void_receivable_cancel: 'contractSettlement.itemDesc.voidReceivableCancel',
   refund_allocation_cancel: 'contractSettlement.itemDesc.refundAllocationCancel',
 }
 
+const FORFEIT_REMARKS_WITH_CODE = new Set([
+  'room_deposit_cash_forfeit',
+  'invoice_cash_forfeit',
+  'invoice_deposit_offset_forfeit',
+])
+
 /** 歷史簡／繁固定描述 → i18n key（無尾碼） */
 const LEGACY_EXACT: Array<{ re: RegExp; key: string }> = [
   {
-    re: /^取消合[约約]扣留定金[余餘][额額]$/,
+    re: /^取消合[约約](?:扣留|扣除)定金[余餘][额額]$/,
     key: 'contractSettlement.itemDesc.bookingDepositForfeit',
   },
   {
-    re: /^取消合[约約]扣留[发發]票另收$/,
+    re: /^取消合[约約](?:扣留|扣除)按金(?:\s+\S+)?$/,
+    key: 'contractSettlement.itemDesc.roomDepositCashForfeit',
+  },
+  {
+    re: /^取消合[约約](?:扣留|扣除)[发發]票另收(?:\s+.+)?$/,
     key: 'contractSettlement.itemDesc.invoiceCashForfeit',
   },
   {
-    re: /^取消合[约約]扣留[发發]票定金抵扣$/,
+    re: /^取消合[约約](?:扣留|扣除)[发發]票定金抵扣(?:\s+.+)?$/,
     key: 'contractSettlement.itemDesc.invoiceDepositOffsetForfeit',
   },
   {
@@ -93,6 +105,9 @@ export function formatSettlementItemDescParts(
         extractTrailingCode(raw).code
       return { text: t(remarkKey), code }
     }
+    if (FORFEIT_REMARKS_WITH_CODE.has(remark)) {
+      return { text: t(remarkKey), code: extractTrailingCode(raw).code }
+    }
     return { text: t(remarkKey), code: '' }
   }
 
@@ -132,9 +147,18 @@ export function formatSettlementItemDescParts(
     }
   }
 
-  // 4) 其它歷史固定中文
+  // 4) 其它歷史固定中文（扣留類可帶尾部發票編號）
   for (const { re, key } of LEGACY_EXACT) {
-    if (re.test(raw)) return { text: t(key), code: '' }
+    if (re.test(raw)) {
+      const withCode =
+        key.includes('roomDepositCashForfeit') ||
+        key.includes('invoiceCashForfeit') ||
+        key.includes('invoiceDepositOffsetForfeit')
+      return {
+        text: t(key),
+        code: withCode ? extractTrailingCode(raw).code : '',
+      }
+    }
   }
 
   // 5) 原樣 + 尾碼拆分（供點開發票／應收）

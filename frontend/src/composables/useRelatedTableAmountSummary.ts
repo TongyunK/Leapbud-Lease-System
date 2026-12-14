@@ -22,13 +22,25 @@ function sumProp(rows: ReadonlyArray<object>, prop: string) {
   return round2(sum)
 }
 
+export type RelatedAmountStatField<T extends object> = {
+  /** 行上字段名；与 valueOf 二选一 */
+  prop?: string
+  label: string
+  /** 派生金额（如净额 = 已收 − 已退）；优先于 prop */
+  valueOf?: (row: T) => number
+  /** items.key；缺省用 prop 或自定义 */
+  key?: string
+}
+
 /**
  * 关联表格抽屉金额统计：固定条展示，不跟表体左右滚动。
  * 默认按筛选后的全部行；可传 filterRows 只计有效／未取消等。
  */
 export function useRelatedAmountStats<T extends object>(options: {
   rows: Ref<ReadonlyArray<T>> | ComputedRef<ReadonlyArray<T>>
-  fields: ReadonlyArray<{ prop: string; label: string }>
+  fields:
+    | ReadonlyArray<RelatedAmountStatField<T>>
+    | ComputedRef<ReadonlyArray<RelatedAmountStatField<T>>>
   /** 只统计通过筛选的行；默认全部 */
   filterRows?: (row: T) => boolean
 }) {
@@ -40,11 +52,25 @@ export function useRelatedAmountStats<T extends object>(options: {
     return list.filter(options.filterRows)
   })
 
+  const fieldList = computed(() => {
+    const f = options.fields
+    return (Array.isArray(f) ? f : f.value) as ReadonlyArray<RelatedAmountStatField<T>>
+  })
+
   const items = computed<RelatedAmountStatItem[]>(() =>
-    options.fields.map((f) => {
-      const value = sumProp(sourceRows.value, f.prop)
+    fieldList.value.map((f, i) => {
+      let value = 0
+      if (f.valueOf) {
+        for (const row of sourceRows.value) {
+          const n = Number(f.valueOf(row))
+          if (Number.isFinite(n)) value += n
+        }
+        value = round2(value)
+      } else if (f.prop) {
+        value = sumProp(sourceRows.value, f.prop)
+      }
       return {
-        key: f.prop,
+        key: f.key || f.prop || `stat-${i}`,
         label: f.label,
         value,
         display: formatMoney(value),

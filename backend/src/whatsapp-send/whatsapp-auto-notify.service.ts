@@ -14,18 +14,25 @@ import { NumberingRulesService } from '../numbering-rules/numbering-rules.servic
 import { normalizeWhatsappPhone } from '../common/whatsapp-phone'
 import { invoiceRoomSuffix } from '../common/room-lease'
 import { isLateFeeScheduleDay } from '../system-settings/whatsapp-auto-notify.config'
-import { INVOICE_TYPE_CHARGING_PERIOD } from '../invoices/invoice-auto.service'
+import {
+  INVOICE_TYPE_CHARGING_PERIOD,
+  INVOICE_TYPE_HANDLING_FEE,
+} from '../invoices/invoice-auto.service'
 import {
   HANDLER_RENT_INVOICE_DUE,
   HANDLER_WHATSAPP_RECEIPT_CONFIRM,
 } from '../scheduled-jobs/scheduled-job.handlers'
 import {
-  hasChannel,
   isSendEnabled,
   parseTaskParamsJson,
   resolveWhatsappCategoryCode,
   type ScheduledJobTaskParams,
 } from '../scheduled-jobs/scheduled-job-task-params'
+import {
+  isNotifyChannelOpen,
+  occupantWantsNotifyChannel,
+  resolveOccupantSendChannels,
+} from '../common/notify-channels'
 import { parseWhatsappParamRecipe, pickWhatsappTemplateByLanguage } from './whatsapp-param-recipe'
 import { WhatsappSendDocumentService } from './whatsapp-send-document.service'
 import { WhatsappSendService } from './whatsapp-send.service'
@@ -53,10 +60,10 @@ export const WA_CAT_REMINDER = 'payment_reminder'
 export const WA_CAT_LATE_FEE = 'overdue_handling_fee'
 
 export const BILLING_KIND_LATE_FEE = 'late_fee'
-/** 超时手续费票类型存储值（展示走 i18n → 罰金／Fine） */
-export const INVOICE_TYPE_LATE_FEE = 'Fine'
+/** 逾期手续费票类型存储值（展示走 i18n → 手續費／Handling fee） */
+export const INVOICE_TYPE_LATE_FEE = INVOICE_TYPE_HANDLING_FEE
 
-/** 仅「缴费期」源票可开超时手续费（按金等其它类型不收罚金） */
+/** 仅「缴费期」源票可开逾期手续费（按金等其它类型不开） */
 function isLateFeeEligibleSourceType(invoiceType?: string | null) {
   return String(invoiceType || '').trim() === INVOICE_TYPE_CHARGING_PERIOD
 }
@@ -323,20 +330,29 @@ export class WhatsappAutoNotifyService {
   ) {
     const gate = await this.resolveAutoTaskSendGate(HANDLER_RENT_INVOICE_DUE)
     if (!gate.allowed) return { skipped: true as const, reason: gate.reason || 'job_off' }
-    const wantWa = hasChannel(gate.params, 'whatsapp')
-    const wantEmail = hasChannel(gate.params, 'email')
-    if (!wantWa && !wantEmail) {
-      return { skipped: true as const, reason: 'channel_off' }
-    }
     // 大厦未开通知：静默跳过，避免每张发票打 WARN
     const invGate = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
       select: {
         room: { select: { building: { select: { whatsappAutoSendEnabled: true } } } },
+        customer: {
+          select: { primaryOccupant: { select: { notifyChannels: true } } },
+        },
       },
     })
     if (!invGate?.room?.building?.whatsappAutoSendEnabled) {
       return { skipped: true as const, reason: 'building_off' }
+    }
+    const openChannels = await this.settings.getOpenNotifyChannels()
+    const sendCh = resolveOccupantSendChannels(
+      gate.params,
+      invGate.customer?.primaryOccupant?.notifyChannels,
+      openChannels,
+    )
+    const wantWa = sendCh.whatsapp
+    const wantEmail = sendCh.email
+    if (!wantWa && !wantEmail) {
+      return { skipped: true as const, reason: 'channel_off' }
     }
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_MONTHLY
     const results: {
@@ -1451,12 +1467,6 @@ export class WhatsappAutoNotifyService {
     const gate = await this.resolveAutoTaskSendGate(HANDLER_WHATSAPP_RECEIPT_CONFIRM)
     if (!gate.allowed) return { skipped: true as const, reason: gate.reason || 'job_off' }
 
-    const wantWa = hasChannel(gate.params, 'whatsapp')
-    const wantEmail = hasChannel(gate.params, 'email')
-    if (!wantWa && !wantEmail) {
-      return { skipped: true as const, reason: 'channel_off' }
-    }
-
     const categoryCode =
       resolveWhatsappCategoryCode(HANDLER_WHATSAPP_RECEIPT_CONFIRM, gate.params) || WA_CAT_RECEIPT
 
@@ -1483,6 +1493,7 @@ export class WhatsappAutoNotifyService {
                 contactPhone: true,
                 email: true,
                 name: true,
+                notifyChannels: true,
               },
             },
           },
@@ -1522,6 +1533,18 @@ export class WhatsappAutoNotifyService {
       },
     })
     if (!receipt) return { skipped: true as const, reason: 'not_found' }
+
+    const openChannels = await this.settings.getOpenNotifyChannels()
+    const sendCh = resolveOccupantSendChannels(
+      gate.params,
+      receipt.customer.primaryOccupant?.notifyChannels,
+      openChannels,
+    )
+    const wantWa = sendCh.whatsapp
+    const wantEmail = sendCh.email
+    if (!wantWa && !wantEmail) {
+      return { skipped: true as const, reason: 'channel_off' }
+    }
 
     const buildingId =
       receipt.invoice?.room?.buildingId ||
@@ -1794,6 +1817,7 @@ export class WhatsappAutoNotifyService {
                 mobilePhone: true,
                 contactPhone: true,
                 email: true,
+                notifyChannels: true,
               },
             },
           },
@@ -1854,6 +1878,7 @@ export class WhatsappAutoNotifyService {
     const sendEmail = opts?.sendEmail === true
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_MONTHLY
     const unpaidInvoices = await this.listUnpaidSourceInvoicesForDailyWa()
+    const openChannels = await this.settings.getOpenNotifyChannels()
 
     const noteFail = (invoiceCode: string | null | undefined, id: string, error?: string) => {
       failed += 1
@@ -1874,7 +1899,18 @@ export class WhatsappAutoNotifyService {
 
       // 期限前 N 天（不含收款日）：daysToDue ∈ [1, N]
       if (daysToDue < 1 || daysToDue > beforeDueDays) continue
-      if (!sendWhatsapp && !sendEmail) continue
+      const occChannels = (
+        inv.customer.primaryOccupant as { notifyChannels?: string | null } | null
+      )?.notifyChannels
+      const doWa =
+        sendWhatsapp &&
+        isNotifyChannelOpen(openChannels, 'whatsapp') &&
+        occupantWantsNotifyChannel(occChannels, 'whatsapp')
+      const doEmail =
+        sendEmail &&
+        isNotifyChannelOpen(openChannels, 'email') &&
+        occupantWantsNotifyChannel(occChannels, 'email')
+      if (!doWa && !doEmail) continue
       if (!building.whatsappAutoSendEnabled) {
         noteSkip(inv.invoiceCode, inv.id, 'building_off')
         continue
@@ -1888,7 +1924,7 @@ export class WhatsappAutoNotifyService {
       }> = []
       await Promise.all([
         (async () => {
-          if (!sendWhatsapp) return
+          if (!doWa) return
           const r = await this.sendForInvoice(
             inv.id,
             categoryCode,
@@ -1903,7 +1939,7 @@ export class WhatsappAutoNotifyService {
           }
         })(),
         (async () => {
-          if (!sendEmail) return
+          if (!doEmail) return
           const to = this.isPlausibleEmail(
             (inv.customer.primaryOccupant as { email?: string | null } | null)?.email,
           )
@@ -1962,6 +1998,7 @@ export class WhatsappAutoNotifyService {
     const sendEmail = opts?.sendEmail === true
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_REMINDER
     const unpaidInvoices = await this.listUnpaidSourceInvoicesForDailyWa()
+    const openChannels = await this.settings.getOpenNotifyChannels()
     const cfg = sendEmail ? await this.settings.getWhatsappAutoNotify() : null
     const lateFeeBaseAmount =
       opts?.lateFeeBaseAmount != null && Number.isFinite(Number(opts.lateFeeBaseAmount))
@@ -1986,7 +2023,18 @@ export class WhatsappAutoNotifyService {
       const daysToDue = diffDays(dueDate, today)
 
       if (daysToDue !== 0) continue
-      if (!sendWhatsapp && !sendEmail) continue
+      const occChannels = (
+        inv.customer.primaryOccupant as { notifyChannels?: string | null } | null
+      )?.notifyChannels
+      const doWa =
+        sendWhatsapp &&
+        isNotifyChannelOpen(openChannels, 'whatsapp') &&
+        occupantWantsNotifyChannel(occChannels, 'whatsapp')
+      const doEmail =
+        sendEmail &&
+        isNotifyChannelOpen(openChannels, 'email') &&
+        occupantWantsNotifyChannel(occChannels, 'email')
+      if (!doWa && !doEmail) continue
       if (!building.whatsappAutoSendEnabled) {
         noteSkip(inv.invoiceCode, inv.id, 'building_off')
         continue
@@ -2000,7 +2048,7 @@ export class WhatsappAutoNotifyService {
       }> = []
       await Promise.all([
         (async () => {
-          if (!sendWhatsapp) return
+          if (!doWa) return
           const r = await this.sendForInvoice(
             inv.id,
             categoryCode,
@@ -2015,7 +2063,7 @@ export class WhatsappAutoNotifyService {
           }
         })(),
         (async () => {
-          if (!sendEmail) return
+          if (!doEmail) return
           const to = this.isPlausibleEmail(
             (inv.customer.primaryOccupant as { email?: string | null } | null)?.email,
           )
@@ -2076,7 +2124,7 @@ export class WhatsappAutoNotifyService {
 
   /**
    * 日任务（逾期手续费）：仅对「缴费期」源票，收款期限后每隔 n 日开手续费票，并可发「逾期手续费提醒」。
-   * 按金等其它类型不收罚金。
+   * 按金等其它类型不开逾期手续费。
    */
   async runDailyLateFees(
     today = utcToday(),
@@ -2111,6 +2159,7 @@ export class WhatsappAutoNotifyService {
     const sendEmail = opts?.sendEmail === true
     const categoryCode = String(opts?.categoryCode || '').trim() || WA_CAT_LATE_FEE
     const unpaidInvoices = await this.listUnpaidSourceInvoicesForDailyWa()
+    const openChannels = await this.settings.getOpenNotifyChannels()
 
     const noteFail = (invoiceCode: string | null | undefined, id: string, error?: string) => {
       failed += 1
@@ -2137,7 +2186,18 @@ export class WhatsappAutoNotifyService {
         const created = await this.ensureLateFeeInvoice(inv, daysLate, baseAmount, today)
         if (!created) continue
         lateFees += 1
-        const channelsOn = sendWhatsapp || sendEmail
+        const occChannels = (
+          inv.customer.primaryOccupant as { notifyChannels?: string | null } | null
+        )?.notifyChannels
+        const doWa =
+          sendWhatsapp &&
+          isNotifyChannelOpen(openChannels, 'whatsapp') &&
+          occupantWantsNotifyChannel(occChannels, 'whatsapp')
+        const doEmail =
+          sendEmail &&
+          isNotifyChannelOpen(openChannels, 'email') &&
+          occupantWantsNotifyChannel(occChannels, 'email')
+        const channelsOn = doWa || doEmail
         if (!notifyEnabled || !channelsOn) continue
         if (!building.whatsappAutoSendEnabled) {
           noteSkip(inv.invoiceCode, created.invoiceId, 'building_off')
@@ -2154,7 +2214,7 @@ export class WhatsappAutoNotifyService {
         let emailChannelOk = false
         await Promise.all([
           (async () => {
-            if (!sendWhatsapp) return
+            if (!doWa) return
             const wa = await this.sendForInvoice(
               created.invoiceId,
               categoryCode,
@@ -2171,7 +2231,7 @@ export class WhatsappAutoNotifyService {
             }
           })(),
           (async () => {
-            if (!sendEmail) return
+            if (!doEmail) return
             const externalId = `email:${categoryCode}:${created.invoiceId}:late_fee:${daysLate}:${ymd(today)}`
             if (await this.alreadySent(externalId)) {
               channelResults.push({ skipped: true, reason: 'already_sent' })
@@ -2395,7 +2455,7 @@ export class WhatsappAutoNotifyService {
   }
 
   /**
-   * 开超时手续费发票：金额 = n × base；作废同来源更早的未取消罰金票（含 (n-1)×base 及更早档）。
+   * 开逾期手续费发票：金额 = n × base；作废同来源更早的未取消手续费票（含 (n-1)×base 及更早档）。
    */
   private async ensureLateFeeInvoice(
     source: {

@@ -23,6 +23,28 @@ export type RefundAllocRow = {
   due: number
   refundPart: number
   remainAfter: number
+  invoiceId?: string | null
+  receivableId?: string | null
+  receiptId?: string | null
+  /** 发票定金抵扣退回（与同发票另收行区分展示） */
+  isDepositOffset?: boolean
+}
+
+/** 退款明细是否为「发票定金抵扣」份额 */
+export function isRefundDepositOffsetItem(
+  it: Pick<RefundItemRecord, 'itemType' | 'description'>,
+): boolean {
+  const typ = (it.itemType || '').trim()
+  if (typ === 'invoice_deposit_offset') return true
+  if (typ === 'booking_deposit' || typ === 'room_deposit') return false
+  return /定金抵扣/.test(it.description || '')
+}
+
+function allocLabelOf(it: RefundItemRecord): string {
+  return (
+    (it.invoiceCode || '').trim() ||
+    refundItemDisplayCode(it.description, it.itemType)
+  )
 }
 
 /**
@@ -33,7 +55,15 @@ export function buildRefundDisburseAllocPreview(
   opts: { alreadyPaid?: number; payNow: number },
 ): RefundAllocRow[] {
   let paidLeft = roundMoney2(Math.max(0, opts.alreadyPaid ?? 0))
-  const remaining: Array<{ key: string; label: string; due: number }> = []
+  const remaining: Array<{
+    key: string
+    label: string
+    due: number
+    invoiceId?: string | null
+    receivableId?: string | null
+    receiptId?: string | null
+    isDepositOffset?: boolean
+  }> = []
   for (const it of items || []) {
     const full = roundMoney2(it.amount)
     if (full <= 0.009) continue
@@ -43,8 +73,12 @@ export function buildRefundDisburseAllocPreview(
     if (due <= 0.009) continue
     remaining.push({
       key: it.id || `${it.sortOrder}:${it.description}`,
-      label: refundItemDisplayCode(it.description, it.itemType),
+      label: allocLabelOf(it),
       due,
+      invoiceId: it.invoiceId || null,
+      receivableId: it.receivableId || null,
+      receiptId: it.receiptId || null,
+      isDepositOffset: isRefundDepositOffsetItem(it),
     })
   }
   let left = roundMoney2(Math.max(0, opts.payNow))
@@ -75,10 +109,14 @@ export function buildRefundOrderItemAlloc(
       left = roundMoney2(Math.max(0, left - refundPart))
       return {
         key: it.id || `${it.sortOrder}:${it.description}`,
-        label: refundItemDisplayCode(it.description, it.itemType),
+        label: allocLabelOf(it),
         due,
         refundPart,
         remainAfter: roundMoney2(Math.max(0, due - refundPart)),
+        invoiceId: it.invoiceId || null,
+        receivableId: it.receivableId || null,
+        receiptId: it.receiptId || null,
+        isDepositOffset: isRefundDepositOffsetItem(it),
       }
     })
 }

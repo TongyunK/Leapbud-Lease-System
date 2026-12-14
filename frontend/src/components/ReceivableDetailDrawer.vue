@@ -10,9 +10,11 @@ import CountListPill from '@/components/CountListPill.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
+  collectionStatusTone,
   receivableValidityKey,
   receivableValidityTone,
 } from '@/constants/statusBadges'
+import { INVOICE_TYPE_I18N_KEY } from '@/types/invoice'
 import { formatMoney } from '@/utils/format'
 import { pairDepositAppliesWithCash } from '@/utils/pairReceivableCollections'
 
@@ -89,10 +91,81 @@ function money(v: number | null | undefined) {
   return v == null ? '—' : formatMoney(v)
 }
 
+/** 剩餘未收 = 庫內应收额（開票 − 已收 + 已退）；作廢時顯示「金額（作廢）」 */
+const outstandingUncollectedDisplay = computed(() => {
+  const row = props.record
+  if (!row) return '—'
+  const fromDb = Number(row.receivableAmount)
+  const outstanding = Number.isFinite(fromDb)
+    ? fromDb
+    : Math.max(
+        0,
+        (Number(row.invoiceAmount) || 0) -
+          (Number(row.receivedAmount) || 0) +
+          (Number(row.refundedAmount) || 0),
+      )
+  const amt = money(Math.round(outstanding * 100) / 100)
+  if (receivableValidityKey(row.invoiceStatus) === 'invalid') {
+    return t('receivable.fields.outstandingVoidedAmount', { amount: amt })
+  }
+  return amt
+})
+
 function validityLabel(invoiceStatus: string | null | undefined) {
   return receivableValidityKey(invoiceStatus) === 'invalid'
     ? t('receivable.quickFilterInvalid')
     : t('receivable.quickFilterActive')
+}
+
+function invoiceTypeLabel(type: string | null | undefined) {
+  const raw = String(type || '').trim()
+  if (!raw) return '—'
+  const key = INVOICE_TYPE_I18N_KEY[raw]
+  return key ? t(`invoice.types.${key}`) : raw
+}
+
+/** 退租赔偿金／已收按金已全额抵扣：已收无需退还 */
+const receivedNonRefundable = computed(() => {
+  const row = props.record
+  if (!row) return false
+  const received = Number(row.receivedAmount) || 0
+  if (received <= 0.009) return false
+  const type = (row.invoiceType || '').trim()
+  const blob = `${row.invoiceDescription || ''}${row.remark || ''}`
+  if (type === 'Fine' || /超出按金|excess.?compensat/i.test(blob)) return true
+  if (type === 'Deposit' && receivableValidityKey(row.invoiceStatus) === 'invalid') {
+    return /無需退還|已全額抵扣|作廢未交按金/.test(row.remark || '')
+  }
+  return false
+})
+
+function round2(n: number) {
+  return Math.round(n * 100) / 100
+}
+
+/** 已收中的定金抵扣：接口字段优先；否则用仍在账 apply 合计 */
+const bookingDepositReceivedAmount = computed(() => {
+  const row = props.record
+  if (!row) return 0
+  const fromApi = Number(row.bookingDepositReceivedAmount)
+  if (Number.isFinite(fromApi) && fromApi > 0.009) return round2(fromApi)
+  const fromApplies = (row.bookingDepositApplies ?? []).reduce(
+    (s, a) => s + (Number(a.amount) || 0),
+    0,
+  )
+  return round2(fromApplies)
+})
+
+const bookingDepositRefundedAmount = computed(() => {
+  const n = Number(props.record?.bookingDepositRefundedAmount)
+  return Number.isFinite(n) && n > 0.009 ? round2(n) : 0
+})
+
+function collectionStatusLabel(status: string | null | undefined) {
+  const key = String(status || '').trim()
+  if (!key) return '—'
+  const i18nKey = `receivable.collectionStatus.${key}`
+  return t(i18nKey) === i18nKey ? key : t(i18nKey)
 }
 
 async function loadWriteoffs(id: string) {
@@ -189,6 +262,10 @@ watch(
             </dd>
           </div>
           <div>
+            <dt>{{ t('invoice.fields.invoiceType') }}</dt>
+            <dd>{{ invoiceTypeLabel(record.invoiceType) }}</dd>
+          </div>
+          <div>
             <dt>{{ t('receivable.fields.invoiceDate') }}</dt>
             <dd>{{ dash(record.invoiceDate) }}</dd>
           </div>
@@ -207,17 +284,68 @@ watch(
             <dd>{{ money(record.invoiceAmount) }}</dd>
           </div>
           <div>
-            <dt>{{ t('receivable.fields.receivedAmount') }}</dt>
-            <dd>{{ money(record.receivedAmount) }}</dd>
+            <dt>{{ t('receivable.fields.collectionStatus') }}</dt>
+            <dd>
+              <StatusBadge
+                :tone="collectionStatusTone(record.collectionStatus)"
+                :label="collectionStatusLabel(record.collectionStatus)"
+              />
+            </dd>
           </div>
+        </dl>
+        <dl class="detail-grid two">
           <div>
             <dt>{{ t('receivable.fields.receivableAmount') }}</dt>
             <dd>{{ money(record.receivableAmount) }}</dd>
           </div>
           <div>
-            <dt>{{ t('receivable.fields.refundedAmount') }}</dt>
-            <dd>{{ money(record.refundedAmount) }}</dd>
+            <dt>{{ t('receivable.fields.receivedAmount') }}</dt>
+            <dd class="recv-amount-cell">
+              <div class="recv-amount-cell__main">
+                <span>{{ money(record.receivedAmount) }}</span>
+                <StatusBadge
+                  v-if="receivedNonRefundable"
+                  tone="neutral"
+                  :label="t('receivable.receivedNonRefundable')"
+                  :title="t('receivable.receivedNonRefundableHint')"
+                />
+              </div>
+              <div
+                v-if="bookingDepositReceivedAmount > 0.009"
+                class="recv-amount-cell__hint"
+              >
+                {{
+                  t('receivable.bookingDepositOfAmount', {
+                    amount: formatMoney(bookingDepositReceivedAmount),
+                  })
+                }}
+              </div>
+            </dd>
           </div>
+          <div>
+            <dt>{{ t('receivable.fields.outstandingAmount') }}</dt>
+            <dd>{{ outstandingUncollectedDisplay }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('receivable.fields.refundedAmount') }}</dt>
+            <dd class="recv-amount-cell">
+              <div class="recv-amount-cell__main">
+                <span>{{ money(record.refundedAmount) }}</span>
+              </div>
+              <div
+                v-if="bookingDepositRefundedAmount > 0.009"
+                class="recv-amount-cell__hint"
+              >
+                {{
+                  t('receivable.bookingDepositOfAmount', {
+                    amount: formatMoney(bookingDepositRefundedAmount),
+                  })
+                }}
+              </div>
+            </dd>
+          </div>
+        </dl>
+        <dl class="detail-grid two">
           <div class="full">
             <dt>{{ t('receivable.fields.remark') }}</dt>
             <dd>{{ dash(record.remark) }}</dd>
@@ -281,16 +409,17 @@ watch(
                     <template v-if="row.cash">
                       <button
                         type="button"
-                        class="fk-link"
+                        class="fk-link receipt-pair__cash-amt"
                         @click="emit('openReceipt', row.cash.id)"
                       >
-                        {{
-                          t('receivable.cashCollectionLine', {
-                            amount: row.cash.amount == null ? '—' : money(row.cash.amount),
-                            method: dash(row.cash.paymentMethod),
-                          })
-                        }}
+                        {{ row.cash.amount == null ? '—' : money(row.cash.amount) }}
                       </button>
+                      <span
+                        v-if="(row.cash.paymentMethod || '').trim()"
+                        class="receipt-pair__method"
+                      >
+                        ，{{ row.cash.paymentMethod.trim() }}
+                      </span>
                     </template>
                     <span v-else class="receipt-pair__empty">—</span>
                   </span>
@@ -348,14 +477,43 @@ watch(
 </template>
 
 <style scoped>
-/* 收據窄列 + 收款明細宽列（约 1:3.5，对齐设计稿） */
+.detail-section .detail-grid + .detail-grid {
+  margin-top: 12px;
+}
+
+.recv-amount-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  line-height: 1.35;
+}
+
+.recv-amount-cell__main {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recv-amount-cell__hint {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--lb-accent, #d9822b);
+}
+
+/* 收据／流水两列；定金抵扣记录整行铺满（避免落入窄列竖排） */
 .receipt-collect-grid.receipt-collect-grid--pairs {
-  grid-template-columns: minmax(64px, 22%) minmax(0, 78%);
+  grid-template-columns: 1fr 1fr;
 }
 
 .receipt-collect-grid__count,
 .receipt-collect-grid__pairs {
   min-width: 0;
+}
+
+.receipt-collect-grid__pairs {
+  grid-column: 1 / -1;
 }
 
 @media (max-width: 520px) {
@@ -370,35 +528,51 @@ watch(
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
 }
 
 .receipt-pair {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: baseline;
   gap: 4px 6px;
   font-size: 0.86rem;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .receipt-pair__part {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: baseline;
   gap: 4px;
+  flex: 0 1 auto;
   min-width: 0;
+}
+
+.receipt-pair__part :deep(.fk-link),
+.receipt-pair__cash-amt {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.receipt-pair__method {
+  white-space: nowrap;
 }
 
 .receipt-pair__tag {
   color: var(--lb-muted, #666);
   font-weight: 650;
+  flex-shrink: 0;
 }
 
 .receipt-pair__sep {
   color: #b0bbb5;
   user-select: none;
+  flex-shrink: 0;
 }
 
 .receipt-pair__empty {

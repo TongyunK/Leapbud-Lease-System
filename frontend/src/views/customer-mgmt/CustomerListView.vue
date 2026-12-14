@@ -65,6 +65,10 @@ import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime } from '@/utils/format'
+import {
+  formatWhatsappPhoneDisplay,
+  normalizeWhatsappPhone,
+} from '@/utils/whatsappPhone'
 import { packFilterValues } from '@/utils/columnFilter'
 import {
   customerIoTemplateExampleRow,
@@ -82,8 +86,18 @@ import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
+import {
+  parseOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '@/constants/notifyChannels'
+import { useOpenNotifyChannels } from '@/composables/useOpenNotifyChannels'
 
 const { t } = useI18n()
+const { occupantChannelOptions, defaultOccupantChannels } = useOpenNotifyChannels()
+
+function notifyChannelLabel(ch: OccupantNotifyChannel) {
+  return t(`occupant.notifyChannel.${ch}`)
+}
 const userStore = useUserStore()
 const buildingScope = useBuildingScopeStore()
 const isMobile = useIsMobile()
@@ -453,6 +467,7 @@ const emptyOccupantForm = () => ({
   email: '',
   fax: '',
   address: '',
+  notifyChannels: [...defaultOccupantChannels.value] as OccupantNotifyChannel[],
   idCardNo: '',
   idCardImage: '',
   addressProofCopy: '',
@@ -561,6 +576,7 @@ function applyOccupantToForm(
     email: string
     fax: string
     address: string
+    notifyChannels?: OccupantNotifyChannel[] | string | null
     idCardNo: string
     idCardImage: string
     addressProofCopy: string
@@ -571,14 +587,18 @@ function applyOccupantToForm(
     Object.assign(occupantForm, emptyOccupantForm())
     return
   }
+  const channels = parseOccupantNotifyChannels(o.notifyChannels)
   Object.assign(occupantForm, {
     name: o.name || '',
-    whatsapp: o.whatsapp || '',
+    whatsapp: formatOccupantWhatsapp(o.whatsapp || ''),
     mobilePhone: o.mobilePhone || '',
     contactPhone: o.contactPhone || '',
     email: o.email || '',
     fax: o.fax || '',
     address: o.address || '',
+    notifyChannels: channels.length
+      ? channels.filter((ch) => occupantChannelOptions.value.includes(ch))
+      : [...defaultOccupantChannels.value],
     idCardNo: o.idCardNo || '',
     idCardImage: o.idCardImage || '',
     addressProofCopy: o.addressProofCopy || '',
@@ -665,15 +685,27 @@ async function openEdit(row: CustomerRecord) {
   }
 }
 
+function formatOccupantWhatsapp(raw: string) {
+  const n = normalizeWhatsappPhone(raw)
+  return n ? formatWhatsappPhoneDisplay(n) : ''
+}
+
+function onOccupantWhatsappBlur() {
+  const raw = occupantForm.whatsapp.trim()
+  if (!raw) return
+  occupantForm.whatsapp = formatOccupantWhatsapp(raw)
+}
+
 function buildOccupantPayload() {
   return {
     name: occupantForm.name.trim(),
-    whatsapp: occupantForm.whatsapp.trim(),
+    whatsapp: normalizeWhatsappPhone(occupantForm.whatsapp),
     mobilePhone: occupantForm.mobilePhone.trim(),
     contactPhone: occupantForm.contactPhone.trim(),
     email: occupantForm.email.trim(),
     fax: occupantForm.fax.trim(),
     address: occupantForm.address.trim(),
+    notifyChannels: [...occupantForm.notifyChannels],
     idCardNo: occupantForm.idCardNo.trim(),
     idCardImage: occupantForm.idCardImage.trim(),
     addressProofCopy: occupantForm.addressProofCopy.trim(),
@@ -742,6 +774,13 @@ async function saveForm() {
   }
   if (!occupantForm.mobilePhone.trim()) {
     ElMessage.warning(t('customer.occupantMobilePhoneRequired'))
+    return
+  }
+  if (!occupantForm.notifyChannels.length) {
+    await ElMessageBox.alert(t('occupant.notifyChannelsRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   try {
@@ -1945,11 +1984,18 @@ async function onImportFile(ev: Event) {
             <el-form-item :label="t('occupant.fields.name')" required>
               <el-input v-model="occupantForm.name" />
             </el-form-item>
+            <el-form-item :label="t('occupant.fields.idCardNo')">
+              <el-input v-model="occupantForm.idCardNo" />
+            </el-form-item>
             <el-form-item :label="t('occupant.fields.mobilePhone')" required>
               <el-input v-model="occupantForm.mobilePhone" />
             </el-form-item>
             <el-form-item :label="t('occupant.fields.whatsapp')" required>
-              <el-input v-model="occupantForm.whatsapp" />
+              <el-input
+                v-model="occupantForm.whatsapp"
+                :placeholder="t('occupant.whatsappHint')"
+                @blur="onOccupantWhatsappBlur"
+              />
             </el-form-item>
             <el-form-item :label="t('occupant.fields.contactPhone')">
               <el-input v-model="occupantForm.contactPhone" />
@@ -1960,8 +2006,12 @@ async function onImportFile(ev: Event) {
             <el-form-item :label="t('occupant.fields.fax')">
               <el-input v-model="occupantForm.fax" />
             </el-form-item>
-            <el-form-item :label="t('occupant.fields.idCardNo')">
-              <el-input v-model="occupantForm.idCardNo" />
+            <el-form-item :label="t('occupant.fields.notifyChannels')" required>
+              <el-checkbox-group v-model="occupantForm.notifyChannels" class="occupant-notify-channels">
+                <el-checkbox v-for="ch in occupantChannelOptions" :key="ch" :value="ch">
+                  {{ notifyChannelLabel(ch) }}
+                </el-checkbox>
+              </el-checkbox-group>
             </el-form-item>
             <el-form-item :label="t('occupant.fields.address')" class="span-2">
               <el-input v-model="occupantForm.address" type="textarea" :rows="2" />
@@ -2168,6 +2218,12 @@ async function onImportFile(ev: Event) {
   font-size: 12px;
   line-height: 1.45;
   color: var(--lb-muted, #666);
+}
+
+.occupant-notify-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .batch-edit-fields {

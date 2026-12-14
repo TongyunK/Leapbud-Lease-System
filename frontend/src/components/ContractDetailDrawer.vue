@@ -257,7 +257,6 @@ async function onPrintAgreement() {
   printing.value = true
   try {
     await previewAgreementPdfApi(c.id, { autoPrint: false })
-    ElMessage.success(t('contract.printAgreementPreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('contract.printAgreementFailed')
     ElMessage.error(msg)
@@ -420,8 +419,7 @@ function emitIfCount(
           <div class="full">
             <dt>{{ t('contract.fields.attachment') }}</dt>
             <dd>
-              <AttachmentLink v-if="contract.attachment" :value="contract.attachment" />
-              <template v-else>—</template>
+              <AttachmentLink :value="contract.attachment" />
             </dd>
           </div>
           <div class="full">

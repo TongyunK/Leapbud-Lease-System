@@ -20,11 +20,11 @@ export type WhatsappAutoNotifyConfig = {
    */
   reminderDaysBeforeDue: number
   /**
-   * 收款期限过后，每隔 n 日开罰金／发通知（从逾期第 1 天起）。
+   * 收款期限过后，每隔 n 日开手续费票／发通知（从逾期第 1 天起）。
    * 例 n=3 → 迟交天数 1,4,7,10…；金额 = 迟交天数 × 基数
    */
   lateFeeIntervalDays: number
-  /** 罰金基数；金额 = 迟交天数 × 基数 */
+  /** 手续费基数；金额 = 迟交天数 × 基数 */
   lateFeeBaseAmount: number
 }
 
@@ -54,7 +54,7 @@ function asInt(v: unknown, fallback: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n))
 }
 
-/** 是否为逾期开罰金／通知日：迟交天数 ∈ {1, 1+n, 1+2n, …} */
+/** 是否为逾期开手续费／通知日：迟交天数 ∈ {1, 1+n, 1+2n, …} */
 export function isLateFeeScheduleDay(daysLate: number, intervalDays: number): boolean {
   const n = Math.max(1, Math.trunc(intervalDays) || 1)
   const d = Math.trunc(daysLate)

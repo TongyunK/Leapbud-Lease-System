@@ -42,6 +42,8 @@ export type RoomListQuery = {
   hourlyRents?: string[]
   /** 状态列：idle | short | whole | partial | full */
   occupancySummaries?: string[]
+  /** 租用情况列：idle | short | signing | leased | terminating | split */
+  occupancyKinds?: string[]
   roomTypes?: string[]
   sizeRangeIds?: string[]
   windowConfigs?: string[]
@@ -90,6 +92,9 @@ export function fetchRooms(params?: RoomListQuery) {
   if (params?.hourlyRents?.length) query.hourlyRents = params.hourlyRents.join(',')
   if (params?.occupancySummaries?.length) {
     query.occupancySummaries = params.occupancySummaries.join(',')
+  }
+  if (params?.occupancyKinds?.length) {
+    query.occupancyKinds = params.occupancyKinds.join(',')
   }
   if (params?.roomTypes?.length) query.roomTypes = params.roomTypes.join(',')
   if (params?.sizeRangeIds?.length) query.sizeRangeIds = params.sizeRangeIds.join(',')

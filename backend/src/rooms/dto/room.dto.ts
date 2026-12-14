@@ -293,7 +293,7 @@ export class BatchUpdateRoomsDto {
   @IsString()
   leaseCapability?: string;
 
-  @ApiPropertyOptional({ description: '分租份数（仅 leaseCapability=flexible 时生效）' })
+  @ApiPropertyOptional({ description: '分租份数（leaseCapability=flexible / part_only 时生效）' })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()

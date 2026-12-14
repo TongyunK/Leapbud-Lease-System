@@ -9,7 +9,17 @@ function leadingCode(description?: string | null): string {
   return (noDue.split(/\s+/)[0] || '').trim()
 }
 
-/** 发票关联：收据入账 ∪ 退款单出账（明细挂应收／收据／描述发票号） */
+/** 定金动账：抵扣中 apply，或发票退款冲抵扣后留下的 refund（均挂 invoice／应收） */
+const DEPOSIT_LINK_TYPES = ['apply', 'refund'] as const
+
+/**
+ * 发票关联：收据入账 ∪ 定金抵扣入账 ∪ 退款单出账。
+ * 入账：合并收款收据可按分摊挂到多张发票（同一入账流水共享，符合实收）；
+ * 若收款用了定金余额抵扣，亦挂上定金收据（及历史 offset 收据）的入账流水。
+ * 定金抵扣退回后 apply 已冲、改记 refund，仍须靠 refund 动账挂回定金入账流水。
+ * 出账：只按退款明细的应收／收据头 invoiceId 归属；勿用「收据分摊含本发票」
+ * ——否则一张合并收据上、只退 A 票的出账会被 B 票误挂。
+ */
 export function cashFlowWhereForInvoice(invoiceId: string): Prisma.CashFlowWhereInput {
   const id = (invoiceId || '').trim()
   if (!id) return { id: '__none__' }
@@ -18,13 +28,26 @@ export function cashFlowWhereForInvoice(invoiceId: string): Prisma.CashFlowWhere
       { receipt: { invoiceId: id } },
       { receipt: { allocations: { some: { invoiceId: id } } } },
       {
+        receipt: {
+          bookingDepositMovements: {
+            some: { type: { in: [...DEPOSIT_LINK_TYPES] }, invoiceId: id },
+          },
+        },
+      },
+      {
+        receipt: {
+          bookingDepositOffsetOf: {
+            some: { type: { in: [...DEPOSIT_LINK_TYPES] }, invoiceId: id },
+          },
+        },
+      },
+      {
         refundOrder: {
           items: {
             some: {
               OR: [
                 { receivable: { invoiceId: id } },
                 { receipt: { invoiceId: id } },
-                { receipt: { allocations: { some: { invoiceId: id } } } },
               ],
             },
           },
@@ -34,7 +57,10 @@ export function cashFlowWhereForInvoice(invoiceId: string): Prisma.CashFlowWhere
   }
 }
 
-/** 应收关联：收据入账 ∪ 退款单出账（明细挂应收／收据） */
+/**
+ * 应收关联：收据入账 ∪ 定金抵扣入账 ∪ 退款单出账。
+ * 出账只认明细 receivableId／收据头 receivableId，勿用合并收据分摊误挂其它应收的退款。
+ */
 export function cashFlowWhereForReceivable(
   receivableId: string,
 ): Prisma.CashFlowWhereInput {
@@ -45,14 +71,24 @@ export function cashFlowWhereForReceivable(
       { receipt: { receivableId: id } },
       { receipt: { allocations: { some: { receivableId: id } } } },
       {
+        receipt: {
+          bookingDepositMovements: {
+            some: { type: { in: [...DEPOSIT_LINK_TYPES] }, receivableId: id },
+          },
+        },
+      },
+      {
+        receipt: {
+          bookingDepositOffsetOf: {
+            some: { type: { in: [...DEPOSIT_LINK_TYPES] }, receivableId: id },
+          },
+        },
+      },
+      {
         refundOrder: {
           items: {
             some: {
-              OR: [
-                { receivableId: id },
-                { receipt: { receivableId: id } },
-                { receipt: { allocations: { some: { receivableId: id } } } },
-              ],
+              OR: [{ receivableId: id }, { receipt: { receivableId: id } }],
             },
           },
         },
@@ -65,6 +101,50 @@ function bump(map: Map<string, Set<string>>, entityId: string, flowId: string) {
   const set = map.get(entityId)
   if (!set) return
   set.add(flowId)
+}
+
+/** 按收据 ID 批量统计关联资金流水（本收据入账 ∪ 退款明细挂本收据的出账） */
+export async function cashFlowCountsForReceipts(
+  prisma: Db,
+  receiptIds: string[],
+): Promise<Map<string, number>> {
+  const flowIds = new Map<string, Set<string>>()
+  for (const id of receiptIds) flowIds.set(id, new Set())
+  if (!receiptIds.length) return toCounts(flowIds)
+
+  const inFlows = await prisma.cashFlow.findMany({
+    where: { receiptId: { in: receiptIds } },
+    select: { id: true, receiptId: true },
+  })
+  for (const flow of inFlows) {
+    if (flow.receiptId) bump(flowIds, flow.receiptId, flow.id)
+  }
+
+  const outFlows = await prisma.cashFlow.findMany({
+    where: {
+      refundOrderId: { not: null },
+      refundOrder: {
+        items: { some: { receiptId: { in: receiptIds } } },
+      },
+    },
+    select: {
+      id: true,
+      refundOrder: {
+        select: {
+          items: { select: { receiptId: true } },
+        },
+      },
+    },
+  })
+  for (const flow of outFlows) {
+    const targets = new Set<string>()
+    for (const it of flow.refundOrder?.items ?? []) {
+      if (it.receiptId) targets.add(it.receiptId)
+    }
+    for (const id of targets) bump(flowIds, id, flow.id)
+  }
+
+  return toCounts(flowIds)
 }
 
 function toCounts(flowIds: Map<string, Set<string>>): Map<string, number> {
@@ -100,6 +180,26 @@ export async function cashFlowCountsForInvoices(
       OR: [
         { receipt: { invoiceId: { in: invoiceIds } } },
         { receipt: { allocations: { some: { invoiceId: { in: invoiceIds } } } } },
+        {
+          receipt: {
+            bookingDepositMovements: {
+              some: {
+                type: { in: [...DEPOSIT_LINK_TYPES] },
+                invoiceId: { in: invoiceIds },
+              },
+            },
+          },
+        },
+        {
+          receipt: {
+            bookingDepositOffsetOf: {
+              some: {
+                type: { in: [...DEPOSIT_LINK_TYPES] },
+                invoiceId: { in: invoiceIds },
+              },
+            },
+          },
+        },
       ],
     },
     select: {
@@ -108,6 +208,20 @@ export async function cashFlowCountsForInvoices(
         select: {
           invoiceId: true,
           allocations: { select: { invoiceId: true } },
+          bookingDepositMovements: {
+            where: {
+              type: { in: [...DEPOSIT_LINK_TYPES] },
+              invoiceId: { in: invoiceIds },
+            },
+            select: { invoiceId: true },
+          },
+          bookingDepositOffsetOf: {
+            where: {
+              type: { in: [...DEPOSIT_LINK_TYPES] },
+              invoiceId: { in: invoiceIds },
+            },
+            select: { invoiceId: true },
+          },
         },
       },
     },
@@ -116,6 +230,12 @@ export async function cashFlowCountsForInvoices(
     if (flow.receipt?.invoiceId) bump(flowIds, flow.receipt.invoiceId, flow.id)
     for (const a of flow.receipt?.allocations ?? []) {
       if (a.invoiceId) bump(flowIds, a.invoiceId, flow.id)
+    }
+    for (const m of flow.receipt?.bookingDepositMovements ?? []) {
+      if (m.invoiceId) bump(flowIds, m.invoiceId, flow.id)
+    }
+    for (const m of flow.receipt?.bookingDepositOffsetOf ?? []) {
+      if (m.invoiceId) bump(flowIds, m.invoiceId, flow.id)
     }
   }
 
@@ -130,11 +250,6 @@ export async function cashFlowCountsForInvoices(
                 OR: [
                   { receivable: { invoiceId: { in: invoiceIds } } },
                   { receipt: { invoiceId: { in: invoiceIds } } },
-                  {
-                    receipt: {
-                      allocations: { some: { invoiceId: { in: invoiceIds } } },
-                    },
-                  },
                 ],
               },
             },
@@ -162,12 +277,7 @@ export async function cashFlowCountsForInvoices(
             select: {
               description: true,
               receivable: { select: { invoiceId: true } },
-              receipt: {
-                select: {
-                  invoiceId: true,
-                  allocations: { select: { invoiceId: true } },
-                },
-              },
+              receipt: { select: { invoiceId: true } },
             },
           },
         },
@@ -178,10 +288,7 @@ export async function cashFlowCountsForInvoices(
     const targets = new Set<string>()
     for (const it of flow.refundOrder?.items ?? []) {
       if (it.receivable?.invoiceId) targets.add(it.receivable.invoiceId)
-      if (it.receipt?.invoiceId) targets.add(it.receipt.invoiceId)
-      for (const a of it.receipt?.allocations ?? []) {
-        if (a.invoiceId) targets.add(a.invoiceId)
-      }
+      else if (it.receipt?.invoiceId) targets.add(it.receipt.invoiceId)
       const code = leadingCode(it.description)
       const byCode = code ? codeToId.get(code) : undefined
       if (byCode) targets.add(byCode)
@@ -231,6 +338,26 @@ export async function cashFlowCountsForReceivables(
             allocations: { some: { receivableId: { in: receivableIds } } },
           },
         },
+        {
+          receipt: {
+            bookingDepositMovements: {
+              some: {
+                type: { in: [...DEPOSIT_LINK_TYPES] },
+                receivableId: { in: receivableIds },
+              },
+            },
+          },
+        },
+        {
+          receipt: {
+            bookingDepositOffsetOf: {
+              some: {
+                type: { in: [...DEPOSIT_LINK_TYPES] },
+                receivableId: { in: receivableIds },
+              },
+            },
+          },
+        },
       ],
     },
     select: {
@@ -239,6 +366,20 @@ export async function cashFlowCountsForReceivables(
         select: {
           receivableId: true,
           allocations: { select: { receivableId: true } },
+          bookingDepositMovements: {
+            where: {
+              type: { in: [...DEPOSIT_LINK_TYPES] },
+              receivableId: { in: receivableIds },
+            },
+            select: { receivableId: true },
+          },
+          bookingDepositOffsetOf: {
+            where: {
+              type: { in: [...DEPOSIT_LINK_TYPES] },
+              receivableId: { in: receivableIds },
+            },
+            select: { receivableId: true },
+          },
         },
       },
     },
@@ -249,6 +390,12 @@ export async function cashFlowCountsForReceivables(
     }
     for (const a of flow.receipt?.allocations ?? []) {
       if (a.receivableId) bump(flowIds, a.receivableId, flow.id)
+    }
+    for (const m of flow.receipt?.bookingDepositMovements ?? []) {
+      if (m.receivableId) bump(flowIds, m.receivableId, flow.id)
+    }
+    for (const m of flow.receipt?.bookingDepositOffsetOf ?? []) {
+      if (m.receivableId) bump(flowIds, m.receivableId, flow.id)
     }
   }
 
@@ -263,13 +410,6 @@ export async function cashFlowCountsForReceivables(
                 OR: [
                   { receivableId: { in: receivableIds } },
                   { receipt: { receivableId: { in: receivableIds } } },
-                  {
-                    receipt: {
-                      allocations: {
-                        some: { receivableId: { in: receivableIds } },
-                      },
-                    },
-                  },
                 ],
               },
             },
@@ -295,12 +435,7 @@ export async function cashFlowCountsForReceivables(
             select: {
               description: true,
               receivableId: true,
-              receipt: {
-                select: {
-                  receivableId: true,
-                  allocations: { select: { receivableId: true } },
-                },
-              },
+              receipt: { select: { receivableId: true } },
             },
           },
         },
@@ -311,10 +446,7 @@ export async function cashFlowCountsForReceivables(
     const targets = new Set<string>()
     for (const it of flow.refundOrder?.items ?? []) {
       if (it.receivableId) targets.add(it.receivableId)
-      if (it.receipt?.receivableId) targets.add(it.receipt.receivableId)
-      for (const a of it.receipt?.allocations ?? []) {
-        if (a.receivableId) targets.add(a.receivableId)
-      }
+      else if (it.receipt?.receivableId) targets.add(it.receipt.receivableId)
       const code = leadingCode(it.description)
       for (const rid of codeToRecvIds.get(code) || []) targets.add(rid)
     }

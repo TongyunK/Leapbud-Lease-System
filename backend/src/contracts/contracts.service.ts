@@ -37,6 +37,7 @@ import { ContractChangeLogService } from '../contract-settlements/contract-chang
 import type { ContractExpiringSoonConfig } from '../system-settings/system-settings.constants';
 import { actorLabelsOrEmpty } from '../common/audit';
 import { REQUIREMENT_LINKABLE_STATUSES } from '../common/requirement-contract-status';
+import { recomputeCustomerStatusFromLatestContract } from '../common/customer-contract-status';
 import {
   dateRangeFilter,
   paginateArgs,
@@ -60,11 +61,13 @@ import {
   aggregateRoomStatus,
   buildRoomOccupancy,
   contractCodeRoomBase,
-  dateOnlyYmd,
   dateRangesOverlap,
   isActiveShortTermInvoiceStatus,
+  nowAsUtcWallClock,
   normalizeOccupancyMode,
   normalizeSplitLabels,
+  roomAllowsPart,
+  roomAllowsWhole,
 } from '../common/room-lease';
 import {
   formatDateYmd,
@@ -1182,25 +1185,30 @@ export class ContractsService {
   ) {
     let mode = normalizeOccupancyMode(dto.occupancyMode);
     let partLabel = s(dto.partLabel).toUpperCase() || s(dto.subleaseMark).toUpperCase();
+    const labels = normalizeSplitLabels(room.splitLabels);
+    const allowsPart = roomAllowsPart(room.leaseCapability, labels);
+    const allowsWhole = roomAllowsWhole(room.leaseCapability, labels);
 
-    // 只能整租 / 只能分租（独立后缀房如 6SPi09A）：均按整间占用该房间，无份位列表
-    if (
-      room.leaseCapability === RoomLeaseCapability.whole_only ||
-      room.leaseCapability === RoomLeaseCapability.part_only
-    ) {
+    // 只能整租，或只能分租但无份位的旧独立后缀房：整间占用
+    if (!allowsPart && allowsWhole) {
       mode = 'whole';
       partLabel = '';
+    } else if (allowsPart && !allowsWhole) {
+      // 只能分租且已配置份位：必须按份位
+      mode = 'part';
     } else if (!s(dto.occupancyMode) && partLabel) {
       mode = 'part';
     }
 
-    if (mode === 'part' && room.leaseCapability !== RoomLeaseCapability.flexible) {
-      throw new BadRequestException('仅「可整可分」房间可按份位分租；只能分租请使用带后缀的独立房间');
+    if (mode === 'part' && !allowsPart) {
+      throw new BadRequestException('该房间不可按份位分租');
+    }
+    if (mode === 'whole' && !allowsWhole) {
+      throw new BadRequestException('该房间为「只能分租」，请选择份位');
     }
 
     if (mode === 'part') {
       if (!partLabel) throw new BadRequestException('分租须指定份位标签（如 A/B/C）');
-      const labels = normalizeSplitLabels(room.splitLabels);
       if (!labels.length) {
         throw new BadRequestException('该房间未配置分租份位，无法分租');
       }
@@ -1281,11 +1289,12 @@ export class ContractsService {
       },
       take: 50,
     });
-    const today = dateOnlyYmd(new Date());
-    const far = '9999-12-31';
+    const now = nowAsUtcWallClock();
+    const far = '9999-12-31 23:59';
     for (const inv of shortHits) {
       if (!isActiveShortTermInvoiceStatus(inv.status)) continue;
-      if (dateRangesOverlap(today, far, inv.rentalStartDate, inv.rentalEndDate)) {
+      // 仅与「尚未结束」的短租时段冲突（精确到分）
+      if (dateRangesOverlap(now, far, inv.rentalStartDate, inv.rentalEndDate)) {
         const code = inv.shortTermRentalCode || inv.invoiceCode || '';
         throw new BadRequestException(
           code
@@ -1796,6 +1805,7 @@ export class ContractsService {
           actorId,
           tx,
         );
+        await recomputeCustomerStatusFromLatestContract(tx, customerId, actorId);
         return tx.contract.findUniqueOrThrow({
           where: { id: created.id },
           include: contractInclude,
@@ -1866,6 +1876,7 @@ export class ContractsService {
         actorId,
         tx,
       );
+      await recomputeCustomerStatusFromLatestContract(tx, existing.customerId, actorId);
       return tx.contract.findUniqueOrThrow({
         where: { id },
         include: contractInclude,
@@ -2107,6 +2118,10 @@ export class ContractsService {
             tx,
           );
         }
+        await recomputeCustomerStatusFromLatestContract(tx, after.customerId, actorId);
+        if (existing.customerId !== after.customerId) {
+          await recomputeCustomerStatusFromLatestContract(tx, existing.customerId, actorId);
+        }
         return tx.contract.findUniqueOrThrow({
           where: { id },
           include: contractInclude,
@@ -2197,6 +2212,7 @@ export class ContractsService {
         null,
         tx,
       );
+      await recomputeCustomerStatusFromLatestContract(tx, existing.customerId, null);
     });
     return { success: true };
   }

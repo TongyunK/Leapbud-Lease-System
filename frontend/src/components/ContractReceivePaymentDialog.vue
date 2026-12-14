@@ -358,7 +358,7 @@ async function loadRows() {
         page: 1,
         pageSize: 500,
         sortBy: 'invoiceDate',
-        sortDir: 'asc',
+        sortDir: 'desc',
       }),
       fetchBookingDepositByContractApi(contractId).catch(() => ({ data: null })),
     ])
@@ -681,7 +681,7 @@ function onViewCustomer() {
         </el-table-column>
         <el-table-column
           :label="t('receivable.fields.invoiceAmount')"
-          :min-width="colW(t('receivable.fields.invoiceAmount'), { contentMin: 100 })"
+          :min-width="colW(t('receivable.fields.invoiceAmount'), { contentMin: 112 })"
           align="right"
           show-overflow-tooltip
         >
@@ -689,7 +689,7 @@ function onViewCustomer() {
         </el-table-column>
         <el-table-column
           :label="t('receivable.fields.receivedAmount')"
-          :min-width="colW(t('receivable.fields.receivedAmount'), { contentMin: 100 })"
+          :min-width="colW(t('receivable.fields.receivedAmount'), { contentMin: 112 })"
           align="right"
           show-overflow-tooltip
         >
@@ -697,7 +697,7 @@ function onViewCustomer() {
         </el-table-column>
         <el-table-column
           :label="t('receivable.fields.receivableAmount')"
-          :min-width="colW(t('receivable.fields.receivableAmount'), { contentMin: 100 })"
+          :min-width="colW(t('receivable.fields.receivableAmount'), { contentMin: 112 })"
           align="right"
           show-overflow-tooltip
         >
@@ -1227,19 +1227,19 @@ function onViewCustomer() {
 }
 
 .receive-pay__table :deep(.el-table__header th) {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.01em;
 }
 
 .receive-pay__table :deep(.el-table__cell) {
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.4;
   padding: 12px 0;
 }
 
 .receive-pay__table :deep(.el-table__body .cell) {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   color: var(--lb-ink, #1a1a1a);
   white-space: nowrap;
@@ -1316,7 +1316,7 @@ function onViewCustomer() {
   align-items: center;
   gap: 4px;
   margin-bottom: 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1;
   color: var(--lb-muted, #666);
   font-weight: 650;
@@ -1353,7 +1353,7 @@ function onViewCustomer() {
 }
 
 .receive-pay__total :deep(.el-input__inner) {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   color: color-mix(in srgb, var(--lb-brand, #0f4a32) 72%, #1a1a1a);

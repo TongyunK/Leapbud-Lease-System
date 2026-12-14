@@ -27,6 +27,7 @@ import {
   aggregateRoomStatus,
   buildRoomOccupancy,
 } from '../common/room-lease';
+import { recomputeCustomerStatusFromLatestContract } from '../common/customer-contract-status';
 import { ContractSettlementsService } from '../contract-settlements/contract-settlements.service';
 import { RefundOrdersService } from '../contract-settlements/refund-orders.service';
 import { ReceivableWriteoffsService } from '../contract-settlements/receivable-writeoffs.service';
@@ -47,6 +48,11 @@ function s(v?: string | null) {
 
 function round2(n: number) {
   return Math.round(n * 100) / 100;
+}
+
+/** 房间按金发票（合约 Deposit） */
+function isRoomDepositInvoiceType(invoiceType?: string | null) {
+  return s(invoiceType).toLowerCase() === 'deposit';
 }
 
 function parseDateOnly(v: string | null | undefined, field: string): Date {
@@ -439,7 +445,7 @@ export class ContractCancelService {
           : 0;
       if (bdAction === 'partial' && forfeitAmt > depositBalance + 0.009) {
         throw new BadRequestException(
-          `扣留金额不可超过定金可用余额（${depositBalance.toFixed(2)}）`,
+          `扣除金额不可超过定金可用余额（${depositBalance.toFixed(2)}）`,
         );
       }
       if (bdAction === 'defer') {
@@ -487,7 +493,7 @@ export class ContractCancelService {
       let invoiceDepositForfeited = 0;
       let invoiceDepositDeferred = 0;
 
-      // 立刻退的另收才冲销收据；扣除不冲销（钱未退回，保留原收据面额供打印）
+      // 立刻退的另收才记「已退」；扣留不退不冲收据、也不记已退（钱未退回）
       const settleRecvIds: string[] = [];
       let voided = 0;
       for (const inv of invoices) {
@@ -496,7 +502,7 @@ export class ContractCancelService {
         const recvIds = inv.receivables.map((r) => r.id);
         settleRecvIds.push(...recvIds);
         const cashTaken = round2(plan.cashRefund);
-        // 有暂缓或另有扣除时，只冲销「立刻退」额度，其余分摊留在原收据
+        // 有暂缓或另有扣除时，只记「立刻退」额度；扣留额不进已退
         const limit =
           plan.defer > 0.009 || plan.cashForfeit > 0.009 ? cashTaken : undefined;
         voided = round2(
@@ -636,6 +642,11 @@ export class ContractCancelService {
         actorId,
         tx,
       );
+      await recomputeCustomerStatusFromLatestContract(
+        tx,
+        preview.contract.customerId,
+        actorId,
+      );
       await this.syncRoomAfterCancel(tx, after.roomId, actorId);
 
       return {
@@ -672,7 +683,7 @@ export class ContractCancelService {
           contractId: id,
           amount: forfeit,
           forfeitDate: refundDateStr,
-          remark: '取消合约扣留定金余额',
+          remark: '取消合约扣除定金余额',
         },
         actorId,
       );
@@ -1385,6 +1396,7 @@ export class ContractCancelService {
       select: {
         id: true,
         invoiceCode: true,
+        invoiceType: true,
         receivables: { select: { id: true, receivableAmount: true } },
       },
     });
@@ -1420,26 +1432,51 @@ export class ContractCancelService {
     if (params.bookingForfeited > 0.009) {
       items.push({
         itemType: ContractSettlementItemType.PENALTY_DEDUCTION,
-        description: '取消合約扣留定金餘額',
+        description: '取消合約扣除定金餘額',
         amount: params.bookingForfeited,
         remark: 'booking_deposit_forfeit',
       });
     }
-    if (params.cashForfeited > 0.009) {
-      items.push({
-        itemType: ContractSettlementItemType.PENALTY_DEDUCTION,
-        description: '取消合約扣留發票另收',
-        amount: params.cashForfeited,
-        remark: 'invoice_cash_forfeit',
-      });
+
+    const receivableIdByInvoice = new Map<string, string>()
+    for (const inv of invoices) {
+      const rid = inv.receivables[0]?.id
+      if (rid) receivableIdByInvoice.set(inv.id, rid)
     }
-    if (params.invoiceDepositForfeited > 0.009) {
-      items.push({
-        itemType: ContractSettlementItemType.PENALTY_DEDUCTION,
-        description: '取消合約扣留發票定金抵扣',
-        amount: params.invoiceDepositForfeited,
-        remark: 'invoice_deposit_offset_forfeit',
-      });
+
+    /** 按发票拆行：Deposit=按金扣除，其它=另收／定金抵扣扣除（只挂 invoiceId，勿挂应收以免重复核销） */
+    for (const line of params.invoiceRefundLines) {
+      const code = s(line.invoiceCode)
+      const typeLabel = s(line.invoiceType)
+      const roomDeposit = isRoomDepositInvoiceType(line.invoiceType)
+      if (line.cashForfeit > 0.009) {
+        items.push({
+          itemType: ContractSettlementItemType.PENALTY_DEDUCTION,
+          description: roomDeposit
+            ? ['取消合約扣除按金', code].filter(Boolean).join(' ')
+            : ['取消合約扣除發票另收', typeLabel, code].filter(Boolean).join(' '),
+          amount: line.cashForfeit,
+          invoiceId: line.invoiceId,
+          remark: roomDeposit
+            ? 'room_deposit_cash_forfeit'
+            : 'invoice_cash_forfeit',
+        })
+      }
+      if (line.depForfeit > 0.009) {
+        items.push({
+          itemType: ContractSettlementItemType.PENALTY_DEDUCTION,
+          description: [
+            '取消合約扣除發票定金抵扣',
+            typeLabel,
+            code,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          amount: line.depForfeit,
+          invoiceId: line.invoiceId,
+          remark: 'invoice_deposit_offset_forfeit',
+        })
+      }
     }
 
     const refundAlloc = round2(
@@ -1457,12 +1494,6 @@ export class ContractCancelService {
         amount: refundAlloc,
         remark: 'refund_allocation_cancel',
       });
-    }
-
-    const receivableIdByInvoice = new Map<string, string>()
-    for (const inv of invoices) {
-      const rid = inv.receivables[0]?.id
-      if (rid) receivableIdByInvoice.set(inv.id, rid)
     }
 
     const immediateItems: Array<{

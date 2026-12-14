@@ -22,7 +22,8 @@ export type RefundItemInput = {
 }
 
 export type CreateRefundOrderInput = {
-  contractId: string
+  /** 可空：短租发票退款等无合约场景 */
+  contractId?: string | null
   customerId: string
   roomId?: string | null
   settlementId?: string | null
@@ -136,11 +137,12 @@ export class RefundOrdersService {
     const refundDate =
       initialPaid > 0.009 ? input.refundDate ?? new Date() : input.refundDate ?? null
 
+    const contractId = (input.contractId || '').trim() || null
     const order = await client.refundOrder.create({
       data: {
         refundCode,
         status: bootstrapStatus,
-        contractId: input.contractId,
+        contractId,
         customerId: input.customerId,
         roomId: input.roomId || null,
         settlementId: input.settlementId || null,
@@ -177,7 +179,7 @@ export class RefundOrdersService {
           amount: initialPaid,
           flowDate: refundDate,
           paymentMethod: input.paymentMethod,
-          contractId: input.contractId,
+          contractId,
           customerId: input.customerId,
           actorId,
         },
@@ -225,7 +227,7 @@ export class RefundOrdersService {
         payment_method: string
         handler_id: string | null
         remark: string
-        contract_id: string
+        contract_id: string | null
         customer_id: string
       }>
     >`

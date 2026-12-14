@@ -57,6 +57,7 @@ import { packFilterValues } from '@/utils/columnFilter'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
+  collectionStatusTone,
   receivableValidityKey,
   receivableValidityTone,
 } from '@/constants/statusBadges'
@@ -105,6 +106,22 @@ function validityLabel(invoiceStatus: string | null | undefined) {
     ? t('receivable.quickFilterInvalid')
     : t('receivable.quickFilterActive')
 }
+
+const COLLECTION_STATUSES = ['pending', 'partial', 'settled'] as const
+
+function collectionStatusLabel(status: string | null | undefined) {
+  const key = String(status || '').trim()
+  if (!key) return '—'
+  const i18nKey = `receivable.collectionStatus.${key}`
+  return t(i18nKey) === i18nKey ? key : t(i18nKey)
+}
+
+const collectionStatusFilterOptions = computed(() =>
+  COLLECTION_STATUSES.map((s) => ({
+    value: s,
+    label: collectionStatusLabel(s),
+  })),
+)
 
 const keyword = ref('')
 const formVisible = ref(false)
@@ -288,6 +305,8 @@ const {
       receivedAmounts: packFilterValues(f.receivedAmount),
       refundedAmounts: packFilterValues(f.refundedAmount),
       receivableAmounts: packFilterValues(f.receivableAmount),
+      netReceivedAmounts: packFilterValues(f.netReceived),
+      collectionStatuses: packFilterValues(f.collectionStatus),
       createdBys: packFilterValues(f.createdBy),
       sortBy,
       sortDir,
@@ -590,6 +609,17 @@ const receivableAmountFilterOptions = computed(() =>
     (r) => (r.receivableAmount == null ? '' : String(r.receivableAmount)),
     (v) => moneyOrDash(Number(v)),
   ),
+)
+/** 净额 = max(0, 已收 − 已退) */
+function netReceivedOf(row: Pick<ReceivableRecord, 'receivedAmount' | 'refundedAmount'>) {
+  const recv = Number(row.receivedAmount ?? 0)
+  const ref = Number(row.refundedAmount ?? 0)
+  const a = Number.isFinite(recv) ? recv : 0
+  const b = Number.isFinite(ref) ? ref : 0
+  return Math.round(Math.max(0, a - b) * 100) / 100
+}
+const netReceivedFilterOptions = computed(() =>
+  uniqueListOptions((r) => String(netReceivedOf(r)), (v) => moneyOrDash(Number(v))),
 )
 const createdByFilterOptions = computed(() => uniqueListOptions((r) => r.createdBy))
 
@@ -1877,23 +1907,34 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ moneyOrDash(row.invoiceAmount) }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('receivable.fields.receivedAmount'), { interactive: true, contentMin: 100 })"
-            align="right"
-            header-align="right"
+            :min-width="
+              Math.max(
+                96,
+                statusColW(
+                  t('receivable.fields.collectionStatus'),
+                  collectionStatusFilterOptions.map((o) => o.label),
+                ) - 18,
+              )
+            "
           >
             <template #header>
               <TableColumnHeader
-                :label="t('receivable.fields.receivedAmount')"
+                :label="t('receivable.fields.collectionStatus')"
                 filterable
                 sortable
-                :options="receivedAmountFilterOptions"
-                :model-value="filters.receivedAmount || []"
-                :sort-order="sortOrderOf('receivedAmount')"
-                @update:model-value="(v) => setFilter('receivedAmount', v)"
-                @update:sort-order="(v) => setSort('receivedAmount', v)"
+                :options="collectionStatusFilterOptions"
+                :model-value="filters.collectionStatus || []"
+                :sort-order="sortOrderOf('collectionStatus')"
+                @update:model-value="(v) => setFilter('collectionStatus', v)"
+                @update:sort-order="(v) => setSort('collectionStatus', v)"
               />
             </template>
-            <template #default="{ row }">{{ moneyOrDash(row.receivedAmount) }}</template>
+            <template #default="{ row }">
+              <StatusBadge
+                :tone="collectionStatusTone(row.collectionStatus)"
+                :label="collectionStatusLabel(row.collectionStatus)"
+              />
+            </template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('receivable.fields.receivableAmount'), { interactive: true, contentMin: 100 })"
@@ -1915,6 +1956,25 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ moneyOrDash(row.receivableAmount) }}</template>
           </el-table-column>
           <el-table-column
+            :min-width="colW(t('receivable.fields.receivedAmount'), { interactive: true, contentMin: 100 })"
+            align="right"
+            header-align="right"
+          >
+            <template #header>
+              <TableColumnHeader
+                :label="t('receivable.fields.receivedAmount')"
+                filterable
+                sortable
+                :options="receivedAmountFilterOptions"
+                :model-value="filters.receivedAmount || []"
+                :sort-order="sortOrderOf('receivedAmount')"
+                @update:model-value="(v) => setFilter('receivedAmount', v)"
+                @update:sort-order="(v) => setSort('receivedAmount', v)"
+              />
+            </template>
+            <template #default="{ row }">{{ moneyOrDash(row.receivedAmount) }}</template>
+          </el-table-column>
+          <el-table-column
             :min-width="colW(t('receivable.fields.refundedAmount'), { interactive: true, contentMin: 100 })"
             align="right"
             header-align="right"
@@ -1932,6 +1992,25 @@ async function onImportFile(ev: Event) {
               />
             </template>
             <template #default="{ row }">{{ moneyOrDash(row.refundedAmount) }}</template>
+          </el-table-column>
+          <el-table-column
+            :min-width="colW(t('receivable.fields.netReceived'), { interactive: true, contentMin: 100 })"
+            align="right"
+            header-align="right"
+          >
+            <template #header>
+              <TableColumnHeader
+                :label="t('receivable.fields.netReceived')"
+                filterable
+                sortable
+                :options="netReceivedFilterOptions"
+                :model-value="filters.netReceived || []"
+                :sort-order="sortOrderOf('netReceived')"
+                @update:model-value="(v) => setFilter('netReceived', v)"
+                @update:sort-order="(v) => setSort('netReceived', v)"
+              />
+            </template>
+            <template #default="{ row }">{{ moneyOrDash(netReceivedOf(row)) }}</template>
           </el-table-column>
           <el-table-column
             :label="t('receivable.fields.remark')"
@@ -2123,6 +2202,8 @@ async function onImportFile(ev: Event) {
       "
       desktop-direction="ltr"
       @open-cash-flow="openCashFlowSide"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <CashFlowDetailDrawer
       v-model="cashFlowDrawer"

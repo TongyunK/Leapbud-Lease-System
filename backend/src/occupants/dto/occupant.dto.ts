@@ -6,10 +6,13 @@ import {
   IsArray,
   ArrayMaxSize,
   ArrayNotEmpty,
+  IsIn,
   ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+
+const NOTIFY_CHANNEL_VALUES = ['email', 'sms', 'whatsapp'] as const
 
 export class CreateOccupantDto {
   @ApiProperty({ example: 'LEUNG WING KAI' })
@@ -61,6 +64,16 @@ export class CreateOccupantDto {
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({
+    description: '通知接收方式：email / sms / whatsapp（可多选）',
+    isArray: true,
+    enum: NOTIFY_CHANNEL_VALUES,
+  })
+  @IsOptional()
+  @IsArray()
+  @IsIn(NOTIFY_CHANNEL_VALUES, { each: true })
+  notifyChannels?: Array<(typeof NOTIFY_CHANNEL_VALUES)[number]>;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -136,6 +149,16 @@ export class UpdateOccupantDto {
   @IsString()
   address?: string;
 
+  @ApiPropertyOptional({
+    description: '通知接收方式：email / sms / whatsapp（可多选）',
+    isArray: true,
+    enum: NOTIFY_CHANNEL_VALUES,
+  })
+  @IsOptional()
+  @IsArray()
+  @IsIn(NOTIFY_CHANNEL_VALUES, { each: true })
+  notifyChannels?: Array<(typeof NOTIFY_CHANNEL_VALUES)[number]>;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -201,6 +224,16 @@ export class BatchUpdateOccupantsDto {
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({
+    description: '通知接收方式：email / sms / whatsapp（可多选）',
+    isArray: true,
+    enum: NOTIFY_CHANNEL_VALUES,
+  })
+  @IsOptional()
+  @IsArray()
+  @IsIn(NOTIFY_CHANNEL_VALUES, { each: true })
+  notifyChannels?: Array<(typeof NOTIFY_CHANNEL_VALUES)[number]>;
 
   @ApiPropertyOptional()
   @IsOptional()

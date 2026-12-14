@@ -943,6 +943,11 @@ function onItemsDialogOpenInvoice(id: string) {
   relationDrawers.value?.openInvoiceSide(id, { zIndex: itemsDialogZ.value })
 }
 
+function onItemsDialogOpenReceipt(id: string) {
+  if (itemsDialogZ.value != null) raiseFloor(itemsDialogZ.value)
+  relationDrawers.value?.openReceiptSide(id, { zIndex: itemsDialogZ.value })
+}
+
 function openWriteoffsSide(row: ContractSettlementRecord) {
   if (!(row.writeoffCount ?? 0)) return
   relatedListSettlement.value = row
@@ -2158,7 +2163,9 @@ onMounted(() => {
       @open-room="(id) => relationDrawers?.openRoomSide(id)"
       @open-receivable="(id) => relationDrawers?.openReceivableSide(id)"
       @open-invoice="(id) => relationDrawers?.openInvoiceSide(id)"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
       @open-refund-orders="openRefundOrdersSide"
+      @open-refund-order="openRefundOrderFromRefundDialog"
     />
     <ContractSettlementItemsDialog
       v-model="itemsDialogVisible"
@@ -2166,6 +2173,7 @@ onMounted(() => {
       :z-index="itemsDialogZ"
       @open-receivable="onItemsDialogOpenReceivable"
       @open-invoice="onItemsDialogOpenInvoice"
+      @open-receipt="onItemsDialogOpenReceipt"
     />
     <RelatedWriteoffsDrawer
       v-model="relatedWriteoffsVisible"
@@ -2188,6 +2196,9 @@ onMounted(() => {
       @open-room="(id) => relationDrawers?.openRoomSide(id)"
       @open-settlement="openSettlementSide"
       @open-cash-flows="openCashFlowsFromRefund"
+      @open-invoice="(id) => relationDrawers?.openInvoiceSide(id)"
+      @open-receivable="(id) => relationDrawers?.openReceivableSide(id)"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
     />
     <RelatedCashFlowsDrawer
       v-model="relatedCashFlowsVisible"
@@ -2195,6 +2206,8 @@ onMounted(() => {
       :title-context="refundOrderRecord?.refundCode || ''"
       desktop-direction="ltr"
       @open-cash-flow="openCashFlowSide"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <CashFlowDetailDrawer
       v-model="cashFlowDrawer"

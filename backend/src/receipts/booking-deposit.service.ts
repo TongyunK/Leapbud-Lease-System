@@ -8,12 +8,14 @@ import {
   NumberingBizKey,
   Prisma,
   ReceiptKind,
+  RefundOrderStatus,
   type PrismaClient,
 } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
 import {
+  bookingDepositShareOfRefundPay,
   syncReceivableReceivedAmount,
   syncReceivableReceivedAmounts,
 } from './receivable-received.sync'
@@ -92,6 +94,9 @@ export type BookingDepositMovementDto = {
 
 @Injectable()
 export class BookingDepositService {
+  /** getAccount 内对账补记时防重入（refund → getAccount） */
+  private readonly reconcilingContractIds = new Set<string>()
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly numbering: NumberingRulesService,
@@ -307,10 +312,355 @@ export class BookingDepositService {
     return this.mapMovementsWithInvoiceCodes(rows)
   }
 
+  /**
+   * 发票退款中的「定金抵扣」份额：冲对应 apply，并记 refund 动账（已退還）。
+   * 幂等：同一退款单已记的 refund 合计达标则跳过。
+   */
+  async syncRefundOrderDepositOffsets(
+    refundOrderId: string,
+    actorId?: string | null,
+  ) {
+    const oid = s(refundOrderId)
+    if (!oid) return
+
+    const order = await this.prisma.refundOrder.findUnique({
+      where: { id: oid },
+      select: {
+        id: true,
+        refundCode: true,
+        contractId: true,
+        status: true,
+        refundDate: true,
+        paidAmount: true,
+        amount: true,
+        items: {
+          select: {
+            id: true,
+            itemType: true,
+            amount: true,
+            description: true,
+            receivableId: true,
+            receiptId: true,
+            sortOrder: true,
+            receipt: { select: { id: true, kind: true, receiptCode: true } },
+          },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        },
+      },
+    })
+    if (!order) return
+    if (order.status === RefundOrderStatus.cancelled) return
+    const paid = round2(Number(order.paidAmount?.toString?.() ?? 0))
+    if (paid <= 0.009) return
+
+    const offsetItems = (order.items || []).filter((it) => {
+      const typ = s(it.itemType)
+      if (typ === 'invoice_deposit_offset') return true
+      if (typ === 'booking_deposit') return false
+      if (it.receipt?.kind === ReceiptKind.booking_deposit) return true
+      return /定金抵扣/.test(it.description || '')
+    })
+    if (!offsetItems.length) return
+
+    // 按明细 FIFO：已打款覆盖到的定金抵扣份额
+    let paidLeft = 0
+    const dueSorted = [...(order.items || [])].sort(
+      (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0),
+    )
+    const coveredOffsets: Array<{
+      receiptId: string
+      receivableId: string | null
+      invoiceId: string | null
+      amount: number
+      contractId: string
+    }> = []
+
+    // 需要合约 id：优先订单，其次定金收据
+    const receiptIds = [
+      ...new Set(
+        offsetItems
+          .map((it) => s(it.receiptId || it.receipt?.id))
+          .filter(Boolean),
+      ),
+    ]
+    const receiptContracts = receiptIds.length
+      ? await this.prisma.receipt.findMany({
+          where: { id: { in: receiptIds } },
+          select: { id: true, contractId: true },
+        })
+      : []
+    const contractByReceipt = new Map(
+      receiptContracts.map((r) => [r.id, s(r.contractId)]),
+    )
+
+    for (const it of dueSorted) {
+      const full = round2(Number(it.amount?.toString?.() ?? 0))
+      if (full <= 0.009) continue
+      const covered = round2(Math.min(full, Math.max(0, paid - paidLeft)))
+      paidLeft = round2(paidLeft + covered)
+      if (covered <= 0.009) continue
+      const isOffset =
+        s(it.itemType) === 'invoice_deposit_offset' ||
+        (s(it.itemType) !== 'booking_deposit' &&
+          (it.receipt?.kind === ReceiptKind.booking_deposit ||
+            /定金抵扣/.test(it.description || '')))
+      if (!isOffset) continue
+      const rid = s(it.receiptId || it.receipt?.id)
+      if (!rid) continue
+      const contractId = s(order.contractId) || contractByReceipt.get(rid) || ''
+      if (!contractId) continue
+      coveredOffsets.push({
+        receiptId: rid,
+        receivableId: s(it.receivableId) || null,
+        invoiceId: null,
+        amount: covered,
+        contractId,
+      })
+    }
+    if (!coveredOffsets.length) return
+
+    const expected = round2(
+      coveredOffsets.reduce((sum, x) => sum + x.amount, 0),
+    )
+    const existing = await this.prisma.bookingDepositMovement.findMany({
+      where: {
+        refundOrderId: oid,
+        type: BookingDepositMovementType.refund,
+      },
+      select: { amount: true },
+    })
+    const actual = round2(
+      existing.reduce((sum, m) => sum + Number(m.amount?.toString?.() ?? 0), 0),
+    )
+    const gap = round2(expected - actual)
+    if (gap <= 0.009) return
+
+    // 解析应收 → 发票（冲 apply 用）
+    const recvIds = [
+      ...new Set(
+        coveredOffsets.map((x) => x.receivableId).filter((x): x is string => !!x),
+      ),
+    ]
+    const recvRows = recvIds.length
+      ? await this.prisma.receivable.findMany({
+          where: { id: { in: recvIds } },
+          select: { id: true, invoiceId: true },
+        })
+      : []
+    const invoiceByRecv = new Map(
+      recvRows.map((r) => [r.id, s(r.invoiceId) || null]),
+    )
+    for (const row of coveredOffsets) {
+      if (row.receivableId) {
+        row.invoiceId = invoiceByRecv.get(row.receivableId) || null
+      }
+    }
+
+    const movementDate =
+      order.refundDate ||
+      new Date(
+        `${this.dateOnly(new Date()) || '1970-01-01'}T00:00:00.000Z`,
+      )
+    const remarkBase = `发票退款定金抵扣 ${s(order.refundCode) || oid}`
+
+    // 按收据聚合待记退缺口（先冲 apply，再写 refund）
+    let remainGap = gap
+    await this.prisma.$transaction(async (tx) => {
+      for (const slice of coveredOffsets) {
+        if (remainGap <= 0.009) break
+        const take = round2(Math.min(slice.amount, remainGap))
+        if (take <= 0.009) continue
+
+        // 1) 冲抵扣 apply（同收据＋应收优先；无应收则同收据 FIFO）
+        let left = take
+        const applyWhere: Prisma.BookingDepositMovementWhereInput = {
+          bookingDepositReceiptId: slice.receiptId,
+          type: BookingDepositMovementType.apply,
+          ...(slice.receivableId ? { receivableId: slice.receivableId } : {}),
+        }
+        let applies = await tx.bookingDepositMovement.findMany({
+          where: applyWhere,
+          orderBy: [{ movementDate: 'asc' }, { createdAt: 'asc' }],
+          select: { id: true, amount: true },
+        })
+        if (!applies.length && slice.receivableId) {
+          applies = await tx.bookingDepositMovement.findMany({
+            where: {
+              bookingDepositReceiptId: slice.receiptId,
+              type: BookingDepositMovementType.apply,
+            },
+            orderBy: [{ movementDate: 'asc' }, { createdAt: 'asc' }],
+            select: { id: true, amount: true },
+          })
+        }
+        for (const m of applies) {
+          if (left <= 0.009) break
+          const amt = round2(Number(m.amount.toString()))
+          if (amt <= 0.009) continue
+          const cut = round2(Math.min(amt, left))
+          if (cut + 0.009 >= amt) {
+            await tx.bookingDepositMovement.delete({ where: { id: m.id } })
+          } else {
+            await tx.bookingDepositMovement.update({
+              where: { id: m.id },
+              data: {
+                amount: dec(round2(amt - cut)),
+                updatedById: actorId || null,
+              },
+            })
+          }
+          left = round2(left - cut)
+        }
+
+        // 2) 记已退還
+        await tx.bookingDepositMovement.create({
+          data: {
+            bookingDepositReceiptId: slice.receiptId,
+            contractId: slice.contractId,
+            type: BookingDepositMovementType.refund,
+            amount: dec(take),
+            movementDate,
+            receivableId: slice.receivableId,
+            invoiceId: slice.invoiceId,
+            refundOrderId: oid,
+            remark: remarkBase,
+            createdById: actorId || null,
+            updatedById: actorId || null,
+          },
+        })
+        await this.appendDepositChangeLog(
+          tx,
+          slice.receiptId,
+          `#bd|refund|${this.dateOnly(movementDate)}|${take.toFixed(2)}|invoice_deposit_offset|${s(order.refundCode)}`,
+        )
+        remainGap = round2(remainGap - take)
+      }
+    })
+  }
+
+  /**
+   * 合约维度：补记历史发票退款漏写的定金抵扣退回动账。
+   */
+  async reconcileInvoiceDepositOffsetRefunds(
+    contractId: string,
+    actorId?: string | null,
+  ) {
+    const id = s(contractId)
+    if (!id) return
+    const orders = await this.prisma.refundOrder.findMany({
+      where: {
+        OR: [
+          { contractId: id },
+          {
+            items: {
+              some: {
+                receipt: {
+                  contractId: id,
+                  kind: ReceiptKind.booking_deposit,
+                },
+              },
+            },
+          },
+        ],
+        status: { not: RefundOrderStatus.cancelled },
+        paidAmount: { gt: 0 },
+      },
+      select: { id: true },
+    })
+    for (const o of orders) {
+      await this.syncRefundOrderDepositOffsets(o.id, actorId)
+    }
+  }
+
+  /**
+   * 取消结算等「无按金退还档」的退款单：已打款中的 booking_deposit 份额应落定金台账。
+   * 历史漏记时在查询账户时补齐（与退租 depositRefundId 路径互斥）。
+   */
+  async reconcileSettlementBookingRefunds(
+    contractId: string,
+    actorId?: string | null,
+  ) {
+    const id = s(contractId)
+    if (!id) return
+
+    const orders = await this.prisma.refundOrder.findMany({
+      where: {
+        contractId: id,
+        depositRefundId: null,
+        status: { not: RefundOrderStatus.cancelled },
+      },
+      include: {
+        items: {
+          select: {
+            itemType: true,
+            amount: true,
+            sortOrder: true,
+            description: true,
+            receivableId: true,
+          },
+        },
+      },
+    })
+
+    let expected = 0
+    let latestPayDate: Date | null = null
+    for (const o of orders) {
+      const due = round2(Number(o.amount?.toString?.() ?? 0))
+      const paid = round2(Number(o.paidAmount?.toString?.() ?? 0))
+      if (due <= 0.009 || paid <= 0.009) continue
+      expected = round2(
+        expected + bookingDepositShareOfRefundPay(o.items || [], 0, paid),
+      )
+      if (o.refundDate && (!latestPayDate || o.refundDate > latestPayDate)) {
+        latestPayDate = o.refundDate
+      }
+    }
+    if (expected <= 0.009) return
+
+    const movs = await this.prisma.bookingDepositMovement.findMany({
+      where: {
+        contractId: id,
+        type: BookingDepositMovementType.refund,
+        depositRefundId: null,
+      },
+      select: { amount: true },
+    })
+    const actual = round2(
+      movs.reduce((sum, m) => sum + Number(m.amount?.toString?.() ?? 0), 0),
+    )
+    const gap = round2(expected - actual)
+    if (gap <= 0.009) return
+
+    const ymd = latestPayDate
+      ? this.dateOnly(latestPayDate)
+      : this.dateOnly(new Date())
+    await this.refund(
+      {
+        contractId: id,
+        amount: gap,
+        refundDate: ymd || this.dateOnly(new Date()),
+        remark: '退款单定金退还补记',
+      },
+      actorId,
+    )
+  }
+
   /** 按合约下全部定金收据汇总可用余额 */
   async getAccountByContractId(contractId: string): Promise<BookingDepositAccountDto> {
     const id = s(contractId)
     if (!id) throw new BadRequestException('contractId is required')
+
+    if (!this.reconcilingContractIds.has(id)) {
+      this.reconcilingContractIds.add(id)
+      try {
+        await this.reconcileSettlementBookingRefunds(id)
+        await this.reconcileInvoiceDepositOffsetRefunds(id)
+      } catch {
+        // 对账失败不阻断账户查询（如余额不足时保持原状）
+      } finally {
+        this.reconcilingContractIds.delete(id)
+      }
+    }
 
     const contract = await this.prisma.contract.findUnique({
       where: { id },
@@ -1113,7 +1463,7 @@ export class BookingDepositService {
     if (!contractId) throw new BadRequestException('contractId is required')
     const amount = round2(Number(input.amount ?? 0))
     if (!Number.isFinite(amount) || amount <= 0) {
-      throw new BadRequestException('扣留金额须大于 0')
+      throw new BadRequestException('扣除金额须大于 0')
     }
     const forfeitDate = parseDateOnly(input.forfeitDate, 'forfeitDate')
     const remark = s(input.remark)
@@ -1122,7 +1472,7 @@ export class BookingDepositService {
     if (!account.receiptId) throw new BadRequestException('该合约尚无定金收据')
     if (amount > account.balance + 0.009) {
       throw new BadRequestException(
-        `扣留不可超过可用余额（可用 ${account.balance.toFixed(2)}）`,
+        `扣除不可超过可用余额（可用 ${account.balance.toFixed(2)}）`,
       )
     }
 
@@ -1134,7 +1484,7 @@ export class BookingDepositService {
           type: BookingDepositMovementType.forfeit,
           amount: dec(amount),
           movementDate: forfeitDate,
-          remark: remark || '取消合约扣留定金',
+          remark: remark || '取消合约扣除定金',
           createdById: actorId || null,
           updatedById: actorId || null,
         },

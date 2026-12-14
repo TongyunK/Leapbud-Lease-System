@@ -9,7 +9,11 @@ import AuditDetailSection from '@/components/AuditDetailSection.vue'
 import CountListPill from '@/components/CountListPill.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import { invoiceBillingKindTone, invoiceStatusTone } from '@/constants/statusBadges'
+import {
+  collectionStatusTone,
+  invoiceBillingKindTone,
+  invoiceStatusTone,
+} from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
 import { formatInvoiceChangeLog } from '@/utils/invoiceChangeLog'
 import { formatInvoiceRemark } from '@/utils/invoiceRemark'
@@ -38,6 +42,8 @@ const emit = defineEmits<{
   openContract: [contractId: string]
   openCustomer: [customerId: string]
   openRoom: [roomId: string]
+  /** 点击「应收帐」编号：按应收编号打开详情 */
+  openReceivableRef: [payload: { code: string; invoiceId: string }]
   openReceivables: [row: InvoiceRecord]
   openReceipts: [row: InvoiceRecord]
   openCashFlows: [row: InvoiceRecord]
@@ -59,6 +65,30 @@ const formattedChangeLog = computed(() =>
   formatInvoiceChangeLog(props.record?.changeLog, t),
 )
 
+/** 备注按 ｜ / | 拆成多条，详情里序号 + 换行；倒序（新→旧） */
+const remarkLines = computed(() => {
+  const text = formatInvoiceRemark(
+    props.record?.remark || props.record?.notes,
+    t,
+  ).trim()
+  if (!text) return [] as string[]
+  return text
+    .split(/\s*[｜|]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .reverse()
+})
+
+/** 变更记录已按行合并（新→旧）；详情里加序号换行 */
+const changeLogLines = computed(() => {
+  const text = (formattedChangeLog.value || '').trim()
+  if (!text) return [] as string[]
+  return text
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+})
+
 const direction = computed(() => (isMobile.value ? 'btt' : props.desktopDirection))
 const drawerSize = computed(() => props.size || (isMobile.value ? '100%' : '560px'))
 
@@ -73,6 +103,13 @@ function money(v: number | null | undefined) {
 function statusLabel(status: string) {
   const key = `invoice.status.${status}`
   return t(key) === key ? status : t(key)
+}
+
+function collectionStatusLabel(status: string | null | undefined) {
+  const key = String(status || '').trim()
+  if (!key) return '—'
+  const i18nKey = `invoice.collectionStatus.${key}`
+  return t(i18nKey) === i18nKey ? key : t(i18nKey)
 }
 
 function typeLabel(type: string) {
@@ -96,7 +133,6 @@ async function onPrintInvoice() {
   printing.value = true
   try {
     await previewInvoicePdfApi(row.id, { autoPrint: false })
-    ElMessage.success(t('invoice.printInvoicePreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('invoice.printInvoiceFailed')
     ElMessage.error(msg)
@@ -151,6 +187,15 @@ async function onPrintInvoice() {
               <StatusBadge
                 :tone="invoiceStatusTone(record.status)"
                 :label="statusLabel(record.status)"
+              />
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t('invoice.fields.collectionStatus') }}</dt>
+            <dd>
+              <StatusBadge
+                :tone="collectionStatusTone(record.collectionStatus)"
+                :label="collectionStatusLabel(record.collectionStatus)"
               />
             </dd>
           </div>
@@ -246,7 +291,22 @@ async function onPrintInvoice() {
           </div>
           <div>
             <dt>{{ t('invoice.fields.relatedReceivableRef') }}</dt>
-            <dd>{{ dash(record.relatedReceivableRef) }}</dd>
+            <dd>
+              <button
+                v-if="record.relatedReceivableRef?.trim()"
+                type="button"
+                class="fk-link"
+                @click="
+                  emit('openReceivableRef', {
+                    code: record.relatedReceivableRef.trim(),
+                    invoiceId: record.id,
+                  })
+                "
+              >
+                {{ record.relatedReceivableRef.trim() }}
+              </button>
+              <template v-else>—</template>
+            </dd>
           </div>
           <div>
             <dt>{{ t('invoice.fields.whatsappNumber') }}</dt>
@@ -256,17 +316,42 @@ async function onPrintInvoice() {
             <dt>{{ t('invoice.fields.shortTermRentalCode') }}</dt>
             <dd>{{ dash(record.shortTermRentalCode) }}</dd>
           </div>
+          <div v-if="record.source === 'short_term'">
+            <dt>{{ t('invoice.fields.rentalStartDate') }}</dt>
+            <dd>{{ dash(record.rentalStartDate) }}</dd>
+          </div>
+          <div v-if="record.source === 'short_term'">
+            <dt>{{ t('invoice.fields.rentalEndDate') }}</dt>
+            <dd>{{ dash(record.rentalEndDate) }}</dd>
+          </div>
           <div class="detail-span-2">
             <dt>{{ t('invoice.fields.attachment') }}</dt>
             <dd class="path-text">{{ dash(record.attachment) }}</dd>
           </div>
           <div class="detail-span-2">
             <dt>{{ t('invoice.fields.remark') }}</dt>
-            <dd>{{ dash(formatInvoiceRemark(record.remark || record.notes, t)) }}</dd>
+            <dd v-if="remarkLines.length" class="numbered-lines">
+              <div
+                v-for="(line, i) in remarkLines"
+                :key="`remark-${i}`"
+                class="numbered-lines__item"
+              >
+                {{ i + 1 }}. {{ line }}
+              </div>
+            </dd>
+            <dd v-else>—</dd>
           </div>
-          <div v-if="formattedChangeLog" class="detail-span-2">
+          <div v-if="changeLogLines.length" class="detail-span-2">
             <dt>{{ t('invoice.fields.changeLog') }}</dt>
-            <dd class="change-log-text">{{ formattedChangeLog }}</dd>
+            <dd class="numbered-lines">
+              <div
+                v-for="(line, i) in changeLogLines"
+                :key="`clog-${i}`"
+                class="numbered-lines__item"
+              >
+                {{ i + 1 }}. {{ line }}
+              </div>
+            </dd>
           </div>
         </dl>
       </section>
@@ -343,9 +428,16 @@ async function onPrintInvoice() {
 </template>
 
 <style scoped>
-.change-log-text {
-  white-space: pre-line;
+.numbered-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   word-break: break-word;
+}
+
+.numbered-lines__item {
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .fee-list {

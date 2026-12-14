@@ -1179,6 +1179,9 @@ onMounted(() => {
       @open-room="(id) => relationDrawers?.openRoomSide(id)"
       @open-settlement="openSettlement"
       @open-cash-flows="openCashFlowsSide"
+      @open-invoice="(id) => relationDrawers?.openInvoiceSide(id)"
+      @open-receivable="(id) => relationDrawers?.openReceivableSide(id)"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
     />
     <ContractSettlementDetailDrawer
       v-model="settlementDrawer"
@@ -1188,12 +1191,16 @@ onMounted(() => {
       @open-room="(id) => relationDrawers?.openRoomSide(id)"
       @open-receivable="(id) => relationDrawers?.openReceivableSide(id)"
       @open-invoice="(id) => relationDrawers?.openInvoiceSide(id)"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <RelatedCashFlowsDrawer
       v-model="relatedCashFlowsVisible"
       :refund-order-id="relatedListRefund?.id"
       :title-context="relatedListRefund?.refundCode || ''"
       @open-cash-flow="openCashFlowSide"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <CashFlowDetailDrawer
       v-model="cashFlowDrawer"
@@ -1290,7 +1297,12 @@ onMounted(() => {
           </div>
           <ul class="refund-alloc__list">
             <li v-for="row in payAllocPreview" :key="row.key" class="refund-alloc__row">
-              <span class="refund-alloc__code">{{ row.label }}</span>
+              <span class="refund-alloc__code-wrap">
+                <span class="refund-alloc__code">{{ row.label }}</span>
+                <span v-if="row.isDepositOffset" class="refund-alloc__tag is-deposit">
+                  {{ t('refundOrder.allocDepositOffset') }}
+                </span>
+              </span>
               <span class="refund-alloc__parts">
                 <span class="refund-alloc__tag is-due">
                   {{ t('contract.cancelRefundAllocDue', { amount: formatMoney(row.due) }) }}
@@ -1420,6 +1432,13 @@ onMounted(() => {
   background: #fff;
   border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e6e6e6);
 }
+.refund-alloc__code-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
 .refund-alloc__code {
   min-width: 0;
   font-size: 0.84rem;
@@ -1428,6 +1447,10 @@ onMounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.refund-alloc__tag.is-deposit {
+  color: #b45309;
+  background: #fff7ed;
 }
 .refund-alloc__parts {
   display: inline-flex;

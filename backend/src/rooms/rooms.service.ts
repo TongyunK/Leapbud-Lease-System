@@ -49,12 +49,16 @@ import {
   applyShortTermOccupancy,
   buildRoomOccupancy,
   dateInRange,
-  dateOnlyYmd,
+  dateTimeMinute,
   defaultSplitLabels,
+  nowAsUtcWallClock,
   isActiveShortTermInvoiceStatus,
   normalizeLeaseCapability,
+  occupancyDisplayKind,
+  OCCUPANCY_DISPLAY_KIND_SORT_RANK,
   OCCUPYING_CONTRACT_STATUSES,
   resolveRoomLeaseFields,
+  type OccupancyDisplayKind,
   type RoomOccupancyDto,
   type ShortTermOccupancyHit,
 } from '../common/room-lease';
@@ -151,6 +155,27 @@ const OCCUPANCY_SUMMARY_SORT_RANK: Record<OccupancySummary, number> = {
   full: 4,
 };
 
+const OCCUPANCY_DISPLAY_KINDS = [
+  'idle',
+  'short',
+  'signing',
+  'leased',
+  'terminating',
+  'split',
+] as const;
+
+function parseOccupancyKinds(raw?: string[]): OccupancyDisplayKind[] {
+  if (!raw?.length) return [];
+  const set = new Set<string>(OCCUPANCY_DISPLAY_KINDS);
+  return [
+    ...new Set(
+      raw
+        .map((v) => s(v) as OccupancyDisplayKind)
+        .filter((v) => set.has(v)),
+    ),
+  ];
+}
+
 @Injectable()
 export class RoomsService {
   constructor(
@@ -233,8 +258,10 @@ export class RoomsService {
     monthlyRents?: string[];
     dailyRents?: string[];
     hourlyRents?: string[];
-    /** 租用填充态：idle | whole | partial | full（状态列筛选） */
+    /** 租用填充态：idle | whole | partial | full | short（状态列筛选） */
     occupancySummaries?: string[];
+    /** 租用情况列：idle | short | signing | leased | terminating | split */
+    occupancyKinds?: string[];
     roomTypes?: string[];
     sizeRangeIds?: string[];
     windowConfigs?: string[];
@@ -257,34 +284,53 @@ export class RoomsService {
     const page = parsePage(params.page);
     const pageSize = parsePageSize(params.pageSize);
     const occupancySummaries = parseOccupancySummaries(params.occupancySummaries);
+    const occupancyKinds = parseOccupancyKinds(params.occupancyKinds);
     const where = await this.buildListWhere({
       ...params,
-      // 状态列改为按 occupancy.summary 筛选时，不再用 RoomStatus 生命周期过滤
-      status: occupancySummaries.length ? undefined : params.status,
-      statuses: occupancySummaries.length ? undefined : params.statuses,
+      // 状态／租用情况按 occupancy 筛时，不再用 RoomStatus 生命周期过滤
+      status:
+        occupancySummaries.length || occupancyKinds.length ? undefined : params.status,
+      statuses:
+        occupancySummaries.length || occupancyKinds.length ? undefined : params.statuses,
     });
     await this.access.constrain(where, 'room');
     const { skip, take } = paginateArgs(page, pageSize);
     const orderBy = this.buildListOrderBy(params.sortBy, params.sortDir);
     const sortByStatus = s(params.sortBy) === 'status';
+    const sortByOccupancy = s(params.sortBy) === 'occupancy';
 
-    // 按占用填充态筛选/排序时需先算 occupancy，再内存分页
-    if (occupancySummaries.length || sortByStatus) {
+    // 按占用填充态／租用情况筛选/排序时需先算 occupancy，再内存分页
+    if (occupancySummaries.length || occupancyKinds.length || sortByStatus || sortByOccupancy) {
       const rows = await this.prisma.room.findMany({
         where,
         include: roomListInclude,
-        orderBy: sortByStatus ? [{ createdAt: 'desc' }, { roomCode: 'asc' }] : orderBy,
+        orderBy:
+          sortByStatus || sortByOccupancy
+            ? [{ createdAt: 'desc' }, { roomCode: 'asc' }]
+            : orderBy,
       });
       let items = await this.withOccupancy(rows.map(toRoomDto));
       if (occupancySummaries.length) {
         const allow = new Set(occupancySummaries);
         items = items.filter((r) => allow.has(r.occupancy.summary as OccupancySummary));
       }
+      if (occupancyKinds.length) {
+        const allow = new Set(occupancyKinds);
+        items = items.filter((r) => allow.has(occupancyDisplayKind(r.occupancy)));
+      }
       if (sortByStatus) {
         const dir = parseSortDir(params.sortDir) === 'desc' ? -1 : 1;
         items = [...items].sort((a, b) => {
           const ra = OCCUPANCY_SUMMARY_SORT_RANK[a.occupancy.summary as OccupancySummary] ?? 0;
           const rb = OCCUPANCY_SUMMARY_SORT_RANK[b.occupancy.summary as OccupancySummary] ?? 0;
+          if (ra !== rb) return (ra - rb) * dir;
+          return a.roomCode.localeCompare(b.roomCode, 'zh-Hant');
+        });
+      } else if (sortByOccupancy) {
+        const dir = parseSortDir(params.sortDir) === 'desc' ? -1 : 1;
+        items = [...items].sort((a, b) => {
+          const ra = OCCUPANCY_DISPLAY_KIND_SORT_RANK[occupancyDisplayKind(a.occupancy)] ?? 0;
+          const rb = OCCUPANCY_DISPLAY_KIND_SORT_RANK[occupancyDisplayKind(b.occupancy)] ?? 0;
           if (ra !== rb) return (ra - rb) * dir;
           return a.roomCode.localeCompare(b.roomCode, 'zh-Hant');
         });
@@ -324,7 +370,7 @@ export class RoomsService {
   ): Promise<Array<T & { occupancy: RoomOccupancyDto }>> {
     if (!items.length) return [];
     const ids = items.map((r) => r.id);
-    const asOf = dateOnlyYmd(new Date());
+    const asOf = nowAsUtcWallClock();
     const [contracts, shortInvoices] = await Promise.all([
       this.prisma.contract.findMany({
         where: {
@@ -377,8 +423,8 @@ export class RoomsService {
         invoiceCode: inv.invoiceCode || inv.shortTermRentalCode || '',
         shortTermRentalCode: inv.shortTermRentalCode || undefined,
         customerName: inv.customer?.name,
-        rentalStartDate: dateOnlyYmd(inv.rentalStartDate),
-        rentalEndDate: dateOnlyYmd(inv.rentalEndDate),
+        rentalStartDate: dateTimeMinute(inv.rentalStartDate),
+        rentalEndDate: dateTimeMinute(inv.rentalEndDate),
       });
     }
     return items.map((room) => {
@@ -936,12 +982,10 @@ export class RoomsService {
     if (dto.leaseCapability !== undefined) {
       const cap = normalizeLeaseCapability(dto.leaseCapability);
       data.leaseCapability = cap;
-      if (
-        cap === RoomLeaseCapability.whole_only ||
-        cap === RoomLeaseCapability.part_only
-      ) {
+      if (cap === RoomLeaseCapability.whole_only) {
         data.splitLabels = [];
       } else {
+        // flexible / part_only：均须配置份位
         const count =
           dto.splitCount != null && Number.isFinite(Number(dto.splitCount))
             ? Math.max(2, Math.min(12, Math.floor(Number(dto.splitCount))))

@@ -50,7 +50,17 @@ export class ReceivablesController {
   @ApiQuery({ name: 'receivedAmounts', required: false })
   @ApiQuery({ name: 'refundedAmounts', required: false })
   @ApiQuery({ name: 'receivableAmounts', required: false })
+  @ApiQuery({
+    name: 'netReceivedAmounts',
+    required: false,
+    description: '净额（max(0,已收−已退)）筛选，逗号分隔',
+  })
   @ApiQuery({ name: 'createdBys', required: false })
+  @ApiQuery({
+    name: 'collectionStatuses',
+    required: false,
+    description: 'Comma-separated: pending | partial | settled',
+  })
   @ApiQuery({ name: 'sortBy', required: false })
   @ApiQuery({ name: 'sortDir', required: false })
   @ApiQuery({ name: 'invoiceDateFrom', required: false })
@@ -91,7 +101,9 @@ export class ReceivablesController {
     @Query('receivedAmounts') receivedAmounts?: string,
     @Query('refundedAmounts') refundedAmounts?: string,
     @Query('receivableAmounts') receivableAmounts?: string,
+    @Query('netReceivedAmounts') netReceivedAmounts?: string,
     @Query('createdBys') createdBys?: string,
+    @Query('collectionStatuses') collectionStatuses?: string,
     @Query('sortBy') sortBy?: string,
     @Query('sortDir') sortDir?: 'asc' | 'desc',
     @Query('invoiceDateFrom') invoiceDateFrom?: string,
@@ -129,7 +141,9 @@ export class ReceivablesController {
       receivedAmounts: splitCsv(receivedAmounts),
       refundedAmounts: splitCsv(refundedAmounts),
       receivableAmounts: splitCsv(receivableAmounts),
+      netReceivedAmounts: splitCsv(netReceivedAmounts),
       createdBys: splitCsv(createdBys),
+      collectionStatuses: splitCsv(collectionStatuses),
       sortBy,
       sortDir: sortDir === 'desc' ? 'desc' : sortDir === 'asc' ? 'asc' : undefined,
       invoiceDateFrom,

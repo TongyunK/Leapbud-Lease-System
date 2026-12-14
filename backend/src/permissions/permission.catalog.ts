@@ -16,7 +16,9 @@ export type PermissionAction =
   /** 发票页头「WhatsApp 測發」 */
   | 'whatsappTest'
   /** 发票行内「發送」（正式发送） */
-  | 'send';
+  | 'send'
+  /** 合约「變更繳費周期」 */
+  | 'changePaymentCycle';
 
 export type PermissionModuleDef = {
   module: string;
@@ -81,6 +83,7 @@ const ACTION_LABEL: Record<PermissionAction, string> = {
   otherSettings: '其他設置',
   whatsappTest: 'WhatsApp 測發',
   send: '發送',
+  changePaymentCycle: '變更繳費周期',
 };
 
 /** 个别模块动作文案（权限码不变；客户需求：跟进/取消；物理删除用 purge） */
@@ -111,6 +114,9 @@ const ACTION_LABEL_BY_MODULE: Partial<Record<string, Partial<Record<PermissionAc
     whatsappTest: 'WhatsApp 測發',
     send: '發送',
   },
+  contracts: {
+    changePaymentCycle: '變更繳費周期',
+  },
 };
 
 /** 全模块标准动作（不含仅个别模块需要的 purge） */
@@ -128,6 +134,7 @@ const EXTRA_MODULE_ACTIONS: Partial<Record<string, PermissionAction[]>> = {
   users: ['unlock'],
   buildings: ['otherSettings'],
   invoices: ['whatsappTest', 'send'],
+  contracts: ['changePaymentCycle'],
 };
 
 function actionLabel(module: string, action: PermissionAction): string {

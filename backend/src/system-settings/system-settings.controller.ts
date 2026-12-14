@@ -14,6 +14,7 @@ import {
   UpdateBrandingDto,
   UpdateContractExpiringSoonDto,
   UpdateMailSmtpDto,
+  UpdateOpenNotifyChannelsDto,
   UpdateSystemSettingsDto,
   UpdateWhatsappApiDto,
   UpdateWhatsappAutoNotifyDto,
@@ -29,6 +30,20 @@ export class SystemSettingsController {
   @ApiOkResponse({ description: 'Public branding (logo / theme / titles)' })
   getBranding() {
     return this.service.getBranding()
+  }
+
+  /**
+   * 轻量：已开放的通知发送方式（登录即可；联络人／定时任务表单筛选用）
+   * 不含 SMTP 等敏感字段。
+   */
+  @Get('open-notify-channels')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Open notify channels (email / sms / whatsapp)' })
+  async getOpenNotifyChannels() {
+    const channels = await this.service.getOpenNotifyChannels()
+    return { channels }
   }
 
   @Get()
@@ -99,7 +114,7 @@ export class SystemSettingsController {
     return this.service.updateWhatsappApi(dto, actorUserId(user))
   }
 
-  /** WhatsApp 自动通知：场景开关 + 提醒／罰金参数 */
+  /** WhatsApp 自动通知：场景开关 + 提醒／手续费参数 */
   @Put('whatsapp-auto-notify')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
@@ -111,5 +126,19 @@ export class SystemSettingsController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.service.updateWhatsappAutoNotify(dto, actorUserId(user))
+  }
+
+  /** 系统层开放的通知发送方式 */
+  @Put('open-notify-channels')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @RequirePermissions('systemSettings:update')
+  @ApiOkResponse({ description: 'Update which notify channels are open system-wide' })
+  updateOpenNotifyChannels(
+    @Body() dto: UpdateOpenNotifyChannelsDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.updateOpenNotifyChannels(dto, actorUserId(user))
   }
 }

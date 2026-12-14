@@ -48,6 +48,14 @@ export type ContractSettlementItemRecord = {
   invoiceId: string | null
   sortOrder: number
   remark: string
+  /** 关联应收已收金额（作废应收展示） */
+  receivedAmount?: number | null
+  /** 关联应收已退金额 */
+  refundedAmount?: number | null
+  /** 关联应收开票金额 */
+  invoiceAmount?: number | null
+  /** 本结算退款单中该应收的需退／待退合计 */
+  refundDueAmount?: number | null
 }
 
 export type ContractSettlementRecord = {
@@ -72,14 +80,28 @@ export type ContractSettlementRecord = {
   deductionTotal: number
   waiverTotal: number
   additionalTotal: number
+  /** 取消结算：定金余额（扣留＋需退） */
+  bookingDepositBalance?: number
+  /** 取消结算：定金扣留 */
+  bookingDepositForfeited?: number
+  /** 取消结算：定金需退／待退 */
+  bookingDepositRefundDue?: number
+  /** 退租／结算：按金需退（退款单 room_deposit；已扣损坏后的净额） */
+  roomDepositRefundDue?: number
+  /** 合约定金收据 ID */
+  bookingDepositReceiptId?: string | null
+  /** 合约定金收据编号 */
+  bookingDepositReceiptCode?: string
   refundDueTotal: number
   refundedTotal: number
   /** 待退金额（应退 − 已退） */
   refundRemaining: number
   collectDueTotal: number
   collectedTotal: number
-  /** 待收金额（应补 − 已收） */
+  /** 待收金额（应加收 − 加收已收） */
   collectRemaining: number
+  /** 合约待收：租金／电费等非按金未收（排除作废与应加收关联应收） */
+  contractOpenReceivable?: number
   depositRefundId: string | null
   /** 退租类型：expiry=到期，early=提前 */
   terminationKind: string
@@ -94,6 +116,15 @@ export type ContractSettlementRecord = {
   itemCount?: number
   writeoffCount?: number
   refundOrderCount?: number
+  /** 下属退款单摘要（详情直接列出） */
+  refundOrders?: Array<{
+    id: string
+    refundCode: string
+    status: string
+    amount: number
+    paidAmount: number
+    remainingAmount: number
+  }>
   items: ContractSettlementItemRecord[]
   createdBy: string
   updatedBy: string

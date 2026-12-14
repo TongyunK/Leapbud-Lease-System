@@ -26,6 +26,7 @@ import {
   buildRoomOccupancy,
   OCCUPYING_CONTRACT_STATUSES,
 } from '../common/room-lease'
+import { recomputeCustomerStatusFromLatestContract } from '../common/customer-contract-status'
 import {
   formatDateYmd,
   listBillingPeriods,
@@ -40,6 +41,7 @@ import {
   settlementInclude,
   toContractSettlementDto,
 } from './contract-settlement.mapper'
+import { sumContractOpenReceivableBySettlements } from './settlement-collect.sync'
 import { dateOnlyStr, round2 } from './settlement-code.util'
 import { BOOKING_OFFSET_EXCESS_REMARK } from './settlement-item.constants'
 
@@ -644,6 +646,21 @@ export class VacateConductService {
             },
           })
         }
+        // 按金应收备注：已收是否因损坏／超额赔偿而无需退还（详情页可识别）
+        for (const r of unpaidDeposit) {
+          if (!r.id) continue
+          let remark = '退租作廢未交按金，無需退還'
+          if (r.receivedAmount > 0.009) {
+            remark =
+              maxDepositRefund <= 0.009
+                ? '退租已收按金已全額抵扣損壞／賠償，無需退還'
+                : `退租已收按金；損壞扣除後應退 ${maxDepositRefund.toFixed(2)}`
+          }
+          await tx.receivable.update({
+            where: { id: r.id },
+            data: { remark, updatedById: actorId },
+          })
+        }
       }
 
       const afterTerm = await tx.contract.update({
@@ -660,6 +677,11 @@ export class VacateConductService {
         afterTerm.requirementId,
         actorId,
         tx,
+      )
+      await recomputeCustomerStatusFromLatestContract(
+        tx,
+        preview.contract.customerId,
+        actorId,
       )
 
       await this.syncRoomAfterTermination(tx, preview.contract.roomId, actorId)
@@ -821,6 +843,8 @@ export class VacateConductService {
           itemType: ContractSettlementItemType.REFUND_ALLOCATION,
           description: '退租应退按金／定金',
           amount: refundDueTotal,
+          /** 详情展示拆成按金已交＋定金，勿与定金区重复累加 */
+          remark: 'refund_allocation_vacate',
         })
       }
 
@@ -982,9 +1006,21 @@ export class VacateConductService {
       where: { id: result.settlementId },
       include: settlementInclude,
     })
+    const openMap = await sumContractOpenReceivableBySettlements(this.prisma, [
+      {
+        id: row.id,
+        contractId: row.contractId,
+        items: (row.items || []).map((it) => ({
+          itemType: String(it.itemType || ''),
+          receivableId: it.receivableId,
+        })),
+      },
+    ])
 
     return {
-      settlement: toContractSettlementDto(row),
+      settlement: toContractSettlementDto(row, {
+        contractOpenReceivable: openMap.get(row.id)?.openTotal ?? 0,
+      }),
       depositRefundId: result.depositRefundId,
       depositRefundCode: result.depositRefundCode,
       deductionTotal: result.deductionTotal,

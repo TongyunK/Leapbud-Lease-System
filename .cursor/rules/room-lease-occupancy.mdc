@@ -10,22 +10,23 @@ alwaysApply: true
 - 房间 `leaseCapability`：
   - `whole_only`：只能整租（无份位，`splitLabels` 为空）
   - `flexible`：可整可分（需 `splitLabels`，如 `['A','B','C']`，同一房间内分份）
-  - `part_only`：只能分租——**无份位列表**；旧系统用独立后缀房间表示，如 `6SPi09A`、`6SPi09B`
-- 合约 `occupancyMode`：`whole` | `part`；`partLabel`：分租份位（仅 `flexible` 选 part 时）
-- `whole_only` / `part_only`：签约时均按整间占用该房间（`occupancyMode=whole`）
-- 同一房间：要么 1 份整租占用，要么（仅 flexible）各份位最多 1 份占用中合约
+  - `part_only`：只能分租（需 `splitLabels`；签约只能选份位、不可整租）。无份位的旧数据（独立后缀房如 `6SPi09A`）仍按整间占用兼容
+- 合约 `occupancyMode`：`whole` | `part`；`partLabel`：分租份位（`flexible` 选 part，或 `part_only` 已配份位时）
+- `whole_only`：签约按整间占用（`occupancyMode=whole`）
+- `part_only`（已配份位）：签约必须 `occupancyMode=part` + `partLabel`
+- 同一房间：要么 1 份整租占用，要么（flexible / part_only 有份位）各份位最多 1 份占用中合约
 - 房间 `allowShortTerm`：开启后可开**短租发票**（无合约）；短租租期内占房，与占用中合约及其它短租互斥
-- 短租占用真相：`Invoice.source=short_term` 且未取消，且今日落在 `[rentalStartDate, rentalEndDate]`（不另建短租单）
+- 短租占用真相：`Invoice.source=short_term` 且未取消，且当前时刻落在 `[rentalStartDate, rentalEndDate]`（精确到分；不另建短租单）
 
 ## 展示
 
 - **状态列**（占用填充）：`闲置中` / `短租中` / `整租中` / `分租中` / `满租`（对应 `occupancy.summary`：idle/short/whole/partial/full）
-- **租用情况**（`RoomOccupancyChips`）：整间占用显示生命周期四态；短租显示 `短租中`；flexible 分租显示 `分租中`（可点开份位）
-- 新增合约：仅 flexible 可选整租/份位；已占用份位禁用；有未结束短租租期时不可签约占用
+- **租用情况**（`RoomOccupancyChips`）：整间占用显示生命周期四态；短租显示 `短租中`；flexible / part_only 分租显示 `分租中`（可点开份位）
+- 新增合约：flexible 可选整租/份位；part_only（有份位）仅可选份位；已占用份位禁用；有未结束短租租期时不可签约占用
 
 ## 编号
 
-- 合约自动号主体：整租=`roomCode`；flexible 分租=`roomCode+partLabel`（编号已以份位字母结尾则不再重复加）→ `{主体}-{YYYYMMDD}`
+- 合约自动号主体：整租=`roomCode`；分租=`roomCode+partLabel`（编号已以份位字母结尾则不再重复加）→ `{主体}-{YYYYMMDD}`
 - 发票：`{自动编号}-{房间后缀}`，如 `W262925-KT9B03` / `W262925-KT9B03B`
 
 参考：`backend/src/common/room-lease.ts`、`RoomListView`、`ContractListView`、`RoomOccupancyChips.vue`。

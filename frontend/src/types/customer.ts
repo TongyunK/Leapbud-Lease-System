@@ -6,6 +6,8 @@ export interface OccupantContactFields {
   email: string
   fax: string
   address: string
+  /** 通知接收方式：email / sms / whatsapp（可多选） */
+  notifyChannels?: Array<'email' | 'sms' | 'whatsapp'>
   idCardNo: string
   idCardImage: string
   addressProofCopy: string
@@ -82,6 +84,8 @@ export interface OccupantRecord {
   email: string
   fax: string
   address: string
+  /** 通知接收方式：email / sms / whatsapp（可多选） */
+  notifyChannels: Array<'email' | 'sms' | 'whatsapp'>
   idCardNo: string
   idCardImage: string
   addressProofCopy: string

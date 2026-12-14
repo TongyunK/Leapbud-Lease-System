@@ -279,7 +279,6 @@ async function onPrintReceipt(row: ReceiptRecord) {
   printingReceiptId.value = row.id
   try {
     await previewReceiptPdfApi(row.id, { autoPrint: false })
-    ElMessage.success(t('receipt.printReceiptPreviewReady'))
   } catch (e) {
     const msg = e instanceof Error && e.message ? e.message : t('receipt.printReceiptFailed')
     ElMessage.error(msg)
@@ -912,6 +911,13 @@ function kindLabel(kind?: string | null) {
   const k = (kind || 'invoice').trim()
   const key = `receipt.kind.${k}`
   return t(key) === key ? k : t(key)
+}
+
+function receiptAmountRefundedHint(row: ReceiptRecord) {
+  if (row.refundStatus !== 'full' && row.refundStatus !== 'partial') return ''
+  const refunded = Number(row.refundedAmount)
+  const amt = Number.isFinite(refunded) ? refunded : 0
+  return t('receipt.refundedAmountLine', { amount: formatMoney(amt) })
 }
 
 const contractCodeFilterOptions = computed(() =>
@@ -2425,7 +2431,7 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ row.paymentMethod || '—' }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('receipt.fields.amount'), { interactive: true, contentMin: 100 })"
+            :min-width="colW(t('receipt.fields.amount'), { interactive: true, contentMin: 112 })"
             align="right"
             header-align="right"
           >
@@ -2441,7 +2447,23 @@ async function onImportFile(ev: Event) {
                 @update:sort-order="(v) => setSort('amount', v)"
               />
             </template>
-            <template #default="{ row }">{{ moneyOrDash(row.amount) }}</template>
+            <template #default="{ row }">
+              <span
+                class="receipt-amount-cell"
+                :class="{
+                  'is-full': row.refundStatus === 'full',
+                  'is-partial': row.refundStatus === 'partial',
+                }"
+              >
+                <span class="receipt-amount-cell__main">{{ moneyOrDash(row.amount) }}</span>
+                <span
+                  v-if="row.refundStatus === 'full' || row.refundStatus === 'partial'"
+                  class="receipt-amount-cell__refunded"
+                >
+                  {{ receiptAmountRefundedHint(row) }}
+                </span>
+              </span>
+            </template>
           </el-table-column>
           <el-table-column
             :min-width="textColW(t('receipt.fields.remark'), { interactive: true, kind: 'long' })"
@@ -2660,6 +2682,8 @@ async function onImportFile(ev: Event) {
       :receipt-id="relatedListReceipt?.id"
       :title-context="relatedListReceipt?.receiptCode || ''"
       @open-cash-flow="openCashFlowSide"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <CashFlowDetailDrawer
       v-model="cashFlowDrawer"
@@ -3153,6 +3177,32 @@ async function onImportFile(ev: Event) {
 </template>
 
 <style scoped>
+.receipt-amount-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-amount-cell.is-full .receipt-amount-cell__main {
+  color: var(--lb-muted, #8a9690);
+  text-decoration: line-through;
+}
+
+.receipt-amount-cell__refunded {
+  font-size: 12px;
+  font-weight: 650;
+  color: #c45656;
+}
+
+.receipt-amount-cell.is-full .receipt-amount-cell__refunded {
+  color: #909399;
+  text-decoration: none;
+}
+
 .form-hint {
   margin: 6px 0 0;
   font-size: 12px;

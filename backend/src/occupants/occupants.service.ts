@@ -32,6 +32,15 @@ import {
   ensureOpenAffiliation,
   rebindOccupantAffiliation,
 } from '../common/occupant-customer-affiliation';
+import { normalizeWhatsappPhone } from '../common/whatsapp-phone';
+import {
+  defaultOccupantNotifyChannelsForOpen,
+  filterNotifyChannelsAgainstOpen,
+  parseOccupantNotifyChannels,
+  serializeOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '../common/notify-channels';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
 
 function s(v?: string | null) {
   return (v ?? '').trim();
@@ -59,7 +68,34 @@ export class OccupantsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: BuildingAccessService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
+
+  /** 校验通知渠道均已系统开放；返回可写入列表 */
+  private async resolveNotifyChannelsForWrite(
+    raw: unknown | undefined,
+    opts?: { required?: boolean },
+  ): Promise<OccupantNotifyChannel[]> {
+    const open = await this.systemSettings.getOpenNotifyChannels();
+    const requested =
+      raw != null
+        ? parseOccupantNotifyChannels(raw)
+        : defaultOccupantNotifyChannelsForOpen(open);
+    const { channels, closed } = filterNotifyChannelsAgainstOpen(requested, open);
+    if (closed.length) {
+      throw new BadRequestException(
+        `通知接收方式未开放：${closed.join('、')}。请在系统设置中开放后再选用`,
+      );
+    }
+    if (opts?.required !== false && !channels.length) {
+      throw new BadRequestException(
+        open.length
+          ? '请至少选择一种已开放的通知接收方式'
+          : '系统尚未开放任何通知发送方式，请先在系统设置中开放',
+      );
+    }
+    return channels;
+  }
 
   private async resolveCustomer(params: {
     customerId?: string | null;
@@ -247,6 +283,9 @@ export class OccupantsService {
       customerCode: dto.customerCode,
     });
     const actorId = actor || null;
+    const notifyChannels = serializeOccupantNotifyChannels(
+      await this.resolveNotifyChannelsForWrite(dto.notifyChannels),
+    );
 
     const row = await this.prisma.$transaction(async (tx) => {
       const created = await tx.occupant.create({
@@ -255,12 +294,13 @@ export class OccupantsService {
           customerId: customer?.id ?? null,
           customerCode: customer?.customerCode || s(dto.customerCode),
           relatedCustomerName: s(dto.relatedCustomerName) || customer?.name || '',
-          whatsapp: s(dto.whatsapp),
+          whatsapp: normalizeWhatsappPhone(dto.whatsapp),
           mobilePhone: s(dto.mobilePhone),
           contactPhone: s(dto.contactPhone),
           email: s(dto.email),
           fax: s(dto.fax),
           address: s(dto.address),
+          notifyChannels,
           idCardNo: s(dto.idCardNo),
           idCardImage: s(dto.idCardImage),
           addressProofCopy: s(dto.addressProofCopy),
@@ -312,6 +352,12 @@ export class OccupantsService {
     }
 
     const actorId = actor || null;
+    const notifyChannels =
+      dto.notifyChannels !== undefined
+        ? serializeOccupantNotifyChannels(
+            await this.resolveNotifyChannelsForWrite(dto.notifyChannels),
+          )
+        : undefined;
     const row = await this.prisma.$transaction(async (tx) => {
       if (customerChanged) {
         await rebindOccupantAffiliation(tx, {
@@ -329,12 +375,14 @@ export class OccupantsService {
           customerCode:
             dto.customerCode !== undefined ? s(dto.customerCode) || customerCode : customerCode,
           relatedCustomerName,
-          whatsapp: dto.whatsapp !== undefined ? s(dto.whatsapp) : undefined,
+          whatsapp:
+            dto.whatsapp !== undefined ? normalizeWhatsappPhone(dto.whatsapp) : undefined,
           mobilePhone: dto.mobilePhone !== undefined ? s(dto.mobilePhone) : undefined,
           contactPhone: dto.contactPhone !== undefined ? s(dto.contactPhone) : undefined,
           email: dto.email !== undefined ? s(dto.email) : undefined,
           fax: dto.fax !== undefined ? s(dto.fax) : undefined,
           address: dto.address !== undefined ? s(dto.address) : undefined,
+          notifyChannels,
           idCardNo: dto.idCardNo !== undefined ? s(dto.idCardNo) : undefined,
           idCardImage: dto.idCardImage !== undefined ? s(dto.idCardImage) : undefined,
           addressProofCopy:
@@ -397,12 +445,17 @@ export class OccupantsService {
 
     const data: Prisma.OccupantUncheckedUpdateManyInput = {};
     if (dto.name !== undefined) data.name = s(dto.name);
-    if (dto.whatsapp !== undefined) data.whatsapp = s(dto.whatsapp);
+    if (dto.whatsapp !== undefined) data.whatsapp = normalizeWhatsappPhone(dto.whatsapp);
     if (dto.mobilePhone !== undefined) data.mobilePhone = s(dto.mobilePhone);
     if (dto.contactPhone !== undefined) data.contactPhone = s(dto.contactPhone);
     if (dto.email !== undefined) data.email = s(dto.email);
     if (dto.fax !== undefined) data.fax = s(dto.fax);
     if (dto.address !== undefined) data.address = s(dto.address);
+    if (dto.notifyChannels !== undefined) {
+      data.notifyChannels = serializeOccupantNotifyChannels(
+        await this.resolveNotifyChannelsForWrite(dto.notifyChannels),
+      );
+    }
     if (dto.idCardNo !== undefined) data.idCardNo = s(dto.idCardNo);
     if (dto.remark !== undefined) data.remark = s(dto.remark);
 
@@ -559,6 +612,7 @@ export class OccupantsService {
     }
 
     const actorId = actor || null;
+    const openNotifyChannels = await this.systemSettings.getOpenNotifyChannels();
 
     for (const item of items) {
       const name = s(item.name);
@@ -621,6 +675,25 @@ export class OccupantsService {
         }
       }
 
+      const requestedChannels =
+        item.notifyChannels != null
+          ? parseOccupantNotifyChannels(item.notifyChannels)
+          : defaultOccupantNotifyChannelsForOpen(openNotifyChannels);
+      const { channels: notifyList, closed: closedChannels } =
+        filterNotifyChannelsAgainstOpen(requestedChannels, openNotifyChannels);
+      if (closedChannels.length || !notifyList.length) {
+        skipped += 1;
+        pushImportIssue(
+          issues,
+          'skipped',
+          closedChannels.length
+            ? `通知接收方式未开放：${closedChannels.join('、')}`
+            : '系统尚未开放任何通知发送方式或未选择有效渠道',
+          issueKeys,
+        );
+        continue;
+      }
+
       try {
         await this.prisma.$transaction(async (tx) => {
           const created = await tx.occupant.create({
@@ -629,12 +702,13 @@ export class OccupantsService {
               customerId: customer?.id ?? null,
               customerCode: customer?.customerCode || customerCode,
               relatedCustomerName: relatedCustomerName || customer?.name || '',
-              whatsapp: s(item.whatsapp),
+              whatsapp: normalizeWhatsappPhone(item.whatsapp),
               mobilePhone,
               contactPhone: s(item.contactPhone),
               email: s(item.email),
               fax: s(item.fax),
               address: s(item.address),
+              notifyChannels: serializeOccupantNotifyChannels(notifyList),
               idCardNo,
               idCardImage: s(item.idCardImage),
               addressProofCopy: s(item.addressProofCopy),

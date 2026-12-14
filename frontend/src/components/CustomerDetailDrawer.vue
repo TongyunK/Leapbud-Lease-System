@@ -8,6 +8,7 @@ import {
 } from '@/api/customers'
 import { useIsMobile } from '@/composables/useMediaQuery'
 import { formatDateTime } from '@/utils/format'
+import { formatWhatsappPhoneDisplay } from '@/utils/whatsappPhone'
 import AuditDetailSection from '@/components/AuditDetailSection.vue'
 import AttachmentLink from '@/components/AttachmentLink.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
@@ -373,7 +374,13 @@ function emitIfCount(
           </div>
           <div>
             <dt>{{ t('occupant.fields.whatsapp') }}</dt>
-            <dd>{{ dash(primary?.whatsapp) }}</dd>
+            <dd>
+              {{
+                dash(
+                  formatWhatsappPhoneDisplay(primary?.whatsapp) || primary?.whatsapp,
+                )
+              }}
+            </dd>
           </div>
           <div>
             <dt>{{ t('occupant.fields.contactPhone') }}</dt>

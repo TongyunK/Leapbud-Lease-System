@@ -26,7 +26,10 @@ import {
   stringFieldInOrEmpty,
 } from '../common/column-filter'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
-import { allocateRefundOrderPayoutToReceivables } from '../receipts/receivable-received.sync'
+import {
+  allocateRefundOrderPayoutToReceivables,
+  bookingDepositShareOfRefundPay,
+} from '../receipts/receivable-received.sync'
 import { BookingDepositService } from '../receipts/booking-deposit.service'
 import { RefundOrdersService } from './refund-orders.service'
 import { ContractSettlementsService } from './contract-settlements.service'
@@ -157,7 +160,20 @@ const include = {
     },
   },
   handlerUser: { select: { id: true, account: true, displayName: true } },
-  items: { orderBy: { sortOrder: 'asc' as const } },
+  items: {
+    orderBy: { sortOrder: 'asc' as const },
+    include: {
+      receivable: {
+        select: {
+          id: true,
+          receivableCode: true,
+          invoiceId: true,
+          invoice: { select: { id: true, invoiceCode: true } },
+        },
+      },
+      receipt: { select: { id: true, receiptCode: true } },
+    },
+  },
   attachments: { orderBy: { sortOrder: 'asc' as const } },
   _count: { select: { items: true, attachments: true, cashFlows: true } },
   ...auditUserInclude,
@@ -256,7 +272,11 @@ export class RefundOrdersQueryService {
         description: it.description,
         amount: num(it.amount),
         receivableId: it.receivableId,
+        receivableCode: it.receivable?.receivableCode ?? '',
+        invoiceId: it.receivable?.invoiceId || it.receivable?.invoice?.id || null,
+        invoiceCode: it.receivable?.invoice?.invoiceCode ?? '',
         receiptId: it.receiptId,
+        receiptCode: it.receipt?.receiptCode ?? '',
         settlementItemId: it.settlementItemId,
         sortOrder: it.sortOrder,
         remark: it.remark ?? '',
@@ -732,14 +752,40 @@ export class RefundOrdersQueryService {
       remark: dto.remark,
     })
 
-    // 本次打款按明细 FIFO 回写应收「已退」（发票现金／按金）
-    if (pay > 0.009) {
-      await allocateRefundOrderPayoutToReceivables(this.prisma, {
-        contractId: existing.contractId,
-        items: existing.items || [],
-        paidBefore,
-        payAmount: pay,
-      })
+    // 打款已落库后，后续应收／定金同步失败也必须先回写结算已退，避免「单已 paid、结算仍待退」
+    let postError: unknown
+    try {
+      // 本次打款按明细 FIFO 回写应收「已退」（发票现金／按金）
+      if (pay > 0.009) {
+        await allocateRefundOrderPayoutToReceivables(this.prisma, {
+          contractId: existing.contractId || null,
+          items: existing.items || [],
+          paidBefore,
+          payAmount: pay,
+        })
+      }
+
+      // 取消结算等无按金退还档：按已打退款单对账补记定金「已退」
+      // 勿直接 refund()——其内部 getAccount 会先 reconcile，再打一笔导致余额不足失败
+      if (!existing.depositRefundId && pay > 0.009 && existing.contractId) {
+        const bookingPay = bookingDepositShareOfRefundPay(
+          existing.items || [],
+          paidBefore,
+          pay,
+        )
+        if (bookingPay > 0.009) {
+          await this.bookingDeposit.reconcileSettlementBookingRefunds(
+            existing.contractId,
+            actorId,
+          )
+        }
+      }
+      // 发票退款中的定金抵扣份额：冲 apply + 记已退還
+      if (pay > 0.009) {
+        await this.bookingDeposit.syncRefundOrderDepositOffsets(id, actorId)
+      }
+    } catch (e) {
+      postError = e
     }
 
     if (existing.settlementId) {
@@ -752,6 +798,7 @@ export class RefundOrdersQueryService {
         actorId,
       )
     }
+    if (postError) throw postError
     return this.findOne(id)
   }
 

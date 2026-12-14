@@ -775,7 +775,17 @@ onMounted(() => {
                 @update:sort-order="(v) => setSort('amount', v)"
               />
             </template>
-            <template #default="{ row }">{{ moneyOrDash(row.amount) }}</template>
+            <template #default="{ row }">
+              <span
+                class="cf-amount"
+                :class="{
+                  'is-in': row.direction === 'in',
+                  'is-out': row.direction === 'out',
+                }"
+              >
+                {{ moneyOrDash(row.amount) }}
+              </span>
+            </template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('cashFlow.fields.flowDate'), { interactive: true, contentMin: 110 })"
@@ -1075,6 +1085,9 @@ onMounted(() => {
       @open-room="(id) => relationDrawers?.openRoomSide(id)"
       @open-settlement="openSettlementSide"
       @open-cash-flows="openCashFlowsFromRefund"
+      @open-invoice="(id) => relationDrawers?.openInvoiceSide(id)"
+      @open-receivable="(id) => relationDrawers?.openReceivableSide(id)"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
     />
     <RelatedCashFlowsDrawer
       v-model="relatedCashFlowsVisible"
@@ -1082,6 +1095,8 @@ onMounted(() => {
       :title-context="refundOrderRecord?.refundCode || ''"
       desktop-direction="ltr"
       @open-cash-flow="openCashFlowFromRelated"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => openRefundOrderById(id)"
     />
     <ContractSettlementDetailDrawer
       v-model="settlementDrawer"
@@ -1091,6 +1106,8 @@ onMounted(() => {
       @open-room="(id) => relationDrawers?.openRoomSide(id)"
       @open-receivable="(id) => relationDrawers?.openReceivableSide(id)"
       @open-invoice="(id) => relationDrawers?.openInvoiceSide(id)"
+      @open-receipt="(id) => relationDrawers?.openReceiptSide(id)"
+      @open-refund-order="(id) => relationDrawers?.openRefundOrderSide(id)"
     />
     <RelatedEntityDrawers ref="relationDrawers" />
 
@@ -1127,5 +1144,18 @@ onMounted(() => {
 <style scoped>
 .room-io-file {
   display: none;
+}
+
+.cf-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.cf-amount.is-in {
+  color: #15803d;
+}
+
+.cf-amount.is-out {
+  color: var(--lb-danger, #c0392b);
 }
 </style>

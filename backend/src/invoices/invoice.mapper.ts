@@ -9,6 +9,7 @@ import type {
 } from '@prisma/client'
 import { Prisma } from '@prisma/client'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
+import { collectionStatusFromReceivableRows } from '../common/collection-status'
 
 function iso(d: Date) {
   return d.toISOString()
@@ -20,6 +21,16 @@ function dateOnly(d: Date | null | undefined): string {
   const m = String(d.getUTCMonth() + 1).padStart(2, '0')
   const day = String(d.getUTCDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+function dateTimeMinute(d: Date | null | undefined): string {
+  if (!d) return ''
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  const hh = String(d.getUTCHours()).padStart(2, '0')
+  const mm = String(d.getUTCMinutes()).padStart(2, '0')
+  return `${y}-${m}-${day} ${hh}:${mm}`
 }
 
 function decimalToNumber(value: Prisma.Decimal | number | null | undefined): number | null {
@@ -51,8 +62,30 @@ export type InvoiceWithRelations = Invoice & {
   referredByCustomer?: Pick<Customer, 'id' | 'customerCode' | 'name'> | null
   salesManagerUser?: SalesManagerLite | null
   serviceDetails?: InvoiceServiceDetailRow[]
+  receivables?: Array<{
+    receivableAmount: Prisma.Decimal | number | null
+    receivedAmount: Prisma.Decimal | number | null
+    refundedAmount?: Prisma.Decimal | number | null
+  }>
   createdByUser?: AuditUserRef | null
   updatedByUser?: AuditUserRef | null
+}
+
+function refundableNetFromReceivables(
+  rows: Array<{
+    receivedAmount?: Prisma.Decimal | number | null
+    refundedAmount?: Prisma.Decimal | number | null
+  }>,
+): number {
+  let net = 0
+  for (const r of rows) {
+    const received = Number(r.receivedAmount ?? 0)
+    const refunded = Number(r.refundedAmount ?? 0)
+    if (!Number.isFinite(received) && !Number.isFinite(refunded)) continue
+    const cap = Math.max(0, (Number.isFinite(received) ? received : 0) - (Number.isFinite(refunded) ? refunded : 0))
+    net += Math.round(cap * 100) / 100
+  }
+  return Math.round(net * 100) / 100
 }
 
 export const invoiceInclude = {
@@ -62,6 +95,13 @@ export const invoiceInclude = {
       receipts: true,
       receiptAllocations: true,
       serviceDetails: true,
+    },
+  },
+  receivables: {
+    select: {
+      receivableAmount: true,
+      receivedAmount: true,
+      refundedAmount: true,
     },
   },
   contract: { select: { id: true, contractCode: true } },
@@ -134,6 +174,16 @@ export function toInvoiceDto(row: InvoiceWithRelations) {
     description: row.description,
     amount: decimalToNumber(row.amount),
     status: row.status,
+    collectionStatus: collectionStatusFromReceivableRows(
+      (row.receivables ?? []).map((r) => ({
+        receivableAmount: decimalToNumber(r.receivableAmount),
+        receivedAmount: decimalToNumber(r.receivedAmount),
+        refundedAmount: decimalToNumber(r.refundedAmount),
+      })),
+      decimalToNumber(row.amount),
+    ),
+    /** 可退净挂账：Σ max(0, 已收 − 已退) */
+    refundableNet: refundableNetFromReceivables(row.receivables ?? []),
     invoiceDate: dateOnly(row.invoiceDate),
     paymentDueDate: dateOnly(row.paymentDueDate),
     salesManagerId: row.salesManagerId,
@@ -144,8 +194,8 @@ export function toInvoiceDto(row: InvoiceWithRelations) {
     notes: row.notes,
     whatsappNumber: row.whatsappNumber,
     shortTermRentalCode: row.shortTermRentalCode,
-    rentalStartDate: dateOnly(row.rentalStartDate),
-    rentalEndDate: dateOnly(row.rentalEndDate),
+    rentalStartDate: dateTimeMinute(row.rentalStartDate),
+    rentalEndDate: dateTimeMinute(row.rentalEndDate),
     rentalDurationText: row.rentalDurationText || '',
     referredByCustomerId: row.referredByCustomerId,
     referredByCustomerCode: row.referredByCustomer?.customerCode ?? '',

@@ -177,10 +177,17 @@ onBeforeUnmount(() => {
       </button>
     </div>
   </div>
-  <el-empty v-else :description="t('room.noImages')" :image-size="64" />
+  <p v-else class="room-image-gallery__empty">-</p>
 </template>
 
 <style scoped>
+.room-image-gallery__empty {
+  margin: 0;
+  color: var(--lb-muted, #666);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
 .room-image-gallery__frame {
   position: relative;
 }

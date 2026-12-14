@@ -2,6 +2,7 @@
 
 export type ScheduledJobResultPart =
   | { k: 'rentCreated'; n: number }
+  | { k: 'rentCreateFailed'; n: number }
   | { k: 'rentBlockedSigning'; n: number }
   | { k: 'monthlyWa'; n: number }
   | { k: 'waFailed'; n: number }
@@ -97,6 +98,8 @@ export function formatScheduledJobResultChips(
       switch (part.k) {
         case 'rentCreated':
           return { text: t('scheduledJob.result.rentCreated', { n: part.n }) }
+        case 'rentCreateFailed':
+          return { text: t('scheduledJob.result.rentCreateFailed', { n: part.n }), fail: true }
         case 'rentBlockedSigning':
           return { text: t('scheduledJob.result.rentBlockedSigning', { n: part.n }) }
         case 'monthlyWa':

@@ -76,6 +76,11 @@ export type ReceiptAllocationRow = {
     | null
 }
 
+export type ReceiptRefundItemLite = {
+  amount: Prisma.Decimal | number
+  refundOrder?: { status: string } | null
+}
+
 export type ReceiptWithRelations = Receipt & {
   customer?: Pick<Customer, 'id' | 'customerCode' | 'name'> | null
   contract?: Pick<Contract, 'id' | 'contractCode'> | null
@@ -83,6 +88,8 @@ export type ReceiptWithRelations = Receipt & {
   receivable?: Pick<Receivable, 'id' | 'receivableCode'> | null
   allocations?: ReceiptAllocationRow[]
   attachments?: ReceiptAttachmentRow[]
+  /** 关联退款明细（只读派生已退状态） */
+  refundItems?: ReceiptRefundItemLite[]
   createdByUser?: AuditUserRef | null
   updatedByUser?: AuditUserRef | null
   _count?: { cashFlows: number }
@@ -99,6 +106,29 @@ export const receiptAllocationInclude = {
   },
 } as const
 
+function refundedAmountFromItems(items: ReceiptRefundItemLite[] | undefined): number {
+  let sum = 0
+  for (const it of items || []) {
+    const st = String(it.refundOrder?.status || '').trim()
+    if (st === 'cancelled') continue
+    const n = Number(it.amount?.toString?.() ?? it.amount ?? 0)
+    if (!Number.isFinite(n) || n <= 0) continue
+    sum += Math.round(n * 100) / 100
+  }
+  return Math.round(sum * 100) / 100
+}
+
+function receiptRefundStatus(
+  amount: number | null | undefined,
+  refunded: number,
+): 'none' | 'partial' | 'full' {
+  if (refunded <= 0.009) return 'none'
+  const due = Math.round(Math.max(0, Number(amount) || 0) * 100) / 100
+  if (due <= 0.009) return refunded > 0.009 ? 'full' : 'none'
+  if (refunded + 0.009 >= due) return 'full'
+  return 'partial'
+}
+
 /** 勿整体 as const：allocations.orderBy 需可变数组以兼容 Prisma Include */
 export const receiptInclude: Prisma.ReceiptInclude = {
   customer: { select: { id: true, customerCode: true, name: true } },
@@ -110,6 +140,12 @@ export const receiptInclude: Prisma.ReceiptInclude = {
     include: receiptAllocationInclude,
   },
   attachments: { orderBy: { sortOrder: 'asc' } },
+  refundItems: {
+    select: {
+      amount: true,
+      refundOrder: { select: { status: true } },
+    },
+  },
   _count: { select: { cashFlows: true } },
   ...auditUserInclude,
 }
@@ -148,6 +184,8 @@ export function toReceiptDto(row: ReceiptWithRelations) {
   const receivableCodeFromAlloc = joinUniqueCodes(allocations.map((a) => a.receivableCode))
   const headerInvoiceCode = row.invoice?.invoiceCode ?? ''
   const headerReceivableCode = row.receivable?.receivableCode ?? ''
+  const amount = decimalToNumber(row.amount)
+  const refundedAmount = refundedAmountFromItems(row.refundItems)
   return {
     id: row.id,
     receiptCode: row.receiptCode,
@@ -163,7 +201,11 @@ export function toReceiptDto(row: ReceiptWithRelations) {
     receivableCode: receivableCodeFromAlloc || headerReceivableCode,
     paymentDate: dateOnly(row.paymentDate),
     paymentMethod: row.paymentMethod,
-    amount: decimalToNumber(row.amount),
+    amount,
+    /** 关联未取消退款明细合计（只读派生） */
+    refundedAmount,
+    /** none=无退；partial=部分退；full=已全额退 */
+    refundStatus: receiptRefundStatus(amount, refundedAmount),
     remark: row.remark,
     allocations,
     attachments: (row.attachments ?? []).map(toReceiptAttachmentDto),

@@ -21,7 +21,7 @@ enum RoomLeaseCapability {
   whole_only
   /// 可整租或按房内份位分租（A/B/C）
   flexible
-  /// 只能分租：无房内份位；旧系统用独立后缀房间（如 6SPi09A / 6SPi09B）
+  /// 只能分租：须配置房内份位（A/B/C…），签约不可整租；无份位的旧独立后缀房仍按整间占用兼容
   part_only
 }
 
@@ -913,9 +913,9 @@ model Room {
   updatedByUser   User?      @relation("RoomUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   /// 分租标记（兼容旧字段；固定份位字母或摘要）
   subleaseMark    String?    @map("sublease_mark")
-  /// 租赁能力：whole_only=只能整租；flexible=可整可分（房内份位）；part_only=只能分租（独立后缀房，无份位列表）
+  /// 租赁能力：whole_only=只能整租；flexible=可整可分（房内份位）；part_only=只能分租（须配置房内份位）
   leaseCapability RoomLeaseCapability @default(flexible) @map("lease_capability")
-  /// 可分租份位标签（如 A、B、C）；仅 flexible；whole_only / part_only 为空
+  /// 可分租份位标签（如 A、B、C）；flexible / part_only 使用；whole_only 为空
   splitLabels     String[]   @default([]) @map("split_labels")
   /// 是否允许短租开票（无合约；开启后可选入短租发票）
   allowShortTerm  Boolean    @default(false) @map("allow_short_term")
@@ -1575,7 +1575,7 @@ model Invoice {
   roomId                String                 @map("room_id")
   /// 所属房间
   room                  Room                   @relation("InvoiceBelongsToRoom", fields: [roomId], references: [id], onDelete: Restrict)
-  /// 发票类型（會議室短租 / Deposit / Others / 1, Charging Period；存储英文，短租除外）
+  /// 发票类型（會議室短租 / Deposit / Others / 1, Charging Period / Electricity / Air Conditioning / Management Fee / Fine / Handling Fee；存储英文，短租除外）
   invoiceType           String                 @default("") @map("invoice_type")
   /// 产生方式：manual=用户手动；auto=系统自动（按金／租金等由 invoiceType 区分）
   billingKind           String                 @default("manual") @map("billing_kind")
@@ -1607,13 +1607,13 @@ model Invoice {
   receiptAllocations    ReceiptAllocation[]    @relation("ReceiptAllocationBelongsToInvoice")
   /// 关联结算明细行
   settlementItems       ContractSettlementItem[] @relation("ContractSettlementItemBelongsToInvoice")
-  /// 超时手续费来源发票 ID（本票为某张账单的逾期罰金时填写）
+  /// 逾期手续费来源发票 ID（本票为某张账单的逾期手续费时填写）
   lateFeeSourceInvoiceId String? @map("late_fee_source_invoice_id")
-  /// 超时手续费来源发票
+  /// 逾期手续费来源发票
   lateFeeSourceInvoice   Invoice?  @relation("InvoiceLateFeeSource", fields: [lateFeeSourceInvoiceId], references: [id], onDelete: Restrict)
-  /// 本票衍生的超时手续费发票
+  /// 本票衍生的逾期手续费发票
   lateFeeInvoices        Invoice[] @relation("InvoiceLateFeeSource")
-  /// 超时手续费对应迟交天数 n（金额一般为 n × 基数）
+  /// 逾期手续费对应迟交天数 n（金额一般为 n × 基数）
   lateFeeDays            Int?      @map("late_fee_days")
   /// 应收帐引用（文本占位，兼容旧导入）
   relatedReceivableRef  String                 @default("") @map("related_receivable_ref")
@@ -1627,10 +1627,10 @@ model Invoice {
   whatsappNumber        String                 @default("") @map("whatsapp_number")
   /// 短租编号（短租发票自动生成；可与 invoiceCode 相同）
   shortTermRentalCode   String                 @default("") @map("short_term_rental_code")
-  /// 短租：租赁开始日期
-  rentalStartDate       DateTime?              @map("rental_start_date") @db.Date
-  /// 短租：租赁结束日期
-  rentalEndDate         DateTime?              @map("rental_end_date") @db.Date
+  /// 短租：租赁开始时间（精确到分）
+  rentalStartDate       DateTime?              @map("rental_start_date")
+  /// 短租：租赁结束时间（精确到分）
+  rentalEndDate         DateTime?              @map("rental_end_date")
   /// 短租：描述租赁时长（文本）
   rentalDurationText    String                 @default("") @map("rental_duration_text")
   /// 短租：经此客户介绍（介绍人客户 ID）
@@ -2046,6 +2046,8 @@ model Occupant {
   fax                 String    @default("")
   /// 通讯地址
   address             String    @default("")
+  /// 通知接收方式（逗号分隔：email / sms / whatsapp；空=旧数据不限制，沿用任务渠道）
+  notifyChannels      String    @default("") @map("notify_channels")
   /// 身份证号码
   idCardNo            String    @default("") @map("id_card_no")
   /// 身份证图片路径
@@ -2799,10 +2801,10 @@ model RefundOrder {
   refundCode       String            @unique @map("refund_code")
   /// 状态：pending=待打款，partial=部分打款，paid=已打款，cancelled=已取消
   status           RefundOrderStatus @default(pending)
-  /// 所属合约 ID
-  contractId       String            @map("contract_id")
+  /// 所属合约 ID（可空；短租发票退款等无合约场景）
+  contractId       String?           @map("contract_id")
   /// 所属合约
-  contract         Contract          @relation("RefundOrderBelongsToContract", fields: [contractId], references: [id], onDelete: Restrict)
+  contract         Contract?         @relation("RefundOrderBelongsToContract", fields: [contractId], references: [id], onDelete: SetNull)
   /// 所属客户 ID
   customerId       String            @map("customer_id")
   /// 所属客户

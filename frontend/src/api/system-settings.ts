@@ -46,3 +46,19 @@ export function updateWhatsappAutoNotifyApi(payload: import('@/types/system-sett
     silentError: true,
   })
 }
+
+/** 轻量：已开放通知渠道（登录即可；表单筛选用） */
+export function fetchOpenNotifyChannelsApi() {
+  return request.get<{ channels: Array<'email' | 'sms' | 'whatsapp'> }>(
+    '/system-settings/open-notify-channels',
+    { silentError: true },
+  )
+}
+
+export function updateOpenNotifyChannelsApi(payload: {
+  channels: Array<'email' | 'sms' | 'whatsapp'>
+}) {
+  return request.put<SystemSettings>('/system-settings/open-notify-channels', payload, {
+    silentError: true,
+  })
+}

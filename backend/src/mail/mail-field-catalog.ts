@@ -135,7 +135,7 @@ const REMINDER_FIELDS: MailFieldDef[] = [
   },
   {
     key: 'lateFeeBaseAmount',
-    labelZh: '罰金基數（元／天）',
+    labelZh: '手續費基數（元／天）',
     labelEn: 'Late fee base amount (per day)',
     domain: 'reminder',
     note: '取自自動任務「逾期手續費」基數；模板寫 ${lateFeeBaseAmount}/天',

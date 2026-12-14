@@ -37,6 +37,16 @@ import {
   rebindOccupantAffiliation,
 } from '../common/occupant-customer-affiliation';
 import { OCCUPYING_CONTRACT_STATUSES } from '../common/room-lease';
+import { syncCustomerStatusesFromLatestContracts } from '../common/customer-contract-status';
+import {
+  defaultOccupantNotifyChannelsForOpen,
+  filterNotifyChannelsAgainstOpen,
+  parseOccupantNotifyChannels,
+  serializeOccupantNotifyChannels,
+  type OccupantNotifyChannel,
+} from '../common/notify-channels';
+import { SystemSettingsService } from '../system-settings/system-settings.service';
+import { normalizeWhatsappPhone } from '../common/whatsapp-phone';
 
 function s(v?: string | null) {
   return (v ?? '').trim();
@@ -50,6 +60,7 @@ type OccupantContact = {
   email: string;
   fax: string;
   address: string;
+  notifyChannels: OccupantNotifyChannel[];
   idCardNo: string;
   idCardImage: string;
   addressProofCopy: string;
@@ -62,7 +73,28 @@ export class CustomersService {
     private readonly prisma: PrismaService,
     private readonly numberingRules: NumberingRulesService,
     private readonly access: BuildingAccessService,
+    private readonly systemSettings: SystemSettingsService,
   ) {}
+
+  private async normalizeOccupantNotifyChannels(
+    requested: OccupantNotifyChannel[],
+  ): Promise<OccupantNotifyChannel[]> {
+    const open = await this.systemSettings.getOpenNotifyChannels();
+    const { channels, closed } = filterNotifyChannelsAgainstOpen(requested, open);
+    if (closed.length) {
+      throw new BadRequestException(
+        `通知接收方式未开放：${closed.join('、')}。请在系统设置中开放后再选用`,
+      );
+    }
+    if (!channels.length) {
+      throw new BadRequestException(
+        open.length
+          ? '请至少选择一种已开放的通知接收方式'
+          : '系统尚未开放任何通知发送方式，请先在系统设置中开放',
+      );
+    }
+    return channels;
+  }
 
   private async assertBuilding(buildingId: string | null | undefined) {
     const id = s(buildingId);
@@ -91,18 +123,27 @@ export class CustomersService {
     return id;
   }
 
-  private occupantFromNested(dto?: NestedOccupantDto | null): OccupantContact | null {
+  private async occupantFromNested(
+    dto?: NestedOccupantDto | null,
+  ): Promise<OccupantContact | null> {
     if (!dto) return null;
     const name = s(dto.name);
     if (!name) return null;
+    const open = await this.systemSettings.getOpenNotifyChannels();
+    const requested =
+      dto.notifyChannels != null
+        ? parseOccupantNotifyChannels(dto.notifyChannels)
+        : defaultOccupantNotifyChannelsForOpen(open);
+    const notifyChannels = await this.normalizeOccupantNotifyChannels(requested);
     return {
       name,
-      whatsapp: s(dto.whatsapp),
+      whatsapp: normalizeWhatsappPhone(dto.whatsapp),
       mobilePhone: s(dto.mobilePhone),
       contactPhone: s(dto.contactPhone),
       email: s(dto.email),
       fax: s(dto.fax),
       address: s(dto.address),
+      notifyChannels,
       idCardNo: s(dto.idCardNo),
       idCardImage: s(dto.idCardImage),
       addressProofCopy: s(dto.addressProofCopy),
@@ -118,6 +159,7 @@ export class CustomersService {
     email: string;
     fax: string;
     address: string;
+    notifyChannels?: string | null;
     idCardNo: string;
     idCardImage: string;
     addressProofCopy: string;
@@ -131,6 +173,7 @@ export class CustomersService {
       email: row.email,
       fax: row.fax,
       address: row.address,
+      notifyChannels: parseOccupantNotifyChannels(row.notifyChannels),
       idCardNo: row.idCardNo,
       idCardImage: row.idCardImage,
       addressProofCopy: row.addressProofCopy,
@@ -169,8 +212,17 @@ export class CustomersService {
       }),
     ]);
 
+    // 列表懒同步：有合约的客户 status 跟随最新一份合约（纠偏历史数据）
+    const statusUpdates = await syncCustomerStatusesFromLatestContracts(
+      this.prisma,
+      rows.map((r) => r.id),
+    );
     const items = await this.attachLeaseSummaries(
-      rows.map((row) => toCustomerDto(row)),
+      rows.map((row) => {
+        const dto = toCustomerDto(row);
+        const synced = statusUpdates.get(row.id);
+        return synced ? { ...dto, status: synced } : dto;
+      }),
       { includePast: false },
     );
     return {
@@ -384,9 +436,15 @@ export class CustomersService {
     });
     if (!row) throw new NotFoundException(`Customer ${id} not found`);
     await this.access.assertCustomerId(row.id);
-    const [dto] = await this.attachLeaseSummaries([toCustomerDto(row)], {
-      includePast: false,
-    });
+    const statusUpdates = await syncCustomerStatusesFromLatestContracts(this.prisma, [
+      row.id,
+    ]);
+    const base = toCustomerDto(row);
+    const synced = statusUpdates.get(row.id);
+    const [dto] = await this.attachLeaseSummaries(
+      [synced ? { ...base, status: synced } : base],
+      { includePast: false },
+    );
     return dto;
   }
 
@@ -427,7 +485,7 @@ export class CustomersService {
     const customerCode = s(dto.customerCode) || (await this.nextCustomerCode());
 
     const linkOccupantId = s(dto.linkOccupantId);
-    let nestedOcc = this.occupantFromNested(dto.occupant);
+    let nestedOcc = await this.occupantFromNested(dto.occupant);
     const buildingId = await this.assertBuilding(dto.buildingId);
     const agreementTemplateId = await this.assertAgreementTemplate(dto.agreementTemplateId);
     const accountManagerId = await this.assertAccountManager(dto.accountManagerId);
@@ -485,6 +543,7 @@ export class CustomersService {
               email: nestedOcc.email,
               fax: nestedOcc.fax,
               address: nestedOcc.address,
+              notifyChannels: serializeOccupantNotifyChannels(nestedOcc.notifyChannels),
               idCardNo: nestedOcc.idCardNo,
               idCardImage: nestedOcc.idCardImage,
               addressProofCopy: nestedOcc.addressProofCopy,
@@ -506,6 +565,7 @@ export class CustomersService {
               email: nestedOcc.email,
               fax: nestedOcc.fax,
               address: nestedOcc.address,
+              notifyChannels: serializeOccupantNotifyChannels(nestedOcc.notifyChannels),
               idCardNo: nestedOcc.idCardNo,
               idCardImage: nestedOcc.idCardImage,
               addressProofCopy: nestedOcc.addressProofCopy,
@@ -563,7 +623,7 @@ export class CustomersService {
     }
 
     const actorId = actor || null;
-    const nestedOcc = this.occupantFromNested(dto.occupant);
+    const nestedOcc = await this.occupantFromNested(dto.occupant);
     const linkOccupantId = s(dto.linkOccupantId);
     const explicitPrimaryId =
       dto.primaryOccupantId === null ? null : s(dto.primaryOccupantId) || undefined;
@@ -632,6 +692,7 @@ export class CustomersService {
                 email: nestedOcc.email,
                 fax: nestedOcc.fax,
                 address: nestedOcc.address,
+                notifyChannels: serializeOccupantNotifyChannels(nestedOcc.notifyChannels),
                 idCardNo: nestedOcc.idCardNo,
                 idCardImage: nestedOcc.idCardImage,
                 addressProofCopy: nestedOcc.addressProofCopy,
@@ -655,6 +716,7 @@ export class CustomersService {
                 email: nestedOcc.email,
                 fax: nestedOcc.fax,
                 address: nestedOcc.address,
+                notifyChannels: serializeOccupantNotifyChannels(nestedOcc.notifyChannels),
                 idCardNo: nestedOcc.idCardNo,
                 idCardImage: nestedOcc.idCardImage,
                 addressProofCopy: nestedOcc.addressProofCopy,

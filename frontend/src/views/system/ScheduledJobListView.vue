@@ -45,6 +45,8 @@ import {
   yearlyToMmDd,
   type ScheduledJobRecurrenceConfig,
 } from '@/utils/scheduledJobRecurrence'
+import { useOpenNotifyChannels } from '@/composables/useOpenNotifyChannels'
+import type { OccupantNotifyChannel } from '@/constants/notifyChannels'
 
 const HANDLER_RENT_INVOICE_DUE = 'rent_invoice_due'
 const HANDLER_WHATSAPP_PAYMENT_REMINDER = 'whatsapp_payment_reminder'
@@ -77,6 +79,7 @@ const perms = useResourcePermissions('scheduledJobs')
 const isMobile = useIsMobile()
 const { colW, textColW, codeColW, statusColW, datetimeColWidth, tableLayoutKey } =
   useTableColWidth()
+const { openNotifyChannels, isChannelOpen } = useOpenNotifyChannels()
 
 const loading = ref(false)
 const keyword = ref('')
@@ -168,7 +171,7 @@ const showSendChannelsEditor = computed(() =>
     HANDLER_WHATSAPP_RECEIPT_CONFIRM,
   ].includes(editingHandlerKey.value),
 )
-/** 租金自动开票／期限前催繳／最後繳費日／收据确认／逾期手續費已接通 Email；SMS 仍为即將 */
+/** 租金自动开票／期限前催繳／最後繳費日／收据确认／逾期手續費已接通 Email；SMS 仍为即將；再 ∩ 系统开放 */
 const channelOptions = computed(() => {
   const emailReady =
     editingHandlerKey.value === HANDLER_WHATSAPP_RECEIPT_CONFIRM ||
@@ -176,7 +179,10 @@ const channelOptions = computed(() => {
     editingHandlerKey.value === HANDLER_WHATSAPP_PAYMENT_REMINDER ||
     editingHandlerKey.value === HANDLER_WHATSAPP_FINAL_DUE ||
     editingHandlerKey.value === HANDLER_WHATSAPP_LATE_FEE
-  return CHANNEL_OPTIONS_BASE.map((opt) => ({
+  void openNotifyChannels.value
+  return CHANNEL_OPTIONS_BASE.filter((opt) =>
+    isChannelOpen(opt.value as OccupantNotifyChannel),
+  ).map((opt) => ({
     value: opt.value,
     enabled: opt.always || (opt.value === 'email' && emailReady),
   }))

@@ -130,7 +130,7 @@ onBeforeUnmount(() => {
       @close="imageViewerVisible = false"
     />
   </div>
-  <el-empty v-else :description="t('receipt.noAttachments')" :image-size="56" />
+  <p v-else class="receipt-att__empty">-</p>
 </template>
 
 <style scoped>
@@ -138,6 +138,13 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.receipt-att__empty {
+  margin: 0;
+  color: var(--lb-muted, #666);
+  font-size: 0.82rem;
+  line-height: 1.4;
 }
 
 .receipt-att__chip {

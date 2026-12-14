@@ -13,7 +13,7 @@ import { fetchCustomerRequirement } from '@/api/customer-requirements'
 import { fetchRoom } from '@/api/rooms'
 import { fetchContract } from '@/api/contracts'
 import { fetchInvoice } from '@/api/invoices'
-import { fetchReceivable } from '@/api/receivables'
+import { fetchReceivable, fetchReceivables } from '@/api/receivables'
 import { fetchReceipt } from '@/api/receipts'
 import { fetchContractPeriod } from '@/api/contract-periods'
 import { fetchContractSettlement } from '@/api/contract-settlements'
@@ -347,6 +347,31 @@ async function openReceivableSide(
     relatedReceivable.value = data
     zReceivable.value = takeZ(opts?.zIndex)
     receivableDrawerVisible.value = true
+  } catch {
+    /* interceptor */
+  }
+}
+
+/** 按应收编号打开详情（发票「应收帐」字段） */
+async function openReceivableByCode(
+  code?: string | null,
+  opts?: { zIndex?: number; invoiceId?: string | null },
+) {
+  const receivableCode = (code || '').trim()
+  if (!receivableCode) return
+  try {
+    const { data } = await fetchReceivables({
+      keyword: receivableCode,
+      invoiceId: opts?.invoiceId?.trim() || undefined,
+      validity: 'all',
+      page: 1,
+      pageSize: 20,
+    })
+    const items = data?.items || []
+    const exact =
+      items.find((r) => (r.receivableCode || '').trim() === receivableCode) || items[0]
+    if (!exact?.id) return
+    await openReceivableSide(exact.id, { zIndex: opts?.zIndex })
   } catch {
     /* interceptor */
   }
@@ -839,6 +864,7 @@ defineExpose({
   openContractSide,
   openInvoiceSide,
   openReceivableSide,
+  openReceivableByCode,
   openReceiptSide,
   openPeriodSide,
   openSettlementSide,
@@ -969,6 +995,10 @@ defineExpose({
     @open-contract="(id) => openContractSide(id, { zIndex: zInvoice })"
     @open-customer="(id) => openCustomerSide(id, 'ltr', { zIndex: zInvoice })"
     @open-room="(id) => openRoomSide(id, 'ltr', { zIndex: zInvoice })"
+    @open-receivable-ref="
+      ({ code, invoiceId }) =>
+        openReceivableByCode(code, { invoiceId, zIndex: zInvoice })
+    "
     @open-receivables="openReceivablesFromInvoice"
     @open-receipts="openReceiptsFromInvoice"
     @open-cash-flows="openCashFlowsFromInvoice"
@@ -1018,7 +1048,9 @@ defineExpose({
     @open-room="(id) => openRoomSide(id, 'ltr', { zIndex: zSettlement })"
     @open-receivable="(id) => openReceivableSide(id, { zIndex: zSettlement })"
     @open-invoice="(id) => openInvoiceSide(id, { zIndex: zSettlement })"
+    @open-receipt="(id) => openReceiptSide(id, { zIndex: zSettlement })"
     @open-refund-orders="openRefundOrdersFromSettlement"
+    @open-refund-order="(id) => openRefundOrderSide(id, { zIndex: zSettlement })"
   />
   <RelatedRefundOrdersDrawer
     v-model="relatedRefundOrdersDrawer"
@@ -1037,6 +1069,9 @@ defineExpose({
     @open-customer="(id) => openCustomerSide(id, 'ltr', { zIndex: zRefundOrder })"
     @open-room="(id) => openRoomSide(id, 'ltr', { zIndex: zRefundOrder })"
     @open-settlement="(id) => openSettlementSide(id, { zIndex: zRefundOrder })"
+    @open-invoice="(id) => openInvoiceSide(id, { zIndex: zRefundOrder })"
+    @open-receivable="(id) => openReceivableSide(id, { zIndex: zRefundOrder })"
+    @open-receipt="(id) => openReceiptSide(id, { zIndex: zRefundOrder })"
   />
   <ContractLoanItemDetailDrawer
     v-model="loanItemDrawerVisible"
@@ -1202,6 +1237,8 @@ defineExpose({
     desktop-direction="ltr"
     :z-index="zListCashFlows"
     @open-cash-flow="openCashFlowSide"
+    @open-receipt="(id) => openReceiptSide(id, { zIndex: zListCashFlows })"
+    @open-refund-order="(id) => openRefundOrderSide(id, { zIndex: zListCashFlows })"
   />
   <CashFlowDetailDrawer
     v-model="cashFlowDrawerVisible"

@@ -302,6 +302,14 @@ export class ContractSettlementsController {
     return this.settlements.removeMany(dto.ids || [], actorUserId(user))
   }
 
+  /** 回写全部结算应收状态（应加收进度 + 合约待收） */
+  @RequirePermissions('contractSettlements:update')
+  @Post('recalc-collect-status')
+  @ApiOkResponse({ description: 'Recalc collectStatus for all settlements' })
+  recalcCollectStatus(@CurrentUser() user?: JwtPayload) {
+    return this.settlements.recalcAllCollectTotals(actorUserId(user))
+  }
+
   @Get(':id')
   @ApiOkResponse({ description: 'Settlement detail' })
   findOne(@Param('id') id: string) {

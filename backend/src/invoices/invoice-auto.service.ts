@@ -15,6 +15,10 @@ import {
 
 export const INVOICE_TYPE_DEPOSIT = 'Deposit'
 export const INVOICE_TYPE_CHARGING_PERIOD = '1, Charging Period'
+/** 赔偿金（退租／取消物品损坏需加收） */
+export const INVOICE_TYPE_FINE = 'Fine'
+/** 手续费（逾期未缴费自动任务开票） */
+export const INVOICE_TYPE_HANDLING_FEE = 'Handling Fee'
 export const BILLING_KIND_MANUAL = 'manual'
 export const BILLING_KIND_AUTO = 'auto'
 
@@ -195,11 +199,18 @@ export class InvoiceAutoService {
   /**
    * 日任务：仅「租賃中」合约，距缴费周期开始 ≤ leadDays 且尚未开票时自动开租金发票。
    * 「簽約中」不会开第 2 期及以后（须先上传签约文件开单）。
+   * 本方法只负责开票落库，不含任何 WhatsApp／Email 发送。
    */
   async runDueRentInvoices(
     today = utcToday(),
     opts?: { leadDays?: number; paymentDueOffsetDays?: number },
-  ): Promise<{ created: number; blockedSigning: number; invoiceIds: string[] }> {
+  ): Promise<{
+    created: number
+    blockedSigning: number
+    invoiceIds: string[]
+    createFailed: number
+    createErrors: string[]
+  }> {
     const leadDays =
       opts?.leadDays != null && Number.isFinite(Number(opts.leadDays))
         ? Math.min(90, Math.max(1, Math.trunc(Number(opts.leadDays))))
@@ -262,7 +273,9 @@ export class InvoiceAutoService {
     })
 
     let created = 0
+    let createFailed = 0
     const invoiceIds: string[] = []
+    const createErrors: string[] = []
     for (const c of contracts) {
       const months = parsePaymentCycleMonths(c.paymentCycle)
       const billingStart = rentBillingStartDate(c.startDate, c.periods)
@@ -281,16 +294,25 @@ export class InvoiceAutoService {
           select: { id: true },
         })
         if (before) continue
-        const id = await this.ensureRentInvoiceForPeriod(c.id, p.start, p.end, null, this.prisma, {
-          paymentDueOffsetDays,
-        })
-        if (id) {
-          created += 1
-          invoiceIds.push(id)
+        try {
+          const id = await this.ensureRentInvoiceForPeriod(c.id, p.start, p.end, null, this.prisma, {
+            paymentDueOffsetDays,
+          })
+          if (id) {
+            created += 1
+            invoiceIds.push(id)
+          }
+        } catch (e) {
+          createFailed += 1
+          const msg = e instanceof Error ? e.message : String(e)
+          this.logger.warn(`Due rent invoice create failed contract=${c.id} period=${formatDateYmd(p.start)}: ${msg}`)
+          if (createErrors.length < 8) {
+            createErrors.push(`${c.id}:${formatDateYmd(p.start)}:${msg}`)
+          }
         }
       }
     }
-    return { created, blockedSigning, invoiceIds }
+    return { created, blockedSigning, invoiceIds, createFailed, createErrors }
   }
 
   async ensureDepositInvoice(
@@ -422,7 +444,7 @@ export class InvoiceAutoService {
     periodEnd: Date,
     actorId?: string | null,
     db: DbClient = this.prisma,
-    opts?: { paymentDueOffsetDays?: number },
+    opts?: { paymentDueOffsetDays?: number; remark?: string },
   ): Promise<string | null> {
     const existing = await db.invoice.findFirst({
       where: {
@@ -465,11 +487,13 @@ export class InvoiceAutoService {
         paymentDueDate,
         periodStart,
         periodEnd,
+        ...(opts?.remark !== undefined ? { remark: opts.remark } : {}),
         lines: [
           {
             description: detailDesc,
-            quantity: months,
-            unitAmount: monthly,
+            // 数量固定 1：缴费月数已在描述日期区间体现；单价=整期金额
+            quantity: 1,
+            unitAmount: amount,
           },
         ],
       },
@@ -499,8 +523,8 @@ export class InvoiceAutoService {
     const lines: DetailLine[] = [
       {
         description: detailDesc,
-        quantity: months,
-        unitAmount: monthly,
+        quantity: 1,
+        unitAmount: nextAmount,
       },
     ]
 
@@ -884,7 +908,7 @@ export class InvoiceAutoService {
   }
 
   /**
-   * 退租超额赔偿：开「Others」杂项发票并建应收（扣除超过已收按金的部分）。
+   * 退租／取消超额赔偿：开「Fine」赔偿金发票并建应收（扣除超过已收按金的部分）。
    */
   async createVacateExcessCompensationInvoice(
     params: {
@@ -922,7 +946,7 @@ export class InvoiceAutoService {
     const invoiceId = await this.createInvoiceWithDetails(
       {
         contract,
-        invoiceType: 'Others',
+        invoiceType: INVOICE_TYPE_FINE,
         billingKind: BILLING_KIND_MANUAL,
         description,
         amount,
