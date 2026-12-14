@@ -1093,7 +1093,7 @@ export default {
       domainReceipt: '收據',
       domainReminder: '繳費提醒',
       templatesHint:
-        '發送時按模板編碼語言後綴（zh-TW→*_zh／en→*_en）取啟用模板並替換 {字段名}；字段名與列印模板字段說明一致。系統預置模板不可刪除，停用後回退其它語言或內置文案。',
+        '發送時按模板編碼語言後綴（zh-TW→*_zh／en→*_en）取啟用模板並替換「字段名」佔位符；字段名與列印模板字段說明一致。系統預置模板不可刪除，停用後回退其它語言或內置文案。',
       searchTemplatesPlaceholder: '搜尋模板編碼／語言／模板名稱／主題',
       languageRequired: '請選擇模板語言',
       activeOfTotal: '啟用 {active}／共 {total}',
@@ -1231,7 +1231,7 @@ export default {
       whatsappWebhookCallback:
         '從 Meta／網關後台複製的 Webhook 回調完整 HTTPS 網址，或本系統路徑；可手動輸入後儲存。',
       whatsappPublicFileBaseUrl:
-        '對外可訪問的站點根（HTTPS，無尾斜杠）。發送發票／收據時會把 PDF 歸檔到 {根}/files/whatsapp-send/...，供 WhatsApp 渠道拉取；舊發送記錄永久指向當次文件。未填時可回退環境變數 PUBLIC_FILE_BASE_URL。',
+        '對外可訪問的站點根（HTTPS，無尾斜杠）。發送發票／收據時會把 PDF 歸檔到「站點根」/files/whatsapp-send/...，供 WhatsApp 渠道拉取；舊發送記錄永久指向當次文件。未填時可回退環境變數 PUBLIC_FILE_BASE_URL。',
       whatsappWebhookVerifyToken:
         '與 Meta 開發者後台 Webhook「驗證權杖」一致；握手時用於校驗 hub.verify_token。可點「產生」自動填入。',
       whatsappWebhookAppSecret:
@@ -1528,7 +1528,7 @@ export default {
     downloadFailed: '下載失敗',
     sampleDownloaded: '樣例模板已下載',
     fieldGuideTitle: '模板字段說明',
-    fieldGuideHint: '在 Word 中使用 {鍵名} 作為佔位符；標記「舊」的字段仍兼容，新模板請優先用未標記項。',
+    fieldGuideHint: '在 Word 中使用「鍵名」花括號佔位符；標記「舊」的字段仍兼容，新模板請優先用未標記項。',
     types: {
       agreement: '合約協議',
       invoice: '發票',

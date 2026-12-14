@@ -410,7 +410,7 @@ export const WHATSAPP_SETTING_META: Record<
   [SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL]: {
     label: 'WhatsApp 公网文件根',
     remark:
-      '对外可访问的站点根（无尾斜杠），如 https://erp.example.com；发送附件归档为 {根}/files/whatsapp-send/... 供渠道拉取。未填时可回退环境变量 PUBLIC_FILE_BASE_URL',
+      '对外可访问的站点根（无尾斜杠），如 https://erp.example.com；发送附件归档为「站点根」/files/whatsapp-send/... 供渠道拉取。未填时可回退环境变量 PUBLIC_FILE_BASE_URL',
     sortOrder: 64,
     defaultValue: '',
   },

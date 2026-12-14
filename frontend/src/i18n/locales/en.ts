@@ -1249,7 +1249,7 @@ export default {
       whatsappWebhookCallback:
         'Full HTTPS callback URL copied from Meta / your gateway, or a local path; editable and saved with settings.',
       whatsappPublicFileBaseUrl:
-        'Public site root (HTTPS, no trailing slash). Invoice/receipt PDFs are archived to {root}/files/whatsapp-send/... for WhatsApp to fetch; each send log keeps that immutable URL. Falls back to env PUBLIC_FILE_BASE_URL if empty.',
+        'Public site root (HTTPS, no trailing slash). Invoice/receipt PDFs are archived to <base>/files/whatsapp-send/... for WhatsApp to fetch; each send log keeps that immutable URL. Falls back to env PUBLIC_FILE_BASE_URL if empty.',
       whatsappWebhookVerifyToken:
         'Must match the Verify Token in Meta Developer Console (hub.verify_token). Use Generate to fill automatically.',
       whatsappWebhookAppSecret:
