@@ -232,6 +232,7 @@ export default {
       whatsappTest: 'WA test',
       send: 'Send',
       changePaymentCycle: 'Change payment cycle',
+      copy: 'Copy',
     },
     /** Per-module action label overrides (codes stay update/delete/batchDelete; hard delete = purge) */
     actionsByModule: {
@@ -263,6 +264,7 @@ export default {
       },
       contracts: {
         changePaymentCycle: 'Change payment cycle',
+        copy: 'Copy',
       },
       users: {
         unlock: 'Unlock login',

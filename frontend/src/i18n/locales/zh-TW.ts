@@ -233,6 +233,7 @@ export default {
       whatsappTest: 'WhatsApp 測發',
       send: '發送',
       changePaymentCycle: '變更繳費周期',
+      copy: '複製',
     },
     /** 个别模块动作文案覆盖（权限码仍为 update/delete/batchDelete；物理删除为 purge） */
     actionsByModule: {
@@ -264,6 +265,7 @@ export default {
       },
       contracts: {
         changePaymentCycle: '變更繳費周期',
+        copy: '複製',
       },
       users: {
         unlock: '解鎖登入',

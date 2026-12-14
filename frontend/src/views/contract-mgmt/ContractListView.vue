@@ -3610,7 +3610,7 @@ async function openEdit(row: ContractRecord) {
  * 房間與客戶留空由用戶重選；編號／需求關聯／實際結束日重置。
  */
 async function openCopy(row: ContractRecord) {
-  if (!perms.create) return
+  if (!perms.copy) return
   let src = row
   try {
     const { data } = await fetchContract(row.id)
@@ -3692,7 +3692,7 @@ async function openCopy(row: ContractRecord) {
 }
 
 async function onHeaderCopy() {
-  if (!perms.create) return
+  if (!perms.copy) return
   if (selectedRows.value.length !== 1) {
     await ElMessageBox.alert(t('contract.copyNeedOne'), t('common.tip'), { type: 'warning' })
     return
@@ -4517,8 +4517,8 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
         </div>
       </div>
       <button
-        v-if="perms.create"
-        v-admin-glow="perms.codes.create"
+        v-if="perms.copy"
+        v-admin-glow="perms.codes.copy"
         type="button"
         class="action-pill action-pill--accent contract-head-copy"
         :disabled="selectedCount !== 1"
