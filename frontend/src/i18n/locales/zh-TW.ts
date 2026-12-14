@@ -1111,6 +1111,8 @@ export default {
     },
     whatsapp: {
       connectTab: '接入',
+      connectSlotMissing:
+        '接入表單未載入。請強制刷新頁面；若仍空白，請確認前端已部署含接入插槽的版本。',
       autoNotifyTab: '發送任務',
       autoNotifySwitches: 'WhatsApp 場景開關',
       autoNotifyParams: '提醒／手續費參數',

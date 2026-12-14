@@ -2,8 +2,9 @@
 # Leapbud 租赁系统 — Docker 蓝绿部署脚本
 # 用法: ./deploy.sh [blue|green|switch|down-blue|down-green|status|cleanup|help] [blue|green]
 #
-# blue / green：仅构建并启动对应环境，不拆除对侧、不自动切流量。
-# 验证通过后请自行：./deploy.sh switch <blue|green>，再 ./deploy.sh down-<对侧> 清理旧环境。
+# blue / green：仅构建并启动对应环境，不拆除对侧、不自动切流量（不改写 nginx 指向）。
+# 验证通过后请自行：./switch-nginx-env.sh <blue|green>（或 ./deploy.sh switch …），
+# 再 ./deploy.sh down-<对侧> 清理旧环境。
 
 set -e
 
@@ -114,7 +115,7 @@ deploy_blue() {
     log_info "等待服务就绪（约 60 秒）..."
     sleep 60
     log_success "蓝环境部署完成"
-    log_warning "流量未切换。验证通过后执行: ./deploy.sh switch blue"
+    log_warning "流量未切换。验证通过后执行: ./switch-nginx-env.sh blue"
     log_warning "确认无问题后可清理绿环境: ./deploy.sh down-green"
 }
 
@@ -124,7 +125,7 @@ deploy_green() {
     log_info "等待服务就绪（约 60 秒）..."
     sleep 60
     log_success "绿环境部署完成"
-    log_warning "流量未切换。验证通过后执行: ./deploy.sh switch green"
+    log_warning "流量未切换。验证通过后执行: ./switch-nginx-env.sh green"
     log_warning "确认无问题后可清理蓝环境: ./deploy.sh down-blue"
 }
 
@@ -179,10 +180,21 @@ init_ssl_certs() {
     fi
 }
 
-start_nginx() {
-    log_info "启动 Nginx 入口 (HTTP 3400 / HTTPS 3443) ..."
+# 仅确保 Nginx 在跑：已运行则绝不改配置／不切流量；首次启动才写入默认 blue 配置
+ensure_nginx() {
+    local nginx_name="leapbud-lease-nginx"
     init_ssl_certs
-    apply_nginx_env_conf blue
+    if docker ps --format '{{.Names}}' | grep -q "^${nginx_name}$"; then
+        log_info "Nginx 已在运行，保持当前流量指向（不切换）"
+        return
+    fi
+    log_info "启动 Nginx 入口 (HTTP 3400 / HTTPS 3443) ..."
+    if [ ! -f docker/nginx/nginx.conf ]; then
+        log_info "尚无 nginx.conf，首次使用蓝环境配置启动（之后请用 switch-nginx-env.sh 切换）"
+        apply_nginx_env_conf blue
+    else
+        log_info "沿用现有 docker/nginx/nginx.conf（不改写流量指向）"
+    fi
     $COMPOSE_CMD -f docker-compose.nginx.yml up -d
     log_success "Nginx 已启动 — HTTP: http://localhost:3400  HTTPS: https://localhost:3443"
 }
@@ -218,7 +230,7 @@ main() {
             create_network
             start_base_services
             deploy_blue
-            start_nginx
+            ensure_nginx
             show_status
             ;;
         green)
@@ -228,7 +240,7 @@ main() {
             create_network
             start_base_services
             deploy_green
-            start_nginx
+            ensure_nginx
             show_status
             ;;
         switch)
@@ -264,11 +276,10 @@ main() {
             echo ""
             echo "  $0 blue              # 仅构建并启动蓝环境（不拆绿、不切流量）"
             echo "  $0 green             # 仅构建并启动绿环境（不拆蓝、不切流量）"
-            echo "  $0 switch blue       # 切换入口流量到蓝环境"
-            echo "  $0 switch green      # 切换入口流量到绿环境"
+            echo "  ./switch-nginx-env.sh blue|green|status   # 手动切换入口流量（推荐）"
+            echo "  $0 switch blue|green # 同上（内部调用 switch-nginx-env.sh）"
             echo "  $0 down-blue         # 停止并移除蓝环境容器"
             echo "  $0 down-green        # 停止并移除绿环境容器"
-            echo "  ./switch-nginx-env.sh blue|green|status"
             echo "  $0 status            # 查看状态"
             echo "  $0 cleanup           # 停止所有容器"
             echo ""

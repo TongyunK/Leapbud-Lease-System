@@ -1120,6 +1120,8 @@ export default {
     },
     whatsapp: {
       connectTab: 'Connect',
+      connectSlotMissing:
+        'Connect form did not load. Hard-refresh the page; if still blank, redeploy the frontend that includes the connect slot.',
       autoNotifyTab: 'Send tasks',
       autoNotifySwitches: 'WhatsApp scenario switches',
       autoNotifyParams: 'Reminder / handling-fee parameters',

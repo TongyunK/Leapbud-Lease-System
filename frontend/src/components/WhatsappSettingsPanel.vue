@@ -1157,7 +1157,11 @@ onUnmounted(() => {
           </span>
         </template>
         <div class="wa-pane wa-pane--connect">
-          <slot name="connect" />
+          <slot name="connect">
+            <p class="wa-empty wa-empty__title">
+              {{ t('systemSettings.whatsapp.connectSlotMissing') }}
+            </p>
+          </slot>
         </div>
       </el-tab-pane>
 
@@ -2164,6 +2168,12 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+/* 接入 Tab：放宽裁切，避免 flex 高度异常时插槽表单被 overflow:hidden 裁成空白 */
+.wa-tabs-wrap--connect .wa-tabs :deep(.el-tabs__content),
+.wa-tabs-wrap--connect .wa-tabs :deep(.el-tab-pane) {
+  overflow: auto;
+}
+
 .wa-tabs-wrap__actions {
   position: absolute;
   top: 5px;
@@ -2226,6 +2236,13 @@ onUnmounted(() => {
   overflow: auto;
   padding: 4px 2px 12px;
   box-sizing: border-box;
+}
+
+/* 接入表单按内容撑开，不依赖父级像素高度；父级可滚动 */
+.wa-pane--connect {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
 }
 
 .wa-tabs :deep(.el-tabs__nav-wrap::after) {

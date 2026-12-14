@@ -323,8 +323,46 @@ export class SystemSettingsService {
     return keep ? encryptSecret(existingStored) : encryptSecret(value)
   }
 
+  /**
+   * 缺键时写入 WhatsApp 设置默认行（密钥类空串），便于云端库可见；不覆盖已有值。
+   */
+  private async ensureWhatsappSettingKeys(actorId?: string | null) {
+    const rows = await this.prisma.systemSetting.findMany({
+      where: { key: { in: [...WHATSAPP_SETTING_KEYS] } },
+      select: { key: true },
+    })
+    const have = new Set(rows.map((r) => r.key))
+    const missing = WHATSAPP_SETTING_KEYS.filter((k) => !have.has(k))
+    if (!missing.length) return
+    await Promise.all(
+      missing.map((key) => {
+        const meta = WHATSAPP_SETTING_META[key]
+        return this.prisma.systemSetting.upsert({
+          where: { key },
+          create: {
+            id: `sysset_${key}`,
+            key,
+            value: meta.defaultValue,
+            label: meta.label,
+            remark: meta.remark,
+            sortOrder: meta.sortOrder,
+            createdById: actorId || null,
+            updatedById: actorId || null,
+          },
+          // 已存在则只补 label／remark，不改 value
+          update: {
+            label: meta.label,
+            remark: meta.remark,
+            sortOrder: meta.sortOrder,
+          },
+        })
+      }),
+    )
+  }
+
   /** 业务侧读取：WhatsApp API／Webhook 凭证（已解密） */
   async getWhatsappApi(): Promise<WhatsappApiConfig> {
+    await this.ensureWhatsappSettingKeys()
     const rows = await this.prisma.systemSetting.findMany({
       where: { key: { in: [...WHATSAPP_SETTING_KEYS] } },
       select: { key: true, value: true },
@@ -408,6 +446,7 @@ export class SystemSettingsService {
   }
 
   async getView(): Promise<SystemSettingsView> {
+    await this.ensureWhatsappSettingKeys()
     const [
       leadRow,
       dueOffsetRow,

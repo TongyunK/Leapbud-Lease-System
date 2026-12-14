@@ -1,8 +1,9 @@
 # Leapbud 租赁系统 — Docker 蓝绿部署脚本 (PowerShell)
 # 用法: .\deploy.ps1 [blue|green|switch|down-blue|down-green|status|cleanup|help] [blue|green]
 #
-# blue / green：仅构建并启动对应环境，不拆除对侧、不自动切流量。
-# 验证通过后请自行：.\deploy.ps1 switch <blue|green>，再 .\deploy.ps1 down-<对侧> 清理旧环境。
+# blue / green：仅构建并启动对应环境，不拆除对侧、不自动切流量（不改写 nginx 指向）。
+# 验证通过后请自行：.\switch-nginx-env.sh <blue|green>（或 .\deploy.ps1 switch …），
+# 再 .\deploy.ps1 down-<对侧> 清理旧环境。
 
 param(
     [Parameter(Position=0)]
@@ -72,7 +73,7 @@ function Deploy-Blue {
     Write-Info "等待服务就绪（约 60 秒）..."
     Start-Sleep -Seconds 60
     Write-Success "蓝环境部署完成"
-    Write-Warn "流量未切换。验证通过后执行: .\deploy.ps1 switch blue"
+    Write-Warn "流量未切换。验证通过后执行: .\switch-nginx-env.sh blue 或 .\deploy.ps1 switch blue"
     Write-Warn "确认无问题后可清理绿环境: .\deploy.ps1 down-green"
 }
 
@@ -83,7 +84,7 @@ function Deploy-Green {
     Write-Info "等待服务就绪（约 60 秒）..."
     Start-Sleep -Seconds 60
     Write-Success "绿环境部署完成"
-    Write-Warn "流量未切换。验证通过后执行: .\deploy.ps1 switch green"
+    Write-Warn "流量未切换。验证通过后执行: .\switch-nginx-env.sh green 或 .\deploy.ps1 switch green"
     Write-Warn "确认无问题后可清理蓝环境: .\deploy.ps1 down-blue"
 }
 
@@ -179,10 +180,22 @@ function Initialize-SslCerts {
     }
 }
 
-function Start-Nginx {
-    Write-Info "启动 Nginx 入口 (HTTP 3400 / HTTPS 3443) ..."
+# 仅确保 Nginx 在跑：已运行则绝不改配置／不切流量；首次启动才写入默认 blue 配置
+function Ensure-Nginx {
+    $nginxName = "leapbud-lease-nginx"
     Initialize-SslCerts
-    Apply-NginxEnvConf -Env blue
+    $running = docker ps --format '{{.Names}}' 2>$null | Where-Object { $_ -eq $nginxName }
+    if ($running) {
+        Write-Info "Nginx 已在运行，保持当前流量指向（不切换）"
+        return
+    }
+    Write-Info "启动 Nginx 入口 (HTTP 3400 / HTTPS 3443) ..."
+    if (-not (Test-Path "docker\nginx\nginx.conf")) {
+        Write-Info "尚无 nginx.conf，首次使用蓝环境配置启动（之后请用 switch-nginx-env.sh 切换）"
+        Apply-NginxEnvConf -Env blue
+    } else {
+        Write-Info "沿用现有 docker\nginx\nginx.conf（不改写流量指向）"
+    }
     & $COMPOSE_CMD -f docker-compose.nginx.yml up -d
     if ($LASTEXITCODE -ne 0) { Write-Err "Nginx 启动失败"; exit 1 }
     Write-Success "Nginx 已启动 — HTTP: http://localhost:3400  HTTPS: https://localhost:3443"
@@ -215,8 +228,8 @@ function Show-Help {
     Write-Host ""
     Write-Host "  .\deploy.ps1 blue              # 仅构建并启动蓝环境（不拆绿、不切流量）"
     Write-Host "  .\deploy.ps1 green             # 仅构建并启动绿环境（不拆蓝、不切流量）"
-    Write-Host "  .\deploy.ps1 switch blue       # 切换入口流量到蓝环境"
-    Write-Host "  .\deploy.ps1 switch green      # 切换入口流量到绿环境"
+    Write-Host "  .\switch-nginx-env.sh blue|green|status  # 手动切换入口流量（推荐）"
+    Write-Host "  .\deploy.ps1 switch blue|green # 同上"
     Write-Host "  .\deploy.ps1 down-blue         # 停止并移除蓝环境容器"
     Write-Host "  .\deploy.ps1 down-green        # 停止并移除绿环境容器"
     Write-Host "  .\deploy.ps1 status            # 查看状态"
@@ -225,7 +238,7 @@ function Show-Help {
     Write-Host "推荐发布流程（当前绿环境在线时发新版到蓝）:"
     Write-Host "  1. .\deploy.ps1 blue"
     Write-Host "  2. 在蓝环境验证"
-    Write-Host "  3. .\deploy.ps1 switch blue"
+    Write-Host "  3. .\switch-nginx-env.sh blue"
     Write-Host "  4. .\deploy.ps1 down-green"
     Write-Host ""
     Write-Host "HTTP:    http://localhost:3400"
@@ -241,7 +254,7 @@ switch ($Action) {
         New-Network
         Start-BaseServices
         Deploy-Blue
-        Start-Nginx
+        Ensure-Nginx
         Show-Status
     }
     "green" {
@@ -250,7 +263,7 @@ switch ($Action) {
         New-Network
         Start-BaseServices
         Deploy-Green
-        Start-Nginx
+        Ensure-Nginx
         Show-Status
     }
     "switch" {
