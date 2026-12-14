@@ -73,6 +73,7 @@ export default {
     showing: 'Showing {from}–{to} of {total} records',
     none: 'None',
     pleaseSelect: 'Please select',
+    noSearchResults: 'No results match your search',
     yes: 'Yes',
     no: 'No',
     createdBy: 'Created by',
@@ -1102,7 +1103,7 @@ export default {
       domainReceipt: 'Receipt',
       domainReminder: 'Payment reminder',
       templatesHint:
-        'Send picks the active template by code suffix (zh-TW→*_zh / en→*_en) and replaces {fieldName}. Field names match the print-template field guide. Built-in templates cannot be deleted; if disabled, another language or built-in copy is used.',
+        'Send picks the active template by code suffix (zh-TW→*_zh / en→*_en) and replaces “field name” placeholders. Field names match the print-template field guide. Built-in templates cannot be deleted; if disabled, another language or built-in copy is used.',
       searchTemplatesPlaceholder: 'Search template code / language / name / subject',
       languageRequired: 'Please select a template language',
       activeOfTotal: 'Active {active} / {total}',
@@ -1211,7 +1212,7 @@ export default {
       templateInheritsCategoryHint:
         'Param recipe comes from the selected category; set template language here. Send falls back to Chinese if English is missing.',
       paramBodyHint:
-        'Map Meta template variables {{1}}, {{2}}… to business fields in order; filled at send time.',
+        'Map Meta template body variables (1st, 2nd, 3rd…) to business fields in order; filled at send time.',
       paramBodyAdd: 'Add body parameter',
       paramBodyEmpty: 'No body parameters (leave empty if the template has none)',
       paramHeaderEnable: 'Enable header media',
@@ -1548,7 +1549,7 @@ export default {
     sampleDownloaded: 'Sample template downloaded',
     fieldGuideTitle: 'Template field guide',
     fieldGuideHint:
-      'Use {key} as Word placeholders. Keys marked Legacy still work; prefer unmarked keys for new templates.',
+      'In Word, use curly-brace placeholders with the field key; keys marked Legacy still work—prefer unmarked keys for new templates.',
     types: {
       agreement: 'Contract agreement',
       invoice: 'Invoice',
@@ -1976,7 +1977,7 @@ export default {
     },
     occupancyFilterAll: 'All',
     occupancyFilterAllTip: 'No quick filters',
-    occupancyFilterAria: 'Contract quick filters (exclusive within a | group; combinable across; All = no filters)',
+    occupancyFilterAria: 'Contract quick filters (exclusive within a group; combinable across groups; All = no filters)',
     outstandingReceivable: 'To collect',
     outstandingReceivableTip: 'Receivable amount > 0',
     expiringSoon: 'Expiring soon',
@@ -3146,6 +3147,7 @@ export default {
   invoice: {
     subtitle: 'Manage contract invoices and service detail lines',
     detailTitle: 'Invoice details',
+    noRecords: 'No invoice records',
     searchPlaceholder: 'Search invoice code, contract, customer, room, type, status…',
     create: 'Add invoice',
     createContract: 'Add contract invoice',
@@ -3425,6 +3427,7 @@ export default {
   receivable: {
     subtitle: 'Manage accounts receivable linked to invoices',
     detailTitle: 'Receivable detail',
+    noRecords: 'No receivable records',
     searchPlaceholder: 'Search invoice, contract, customer, receipts…',
     create: 'Add receivable',
     edit: 'Edit receivable',

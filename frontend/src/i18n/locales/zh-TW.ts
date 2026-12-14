@@ -1197,7 +1197,8 @@ export default {
       searchCategoriesPlaceholder: '搜尋分類名稱、編碼、說明…',
       languageCodeRequired: '請選擇模板語言',
       templateInheritsCategoryHint: '參數配方由所選模板分類決定；模板語言在本頁維護，發送無英文時回退中文。',
-      paramBodyHint: '依 Meta 模板 {{1}}、{{2}}… 順序選擇業務字段；發送時由系統填入。',
+      paramBodyHint:
+        '依 Meta 模板正文變數順序（第 1、2、3… 個）選擇業務字段；發送時由系統填入。',
       paramBodyAdd: '新增正文參數',
       paramBodyEmpty: '尚無正文參數（模板無變數可留空）',
       paramHeaderEnable: '啟用頁眉媒體',
@@ -1948,7 +1949,7 @@ export default {
     },
     occupancyFilterAll: '全部',
     occupancyFilterAllTip: '整表不過濾',
-    occupancyFilterAria: '合約快捷篩選（同組 | 內互斥，組間可並行；「全部」為整表不過濾）',
+    occupancyFilterAria: '合約快捷篩選（同組內互斥，組間可並行；「全部」為整表不過濾）',
     outstandingReceivable: '需收款',
     outstandingReceivableTip: '當前應收金額>0',
     expiringSoon: '即將到期',
@@ -3661,6 +3662,7 @@ export default {
         attachments: '收款憑證',
         cashFlowCount: '資金流水',
         changeLog: '修改記錄',
+        bookingDepositReceipt: '定金收據',
       },
       /** 发票关联收据抽屉：合计条文案（区分整笔收据金额） */
       statsInvoiceAmount: '本發票收款金額',
