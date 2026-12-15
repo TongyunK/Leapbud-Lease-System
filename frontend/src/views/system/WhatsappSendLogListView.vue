@@ -721,7 +721,7 @@ async function onImportFile(ev: Event) {
     <div class="admin-page-head admin-page-head--with-chips">
       <RefreshListButton :loading="loading" @refresh="loadList" />
       <h2>{{ t('menu.whatsappSendLogs') }}</h2>
-      <div class="building-chips-rail">
+      <BuildingChipsRail :watch-key="channelFilterChips.map((c) => String(c.key)).join('|')">
         <div class="building-chips" role="tablist" :aria-label="t('whatsappSendLog.channelFilterAria')">
           <button
             v-for="chip in channelFilterChips"
@@ -736,7 +736,7 @@ async function onImportFile(ev: Event) {
             <span class="building-chip__name">{{ chip.label }}</span>
           </button>
         </div>
-      </div>
+      </BuildingChipsRail>
       <div class="head-actions">
         <ClearTableFiltersButton :count="activeConditionCount" @clear="onClearFilters" />
         <el-input

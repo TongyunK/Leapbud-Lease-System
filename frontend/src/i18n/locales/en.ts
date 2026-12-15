@@ -74,6 +74,8 @@ export default {
     none: 'None',
     pleaseSelect: 'Please select',
     noSearchResults: 'No results match your search',
+    scrollChipsLeft: 'Scroll quick filters left',
+    scrollChipsRight: 'Scroll quick filters right',
     yes: 'Yes',
     no: 'No',
     createdBy: 'Created by',

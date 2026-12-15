@@ -4342,7 +4342,9 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
     <div class="admin-page-head admin-page-head--with-chips">
       <RefreshListButton :loading="loading" @refresh="() => void onRefreshList()" />
       <h2>{{ t('menu.contracts') }}</h2>
-      <div class="building-chips-rail">
+      <BuildingChipsRail
+        :watch-key="`${occupancyModeCounts.all}|${occupancyModeCounts.whole}|${occupancyModeCounts.part}|${outstandingReceivableCount}|${expiringSoonCount}`"
+      >
         <div class="building-chips" role="tablist" :aria-label="t('contract.occupancyFilterAria')">
           <button
             type="button"
@@ -4515,7 +4517,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             </el-popover>
           </div>
         </div>
-      </div>
+      </BuildingChipsRail>
       <button
         v-if="perms.copy"
         v-admin-glow="perms.codes.copy"

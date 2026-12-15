@@ -2891,7 +2891,9 @@ async function onImportFile(ev: Event) {
     <div class="admin-page-head admin-page-head--with-chips">
       <RefreshListButton :loading="loading" @refresh="() => void reloadListAndCounts()" />
       <h2>{{ t('menu.invoices') }}</h2>
-      <div class="building-chips-rail">
+      <BuildingChipsRail
+        :watch-key="`${sourceFilterChips.map((c) => `${c.key}:${c.count}`).join('|')}|${sourceFilter}|${depositFilter}|${sourceCounts.deposit}`"
+      >
         <div class="building-chips" role="tablist" :aria-label="t('invoice.sourceFilterAria')">
           <button
             v-for="chip in sourceFilterChips"
@@ -2921,7 +2923,7 @@ async function onImportFile(ev: Event) {
             </button>
           </template>
         </div>
-      </div>
+      </BuildingChipsRail>
       <div class="head-actions">
         <el-input
           v-model="keyword"

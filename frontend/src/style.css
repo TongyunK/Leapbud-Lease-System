@@ -985,8 +985,14 @@ button {
   margin-left: -8px;
 }
 
-.building-chips-nav.is-prev {
-  width: 16px;
+.building-chips-nav.is-prev,
+.building-chips-nav.is-next {
+  width: 18px;
+}
+
+/* 溢出时箭头常显（不仅靠 hover），便于小屏发现可横滑 */
+.building-chips-rail.is-overflow .building-chips-nav {
+  opacity: 0.72;
 }
 
 .admin-page-head--with-chips .building-chips {
@@ -3985,9 +3991,9 @@ button {
     order: 3;
     flex: 1 1 100%;
     width: 100%;
-    height: auto;
-    flex-wrap: wrap;
-    row-gap: 6px;
+    /* 窄屏仍横向滚动 + 箭头，勿换行把胶囊拆散 */
+    height: var(--building-chip-h);
+    flex-wrap: nowrap;
   }
 
   .building-chips-hint {
@@ -4301,8 +4307,10 @@ button {
   border-radius: 12px !important;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12) !important;
   padding: 0 !important;
+  /* 日期范围面板需可见溢出；总高由 .lb-col-panel 限制 */
   overflow: visible;
   background: #fff !important;
+  max-width: min(92vw, 360px);
 }
 
 .lb-col-head-popper .el-picker__popper,
@@ -4315,12 +4323,18 @@ button {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  box-sizing: border-box;
+  /* 小屏（笔记本可视高度常 ≤900px）避免整块浮层超出视口 */
+  max-height: min(72vh, 560px);
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .lb-col-panel__sort {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex: 0 0 auto;
 }
 
 .lb-col-btn {
@@ -4379,6 +4393,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .lb-col-panel__filter-search {
@@ -4496,12 +4512,24 @@ button {
 }
 
 .lb-col-panel__options {
-  max-height: 200px;
+  /* 排序+筛选头占高后，选项区按剩余视口收缩，避免整层顶出窗口 */
+  max-height: max(72px, min(200px, calc(72vh - 260px)));
+  min-height: 72px;
   overflow: auto;
   border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 8%, #e6e6e6);
   border-radius: 8px;
   padding: 4px;
   background: #f7f7f7;
+}
+
+@media (max-height: 900px) {
+  .lb-col-panel {
+    max-height: min(68vh, 480px);
+  }
+
+  .lb-col-panel__options {
+    max-height: max(72px, min(160px, calc(68vh - 240px)));
+  }
 }
 
 .lb-col-panel__empty {

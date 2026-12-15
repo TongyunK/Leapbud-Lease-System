@@ -42,6 +42,25 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const visible = ref(false)
 const filterSearch = ref('')
+/** 贴近视口边缘时翻转到上方，并留边距，避免小屏被裁切 */
+const colHeadPopperOptions = {
+  modifiers: [
+    {
+      name: 'preventOverflow',
+      options: {
+        padding: 8,
+        boundary: 'viewport',
+        altAxis: true,
+      },
+    },
+    {
+      name: 'flip',
+      options: {
+        fallbackPlacements: ['top-start', 'bottom-end', 'top-end'],
+      },
+    },
+  ],
+}
 /** 本地草稿：选完起止日再回写，避免选一半时父级重渲染关掉弹层 */
 const draftRange = ref<DateRangeValue>(props.dateRangeValue)
 /**
@@ -250,11 +269,13 @@ function toggleOption(value: string) {
       v-if="interactive"
       v-model:visible="visible"
       placement="bottom-start"
+      :fallback-placements="['top-start', 'bottom-end', 'top-end']"
       :width="popoverWidth"
       trigger="click"
       popper-class="lb-col-head-popper"
       :show-arrow="false"
       :offset="6"
+      :popper-options="colHeadPopperOptions"
     >
       <template #reference>
         <button

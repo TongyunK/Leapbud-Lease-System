@@ -19,6 +19,7 @@ declare module 'vue' {
     AuditDetailSection: typeof import('./components/AuditDetailSection.vue')['default']
     BatchProgressDialog: typeof import('./components/BatchProgressDialog.vue')['default']
     BookingDepositAppliesDialog: typeof import('./components/BookingDepositAppliesDialog.vue')['default']
+    BuildingChipsRail: typeof import('./components/BuildingChipsRail.vue')['default']
     BuildingDetailDrawer: typeof import('./components/BuildingDetailDrawer.vue')['default']
     BuildingNotifyConfigDialog: typeof import('./components/BuildingNotifyConfigDialog.vue')['default']
     BuildingWhatsappBoundTemplates: typeof import('./components/BuildingWhatsappBoundTemplates.vue')['default']

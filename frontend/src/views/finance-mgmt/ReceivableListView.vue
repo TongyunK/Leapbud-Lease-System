@@ -1588,7 +1588,9 @@ async function onImportFile(ev: Event) {
     <div class="admin-page-head admin-page-head--with-chips">
       <RefreshListButton :loading="loading" @refresh="() => void reloadListAndCounts()" />
       <h2>{{ t('menu.receivables') }}</h2>
-      <div class="building-chips-rail">
+      <BuildingChipsRail
+        :watch-key="`${validityFilterChips.map((c) => `${c.key}:${c.count}`).join('|')}|${quickCounts.outstanding}|${quickCounts.overdue}`"
+      >
         <div class="building-chips" role="tablist" :aria-label="t('receivable.quickFilterAria')">
           <button
             v-for="chip in validityFilterChips"
@@ -1628,7 +1630,7 @@ async function onImportFile(ev: Event) {
             <span class="building-chip__count">({{ quickCounts.overdue }})</span>
           </button>
         </div>
-      </div>
+      </BuildingChipsRail>
       <div class="head-actions">
         <el-input
           v-model="keyword"

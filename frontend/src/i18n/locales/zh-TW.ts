@@ -74,6 +74,8 @@ export default {
     none: '無',
     pleaseSelect: '請選擇',
     noSearchResults: '沒有符合搜尋條件的結果',
+    scrollChipsLeft: '向左滾動快捷篩選',
+    scrollChipsRight: '向右滾動快捷篩選',
     yes: '是',
     no: '否',
     createdBy: '創建人',

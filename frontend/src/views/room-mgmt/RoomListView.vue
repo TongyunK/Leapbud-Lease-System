@@ -1245,7 +1245,7 @@ async function saveForm() {
     <div class="admin-page-head admin-page-head--with-chips">
       <RefreshListButton :loading="loading" @refresh="() => void onRefreshList()" />
       <h2>{{ t('menu.rooms') }}</h2>
-      <div class="building-chips-rail">
+      <BuildingChipsRail :watch-key="leaseCapabilityChips.map((c) => `${c.key}:${c.count}`).join('|')">
         <div class="building-chips" role="tablist" :aria-label="t('room.fields.leaseCapability')">
           <button
             v-for="chip in leaseCapabilityChips"
@@ -1261,7 +1261,7 @@ async function saveForm() {
             <span class="building-chip__count">({{ chip.count }})</span>
           </button>
         </div>
-      </div>
+      </BuildingChipsRail>
       <div class="head-actions">
         <el-input
           v-model="keyword"
