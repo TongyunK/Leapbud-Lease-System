@@ -35,6 +35,8 @@ import {
 } from './scheduled-job-task-params'
 import {
   formatHkDateTime,
+  hkParts,
+  hkWallToUtcDate,
   matchesScheduleNow,
   nextRecurringRunAt,
   parseRunTime,
@@ -727,6 +729,29 @@ export class ScheduledJobsService implements OnModuleInit {
     return this.findOne(id)
   }
 
+  /**
+   * 跨进程抢占本 HK 分钟的自动执行权（蓝绿双 backend 共用同一库时只跑一次）。
+   * 内存 firedKeys 只能防单进程内重复；此处用 last_run_at 原子 UPDATE 做分布式去重。
+   */
+  private async claimAutoSlot(jobId: string, now: Date): Promise<boolean> {
+    const p = hkParts(now)
+    const slotStart = hkWallToUtcDate(p.y, p.m, p.d, p.hour, p.minute, 0)
+    const n = await this.prisma.$executeRaw`
+      UPDATE "scheduled_jobs"
+      SET
+        "last_run_at" = ${now},
+        "last_run_status" = 'running',
+        "last_run_message" = ${'執行中…'},
+        "updated_at" = CURRENT_TIMESTAMP
+      WHERE "id" = ${jobId}
+        AND (
+          "last_run_at" IS NULL
+          OR "last_run_at" < ${slotStart}
+        )
+    `
+    return Number(n) > 0
+  }
+
   /** 每分钟由 runner 调用 */
   async tickAuto(now = new Date()) {
     const jobs = await this.prisma.scheduledJob.findMany({
@@ -734,20 +759,16 @@ export class ScheduledJobsService implements OnModuleInit {
     })
     for (const job of jobs) {
       if (!matchesScheduleNow(job.recurrence, job.runTime, job.recurrenceConfig, now)) continue
-      const p = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'Asia/Hong_Kong',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      }).formatToParts(now)
-      const get = (t: Intl.DateTimeFormatPartTypes) => p.find((x) => x.type === t)?.value || ''
-      const key = `${get('year')}${get('month')}${get('day')}${get('hour')}${get('minute')}`
+      const p = hkParts(now)
+      const key = `${p.y}${String(p.m).padStart(2, '0')}${String(p.d).padStart(2, '0')}${String(p.hour).padStart(2, '0')}${String(p.minute).padStart(2, '0')}`
       if (this.firedKeys.get(job.id) === key) continue
       this.firedKeys.set(job.id, key)
       try {
+        const claimed = await this.claimAutoSlot(job.id, now)
+        if (!claimed) {
+          this.logger.debug(`Skip auto job ${job.code}: slot ${key} already claimed`)
+          continue
+        }
         await this.runJob(job.id, 'auto', null)
       } catch (e) {
         this.logger.error(
