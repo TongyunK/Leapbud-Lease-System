@@ -2111,7 +2111,7 @@ export default {
     changePaymentCycleTitle: '變更繳費周期',
     changePaymentCycleSubmit: '確認變更',
     changePaymentCycleHint:
-      '僅處理最新一張未取消的自動租金發票：取消原票後按新周期重開（縮短按已收瀑布只開需掛賬的期次，其餘交日任務；拉長開一期），已收瀑布分攤至新票；更早發票不動。金額變更不改原票。',
+      '僅處理最新一張未取消的自動租金發票：取消原票後按新周期重開（縮短按淨額瀑布只開需掛賬的期次，其餘交日任務；拉長開一期）。已結清退款留在原票審計，瀑布按淨額（已收−已退）換綁至新票；未打清退款單須先打清。更早發票不動。',
     changePaymentCycleCurrent: '當前周期',
     changePaymentCycleNext: '新周期',
     changePaymentCycleReason: '原因',

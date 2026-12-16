@@ -265,14 +265,12 @@ export class CashFlowsQueryService {
         invoiceCode = (recv?.invoice?.invoiceCode || '').trim()
       }
 
+      // 出账归属只认退款明细上的应收／发票号描述；勿跟收据头（换绑后会误挂新票）
       const itemOr: Prisma.RefundItemWhereInput[] = []
       if (receivableId) {
-        itemOr.push({ receivableId }, { receipt: { receivableId } })
+        itemOr.push({ receivableId })
       } else if (invoiceId) {
-        itemOr.push(
-          { receivable: { invoiceId } },
-          { receipt: { invoiceId } },
-        )
+        itemOr.push({ receivable: { invoiceId } })
         if (invoiceCode) {
           itemOr.push({ description: { startsWith: invoiceCode } })
         }
@@ -519,7 +517,7 @@ export class CashFlowsQueryService {
                 some: {
                   OR: [
                     { receivable: { invoiceId } },
-                    { receipt: { invoiceId } },
+                    // 勿用 receipt.invoiceId：收据头换绑后旧退款会误挂新票
                     ...(invoiceCode
                       ? [{ description: { startsWith: invoiceCode } }]
                       : []),
@@ -562,7 +560,7 @@ export class CashFlowsQueryService {
                 some: {
                   OR: [
                     { receivableId },
-                    { receipt: { receivableId } },
+                    // 勿用 receipt.receivableId：换绑后旧退款会误挂新应收
                     ...(invoiceCode
                       ? [{ description: { startsWith: invoiceCode } }]
                       : []),

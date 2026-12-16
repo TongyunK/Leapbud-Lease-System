@@ -7,6 +7,7 @@ import {
   BookingDepositMovementType,
   Prisma,
   ReceiptKind,
+  RefundOrderStatus,
 } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import {
@@ -94,6 +95,54 @@ type DepositChunk = {
   movementDate: Date
   remark: string
   createdById: string | null
+}
+
+/**
+ * 将现金／定金块从尾部收缩，使合计 ≈ net（已收−已退后的可换绑净额）。
+ * 收缩下来的 residual 仍挂原取消票，保证收据分摊合计与票面一致；退款单不搬家。
+ */
+function shrinkChunksToNet(
+  cashChunks: CashChunk[],
+  depositChunks: DepositChunk[],
+  net: number,
+): {
+  cash: CashChunk[]
+  deposit: DepositChunk[]
+  residualCash: CashChunk[]
+  residualDeposit: DepositChunk[]
+  net: number
+} {
+  const target = round2(Math.max(0, net))
+  let gross = round2(
+    cashChunks.reduce((s0, c) => s0 + c.amount, 0) +
+      depositChunks.reduce((s0, c) => s0 + c.amount, 0),
+  )
+  let shrink = round2(Math.max(0, gross - target))
+  const residualCash: CashChunk[] = []
+  const residualDeposit: DepositChunk[] = []
+  for (let i = cashChunks.length - 1; i >= 0 && shrink > 0.009; i--) {
+    const take = round2(Math.min(cashChunks[i].amount, shrink))
+    if (take > 0.009) {
+      residualCash.unshift({ ...cashChunks[i], amount: take })
+      cashChunks[i].amount = round2(cashChunks[i].amount - take)
+      shrink = round2(shrink - take)
+    }
+  }
+  for (let i = depositChunks.length - 1; i >= 0 && shrink > 0.009; i--) {
+    const take = round2(Math.min(depositChunks[i].amount, shrink))
+    if (take > 0.009) {
+      residualDeposit.unshift({ ...depositChunks[i], amount: take })
+      depositChunks[i].amount = round2(depositChunks[i].amount - take)
+      shrink = round2(shrink - take)
+    }
+  }
+  const cash = cashChunks.filter((c) => c.amount > 0.009)
+  const deposit = depositChunks.filter((c) => c.amount > 0.009)
+  const nextNet = round2(
+    cash.reduce((s0, c) => s0 + c.amount, 0) +
+      deposit.reduce((s0, c) => s0 + c.amount, 0),
+  )
+  return { cash, deposit, residualCash, residualDeposit, net: nextNet }
 }
 
 @Injectable()
@@ -256,6 +305,17 @@ export class ContractPaymentCycleService {
         })),
         actorId: actor,
         remark,
+      })
+
+      // 已退净额对应的分摊／抵扣留在原取消票，收据合计与退款单审计不搬家
+      await this.parkRefundedResidual(tx, {
+        contractId: prepared.contract.id,
+        oldInvoiceId: oldInv.id,
+        oldReceivableId: oldRecvIds[0] || '',
+        residualCash: oldInv.residualCashChunks || [],
+        residualDeposit: oldInv.residualDepositChunks || [],
+        cycleRemark,
+        actorId: actor,
       })
 
       const syncIds = [
@@ -436,22 +496,45 @@ export class ContractPaymentCycleService {
       )
     }
 
-    const refunded = round2(
+    const recvIds = latest.receivables.map((r) => r.id)
+    // 未打清的退款单仍会继续动账，禁止变更；已打清／已取消的退款保留在原票审计
+    if (recvIds.length) {
+      const openRefund = await this.prisma.refundOrder.findFirst({
+        where: {
+          status: {
+            in: [RefundOrderStatus.pending, RefundOrderStatus.partial],
+          },
+          items: { some: { receivableId: { in: recvIds } } },
+        },
+        select: { id: true, refundCode: true },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (openRefund) {
+        throw new BadRequestException(
+          `最新租金发票仍有未打清退款单（${openRefund.refundCode || openRefund.id}），请先打清后再变更缴费周期`,
+        )
+      }
+    }
+
+    const refundedTotal = round2(
       latest.receivables.reduce(
         (sum, r) => sum + Number(r.refundedAmount?.toString() || 0),
         0,
       ),
     )
-    if (refunded > 0.009) {
-      throw new BadRequestException(
-        '最新租金发票已有退款记录，请先处理退款相关单据后再变更缴费周期',
-      )
-    }
+    const receivedTotal = round2(
+      latest.receivables.reduce(
+        (sum, r) => sum + Number(r.receivedAmount?.toString() || 0),
+        0,
+      ),
+    )
+    /** 可换绑净额 = 已收 − 已退（退款单不搬家） */
+    const netHang = round2(Math.max(0, receivedTotal - refundedTotal))
 
-    const cashChunks: CashChunk[] = []
+    const cashChunksRaw: CashChunk[] = []
     for (const r of latest.receivables) {
       for (const a of r.receiptAllocations) {
-        cashChunks.push({
+        cashChunksRaw.push({
           kind: 'alloc',
           allocId: a.id,
           receiptId: a.receiptId,
@@ -459,7 +542,7 @@ export class ContractPaymentCycleService {
         })
       }
       for (const rc of r.receipts) {
-        cashChunks.push({
+        cashChunksRaw.push({
           kind: 'legacy',
           receiptId: rc.id,
           amount: round2(Number(rc.amount.toString())),
@@ -469,7 +552,7 @@ export class ContractPaymentCycleService {
 
     const depositMoves = await this.prisma.bookingDepositMovement.findMany({
       where: {
-        receivableId: { in: latest.receivables.map((r) => r.id) },
+        receivableId: { in: recvIds },
         type: BookingDepositMovementType.apply,
       },
       select: {
@@ -482,7 +565,7 @@ export class ContractPaymentCycleService {
       },
       orderBy: [{ movementDate: 'asc' }, { createdAt: 'asc' }],
     })
-    const depositChunks: DepositChunk[] = depositMoves.map((m) => ({
+    const depositChunksRaw: DepositChunk[] = depositMoves.map((m) => ({
       kind: 'deposit',
       movementId: m.id,
       bookingDepositReceiptId: m.bookingDepositReceiptId,
@@ -492,9 +575,15 @@ export class ContractPaymentCycleService {
       createdById: m.createdById,
     }))
 
-    const netReceived = round2(
-      cashChunks.reduce((s0, c) => s0 + c.amount, 0) +
-        depositChunks.reduce((s0, c) => s0 + c.amount, 0),
+    const shrunk = shrinkChunksToNet(cashChunksRaw, depositChunksRaw, netHang)
+    const cashChunks = shrunk.cash
+    const depositChunks = shrunk.deposit
+    const residualCashChunks = shrunk.residualCash
+    const residualDepositChunks = shrunk.residualDeposit
+    const netReceived = shrunk.net
+    const refundedParked = round2(
+      residualCashChunks.reduce((s0, c) => s0 + c.amount, 0) +
+        residualDepositChunks.reduce((s0, c) => s0 + c.amount, 0),
     )
 
     let plannedPeriods: BillingPeriod[] = []
@@ -599,11 +688,15 @@ export class ContractPaymentCycleService {
         receivables: latest.receivables,
         cashChunks,
         depositChunks,
+        residualCashChunks,
+        residualDepositChunks,
+        refundedParked,
       },
       plannedPeriods,
       plannedInvoices,
       deferredInvoices,
       netReceived,
+      refundedTotal,
       waterfallPreview,
     }
   }
@@ -711,6 +804,95 @@ export class ContractPaymentCycleService {
       deferredInvoices: prepared.deferredInvoices || [],
       netReceived: prepared.netReceived,
       waterfall: prepared.waterfallPreview,
+    }
+  }
+
+  /** 已退对应的收款块留在原取消票，避免收据分摊合计缺口；退款单仍指向原应收 */
+  private async parkRefundedResidual(
+    tx: Prisma.TransactionClient,
+    input: {
+      contractId: string
+      oldInvoiceId: string
+      oldReceivableId: string
+      residualCash: CashChunk[]
+      residualDeposit: DepositChunk[]
+      cycleRemark: string
+      actorId: string | null
+    },
+  ) {
+    if (!input.oldReceivableId) return
+    const parkRemark = `${input.cycleRemark}｜已退部分留原票`
+    let sortCounter = 8000
+    for (const chunk of input.residualCash) {
+      if (chunk.amount <= 0.009 || !chunk.receiptId) continue
+      const existing = await tx.receiptAllocation.findUnique({
+        where: {
+          receiptId_receivableId: {
+            receiptId: chunk.receiptId,
+            receivableId: input.oldReceivableId,
+          },
+        },
+        select: { id: true, amount: true },
+      })
+      if (existing) {
+        await tx.receiptAllocation.update({
+          where: { id: existing.id },
+          data: {
+            amount: dec(round2(Number(existing.amount.toString()) + chunk.amount)),
+            invoiceId: input.oldInvoiceId,
+            remark: parkRemark,
+            updatedById: input.actorId,
+          },
+        })
+      } else {
+        await tx.receiptAllocation.create({
+          data: {
+            receiptId: chunk.receiptId,
+            receivableId: input.oldReceivableId,
+            invoiceId: input.oldInvoiceId,
+            amount: dec(chunk.amount),
+            sortOrder: sortCounter++,
+            remark: parkRemark,
+            createdById: input.actorId,
+            updatedById: input.actorId,
+          },
+        })
+      }
+    }
+
+    for (const chunk of input.residualDeposit) {
+      if (chunk.amount <= 0.009) continue
+      const mov = await tx.bookingDepositMovement.findUnique({
+        where: { id: chunk.movementId },
+        select: { id: true, receivableId: true },
+      })
+      if (mov && !mov.receivableId) {
+        await tx.bookingDepositMovement.update({
+          where: { id: chunk.movementId },
+          data: {
+            amount: dec(chunk.amount),
+            receivableId: input.oldReceivableId,
+            invoiceId: input.oldInvoiceId,
+            remark: s(chunk.remark) ? `${chunk.remark}｜${parkRemark}` : parkRemark,
+            updatedById: input.actorId,
+          },
+        })
+        continue
+      }
+      await tx.bookingDepositMovement.create({
+        data: {
+          bookingDepositReceiptId: chunk.bookingDepositReceiptId,
+          contractId: input.contractId,
+          type: BookingDepositMovementType.apply,
+          amount: dec(chunk.amount),
+          movementDate: chunk.movementDate,
+          receivableId: input.oldReceivableId,
+          invoiceId: input.oldInvoiceId,
+          remark: parkRemark,
+          createdById: chunk.createdById || input.actorId,
+          updatedById: input.actorId,
+        },
+      })
     }
   }
 

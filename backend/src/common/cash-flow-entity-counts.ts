@@ -17,8 +17,8 @@ const DEPOSIT_LINK_TYPES = ['apply', 'refund'] as const
  * 入账：合并收款收据可按分摊挂到多张发票（同一入账流水共享，符合实收）；
  * 若收款用了定金余额抵扣，亦挂上定金收据（及历史 offset 收据）的入账流水。
  * 定金抵扣退回后 apply 已冲、改记 refund，仍须靠 refund 动账挂回定金入账流水。
- * 出账：只按退款明细的应收／收据头 invoiceId 归属；勿用「收据分摊含本发票」
- * ——否则一张合并收据上、只退 A 票的出账会被 B 票误挂。
+ * 出账：只按退款明细的应收 invoiceId 归属；勿用收据头／分摊上的 invoiceId
+ * ——缴费周期变更等会把收据头换绑到新票，旧票已结算退款不应跟到新票。
  */
 export function cashFlowWhereForInvoice(invoiceId: string): Prisma.CashFlowWhereInput {
   const id = (invoiceId || '').trim()
@@ -44,12 +44,7 @@ export function cashFlowWhereForInvoice(invoiceId: string): Prisma.CashFlowWhere
       {
         refundOrder: {
           items: {
-            some: {
-              OR: [
-                { receivable: { invoiceId: id } },
-                { receipt: { invoiceId: id } },
-              ],
-            },
+            some: { receivable: { invoiceId: id } },
           },
         },
       },
@@ -59,7 +54,7 @@ export function cashFlowWhereForInvoice(invoiceId: string): Prisma.CashFlowWhere
 
 /**
  * 应收关联：收据入账 ∪ 定金抵扣入账 ∪ 退款单出账。
- * 出账只认明细 receivableId／收据头 receivableId，勿用合并收据分摊误挂其它应收的退款。
+ * 出账只认明细 receivableId（勿跟收据头 receivableId——换绑后会误挂新应收）。
  */
 export function cashFlowWhereForReceivable(
   receivableId: string,
@@ -87,9 +82,7 @@ export function cashFlowWhereForReceivable(
       {
         refundOrder: {
           items: {
-            some: {
-              OR: [{ receivableId: id }, { receipt: { receivableId: id } }],
-            },
+            some: { receivableId: id },
           },
         },
       },
@@ -246,12 +239,7 @@ export async function cashFlowCountsForInvoices(
         {
           refundOrder: {
             items: {
-              some: {
-                OR: [
-                  { receivable: { invoiceId: { in: invoiceIds } } },
-                  { receipt: { invoiceId: { in: invoiceIds } } },
-                ],
-              },
+              some: { receivable: { invoiceId: { in: invoiceIds } } },
             },
           },
         },
@@ -277,7 +265,6 @@ export async function cashFlowCountsForInvoices(
             select: {
               description: true,
               receivable: { select: { invoiceId: true } },
-              receipt: { select: { invoiceId: true } },
             },
           },
         },
@@ -287,8 +274,8 @@ export async function cashFlowCountsForInvoices(
   for (const flow of outFlows) {
     const targets = new Set<string>()
     for (const it of flow.refundOrder?.items ?? []) {
+      // 勿用 receipt.invoiceId：收据头换绑后旧退款会误挂新票
       if (it.receivable?.invoiceId) targets.add(it.receivable.invoiceId)
-      else if (it.receipt?.invoiceId) targets.add(it.receipt.invoiceId)
       const code = leadingCode(it.description)
       const byCode = code ? codeToId.get(code) : undefined
       if (byCode) targets.add(byCode)
@@ -406,12 +393,7 @@ export async function cashFlowCountsForReceivables(
         {
           refundOrder: {
             items: {
-              some: {
-                OR: [
-                  { receivableId: { in: receivableIds } },
-                  { receipt: { receivableId: { in: receivableIds } } },
-                ],
-              },
+              some: { receivableId: { in: receivableIds } },
             },
           },
         },
@@ -435,7 +417,6 @@ export async function cashFlowCountsForReceivables(
             select: {
               description: true,
               receivableId: true,
-              receipt: { select: { receivableId: true } },
             },
           },
         },
@@ -445,8 +426,8 @@ export async function cashFlowCountsForReceivables(
   for (const flow of outFlows) {
     const targets = new Set<string>()
     for (const it of flow.refundOrder?.items ?? []) {
+      // 勿用 receipt.receivableId：换绑后旧退款会误挂新应收
       if (it.receivableId) targets.add(it.receivableId)
-      else if (it.receipt?.receivableId) targets.add(it.receipt.receivableId)
       const code = leadingCode(it.description)
       for (const rid of codeToRecvIds.get(code) || []) targets.add(rid)
     }

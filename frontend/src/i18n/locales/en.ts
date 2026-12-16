@@ -2149,7 +2149,7 @@ export default {
     changePaymentCycleTitle: 'Change payment cycle',
     changePaymentCycleSubmit: 'Confirm change',
     changePaymentCycleHint:
-      'Only the latest non-cancelled auto rent invoice is affected: cancel it, recreate by the new cycle (shorten: open only periods needed to hang received amounts, defer the rest to the daily job; lengthen: one invoice), and waterfall paid amounts. Earlier invoices stay unchanged. Amount changes never edit the original invoice.',
+      'Only the latest non-cancelled auto rent invoice is affected: cancel it, recreate by the new cycle (shorten: open periods needed for the net hang; defer the rest; lengthen: one invoice). Settled refunds stay on the old invoice for audit; waterfall rebinds the net (received − refunded). Unpaid refund orders must be cleared first. Earlier invoices stay unchanged.',
     changePaymentCycleCurrent: 'Current cycle',
     changePaymentCycleNext: 'New cycle',
     changePaymentCycleReason: 'Reason',
