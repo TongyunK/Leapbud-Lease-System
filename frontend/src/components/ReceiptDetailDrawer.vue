@@ -23,6 +23,7 @@ import {
   type TextLinkPart,
   type TextLinkTarget,
 } from '@/utils/textLinkSplit'
+import { splitAutoRemarkLines } from '@/utils/autoRemark'
 import { previewReceiptPdfApi, prefetchReceiptPdfApi } from '@/api/document-templates'
 import { fetchInvoices } from '@/api/invoices'
 import {
@@ -190,16 +191,10 @@ const detailLinkMap = computed(() => {
   return map
 })
 
-/** 备注按 ｜ / | 拆成多条，序号 + 换行；倒序（新→旧） */
-const remarkLines = computed(() => {
-  const text = (props.record?.remark || '').trim()
-  if (!text) return [] as string[]
-  return text
-    .split(/\s*[｜|]\s*/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .reverse()
-})
+/** 备注按换行／竖线拆成多条，序号 + 换行；倒序（新→旧） */
+const remarkLines = computed(() =>
+  splitAutoRemarkLines(props.record?.remark).reverse(),
+)
 
 const changeLogRebindTableRows = computed(() =>
   flattenReceiptChangeLogRebindTableRows(props.record?.changeLog),
@@ -301,14 +296,9 @@ function movementRemarkVisible(
   return true
 }
 
-/** 动账备注按 ｜ 拆条、序号、新→旧；行内仍可点发票号 */
+/** 动账备注按换行／竖线拆条、序号、新→旧；行内仍可点发票号 */
 function movementRemarkLines(m: BookingDepositMovement): TextLinkPart[][] {
-  const text = (m.remark || '').trim()
-  if (!text) return []
-  return text
-    .split(/\s*[｜|]\s*/)
-    .map((s) => s.trim())
-    .filter(Boolean)
+  return splitAutoRemarkLines(m.remark)
     .reverse()
     .map((line) => splitTextByLinkCodes(line, detailLinkMap.value))
 }

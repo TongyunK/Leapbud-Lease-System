@@ -99,6 +99,7 @@ import CustomerCreateDialog from '@/components/CustomerCreateDialog.vue'
 import ContractReceivePaymentDialog from '@/components/ContractReceivePaymentDialog.vue'
 import ContractTerminateDialog from '@/components/ContractTerminateDialog.vue'
 import ContractVacateDetailDialog from '@/components/ContractVacateDetailDialog.vue'
+import ContractRenewDetailDialog from '@/components/ContractRenewDetailDialog.vue'
 import RefundOrderDetailDrawer from '@/components/RefundOrderDetailDrawer.vue'
 import RelatedCashFlowsDrawer from '@/components/RelatedCashFlowsDrawer.vue'
 import CashFlowDetailDrawer from '@/components/CashFlowDetailDrawer.vue'
@@ -135,6 +136,7 @@ import { useUserStore } from '@/stores/user'
 import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import { EMPTY_FILTER_VALUE, packFilterValues } from '@/utils/columnFilter'
 import {
   addDaysYmd,
@@ -244,6 +246,9 @@ const terminateVisible = ref(false)
 const terminateContract = ref<ContractRecord | null>(null)
 const terminateZIndex = ref<number | undefined>(undefined)
 const vacateDetailVisible = ref(false)
+const renewDetailVisible = ref(false)
+const renewDetailContract = ref<ContractRecord | null>(null)
+const renewDetailZIndex = ref<number | undefined>(undefined)
 const vacateDetailContract = ref<ContractRecord | null>(null)
 /** 详情弹窗结算类型：退租 VACATE／取消 CANCEL */
 const endDetailSettlementType = ref<'VACATE' | 'CANCEL'>('VACATE')
@@ -286,14 +291,21 @@ function isCancelledContractStatus(status?: string | null) {
   return (status || '').trim() === '已取消'
 }
 
+function isRenewedContract(row: ContractRecord | null | undefined) {
+  if (!row) return false
+  if ((row.status || '').trim() === '已續約') return true
+  return Boolean(row.renewedToId)
+}
+
 /**
  * 結束组主按钮：取消／退租／详情（按状态互斥）
  * - 簽約中 → 取消
  * - 可退租 → 退租
  * - 已退租／有结算 → 详情（退租结算）
  * - 已取消 → 详情（取消结算）
+ * - 已續約 → 详情（续约结果）
  */
-type ContractEndAction = 'cancel' | 'terminate' | 'vacateDetail' | 'cancelDetail'
+type ContractEndAction = 'cancel' | 'terminate' | 'vacateDetail' | 'cancelDetail' | 'renewDetail'
 
 function endActionOf(row: ContractRecord | null | undefined): ContractEndAction | null {
   if (!row) return null
@@ -301,14 +313,19 @@ function endActionOf(row: ContractRecord | null | undefined): ContractEndAction 
   if (canViewVacateSettlement(row)) return 'vacateDetail'
   if (isSigningContractStatus(row.status)) return perms.update ? 'cancel' : null
   if (isCancelledContractStatus(row.status)) return 'cancelDetail'
+  if (isRenewedContract(row)) return 'renewDetail'
   return null
+}
+
+function isEndDetailAction(action: ContractEndAction | null) {
+  return action === 'vacateDetail' || action === 'cancelDetail' || action === 'renewDetail'
 }
 
 function endActionLabel(row: ContractRecord | null | undefined) {
   const action = endActionOf(row)
   if (action === 'terminate') return t('contract.terminateLease')
   if (action === 'cancel') return t('contract.cancel')
-  if (action === 'vacateDetail' || action === 'cancelDetail') {
+  if (isEndDetailAction(action)) {
     return t('contract.viewVacateSettlement')
   }
   return t('contract.viewVacateSettlement')
@@ -347,7 +364,20 @@ function onContractEndAction(row: ContractRecord) {
     openEndSettlementDetail(row, 'VACATE')
     return
   }
+  if (action === 'renewDetail') {
+    openRenewDetail(row)
+    return
+  }
   openEndSettlementDetail(row, 'CANCEL')
+}
+
+function openRenewDetail(row: ContractRecord) {
+  renewDetailContract.value = row
+  renewDetailZIndex.value = allocZ(
+    contractMoreVisible.value ? FEATURE_DIALOG_ABOVE_MORE_Z : undefined,
+  )
+  if (renewDetailZIndex.value != null) raiseFloor(renewDetailZIndex.value)
+  renewDetailVisible.value = true
 }
 
 /** 退租／取消结算共用详情弹窗 */
@@ -637,6 +667,7 @@ function isContractMoreFeatureUiOpen() {
     topUpVisible.value ||
     terminateVisible.value ||
     vacateDetailVisible.value ||
+    renewDetailVisible.value ||
     cancelVisible.value ||
     settlementRefundVisible.value ||
     relatedInvoicesDrawerVisible.value
@@ -1356,6 +1387,35 @@ const topUpForm = reactive({
   paymentMethod: null as string | null,
   paymentVoucher: '',
   remark: '',
+})
+const topUpPaymentMethodSelectRef = ref<{ $el?: HTMLElement } | null>(null)
+const topUpPaymentMethodPopperWidth = ref('')
+const topUpPaymentMethodPopperStyle = computed(() => {
+  const base = topUpFieldPopperStyle.value ? { ...topUpFieldPopperStyle.value } : {}
+  const width = topUpPaymentMethodPopperWidth.value
+  if (!width) return Object.keys(base).length ? base : undefined
+  return { ...base, width, minWidth: width }
+})
+
+function syncTopUpPaymentMethodPopperWidth() {
+  const el = topUpPaymentMethodSelectRef.value?.$el
+  const width = el?.offsetWidth ?? 0
+  topUpPaymentMethodPopperWidth.value = width > 0 ? `${width}px` : ''
+}
+
+function onTopUpPaymentMethodVisible(open: boolean) {
+  if (!open) return
+  syncTopUpPaymentMethodPopperWidth()
+  void nextTick(() => syncTopUpPaymentMethodPopperWidth())
+}
+
+watch(topUpVisible, async (open) => {
+  if (!open) {
+    topUpPaymentMethodPopperWidth.value = ''
+    return
+  }
+  await nextTick()
+  syncTopUpPaymentMethodPopperWidth()
 })
 
 function todayYmdLocal() {
@@ -3550,7 +3610,7 @@ async function openEdit(row: ContractRecord) {
     roomNameText: row.roomNameText || row.roomName || '',
     subleaseMark: row.subleaseMark || '',
     attachment: row.attachment || '',
-    remark: row.remark || '',
+    remark: formatAutoRemarkMultiline(row.remark),
   })
   periods.value = row.periods?.length
     ? row.periods.map((p) => ({
@@ -3654,7 +3714,7 @@ async function openCopy(row: ContractRecord) {
     attachment: src.attachment || '',
     remark: (() => {
       const prefix = t('contract.copyRemarkPrefix', { code: src.contractCode || src.id })
-      const old = (src.remark || '').trim()
+      const old = formatAutoRemarkMultiline(src.remark)
       if (!old) return prefix
       if (old.includes(prefix)) return old
       return `${prefix}\n${old}`
@@ -5412,7 +5472,9 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
               :class="
                 endActionOf(contractMoreRow) === 'cancel'
                   ? 'action-pill--cancel-contract'
-                  : 'action-pill--danger'
+                  : isEndDetailAction(endActionOf(contractMoreRow))
+                    ? 'action-pill--view'
+                    : 'action-pill--danger'
               "
               role="menuitem"
               :disabled="!endActionOf(contractMoreRow)"
@@ -5521,6 +5583,23 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       @open-refund-order="openRefundOrderFromVacate"
       @collect-payment="onCollectFromEndDetail"
       @refund="onRefundFromEndDetail"
+    />
+    <ContractRenewDetailDialog
+      v-model="renewDetailVisible"
+      :contract="renewDetailContract"
+      :z-index="renewDetailZIndex"
+      @open-contract="
+        (id) => {
+          if (renewDetailZIndex != null) raiseFloor(renewDetailZIndex)
+          relationDrawers?.openContractSide(id, { zIndex: renewDetailZIndex })
+        }
+      "
+      @open-invoice="
+        (id) => {
+          if (renewDetailZIndex != null) raiseFloor(renewDetailZIndex)
+          relationDrawers?.openInvoiceSide(id, { zIndex: renewDetailZIndex })
+        }
+      "
     />
     <RefundOrderDetailDrawer
       v-model="refundOrderDrawerVisible"
@@ -6632,7 +6711,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             <AttachmentField v-model="form.attachment" :disabled="formReadonly" />
           </el-form-item>
           <el-form-item :label="t('contract.fields.remark')">
-            <el-input v-model="form.remark" type="textarea" :rows="2" />
+            <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
           </el-form-item>
         </section>
 
@@ -6849,6 +6928,7 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
           :required="topUpForm.mode === 'new_receipt'"
         >
           <el-select
+            ref="topUpPaymentMethodSelectRef"
             fit-input-width
             v-model="topUpForm.paymentMethod"
             filterable
@@ -6857,10 +6937,19 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             style="width: 100%"
             :placeholder="t('common.pleaseSelect')"
             :disabled="topUpForm.mode === 'merge' && !!mergeTargetReceiptMethod"
-            popper-class="top-up-dlg-popper"
-            :popper-style="topUpFieldPopperStyle"
+            popper-class="top-up-dlg-popper top-up-payment-method-select-popper"
+            :popper-style="topUpPaymentMethodPopperStyle"
+            @visible-change="onTopUpPaymentMethodVisible"
           >
-            <el-option v-for="pm in RECEIPT_PAYMENT_METHODS" :key="pm" :label="pm" :value="pm" />
+            <el-option
+              v-for="pm in RECEIPT_PAYMENT_METHODS"
+              :key="pm"
+              :label="pm"
+              :value="pm"
+              :title="pm"
+            >
+              <span class="select-option-ellipsis" :title="pm">{{ pm }}</span>
+            </el-option>
           </el-select>
         </el-form-item>
         <el-form-item :label="t('contract.fields.paymentVoucher')">

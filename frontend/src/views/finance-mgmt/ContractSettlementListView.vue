@@ -74,6 +74,7 @@ import {
   contractSettlementTypeTone,
 } from '@/constants/statusBadges'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import { packFilterValues } from '@/utils/columnFilter'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
@@ -1147,7 +1148,7 @@ async function openEdit(row: ContractSettlementRecord) {
     doorKeyReturnedQty: row.doorKeyReturnedQty ?? 0,
     smartCardReturnedQty: row.smartCardReturnedQty ?? 0,
     siteCondition: row.siteCondition || '',
-    remark: row.remark || '',
+    remark: formatAutoRemarkMultiline(row.remark),
   })
   seedContractOption(row)
   deductionRows.value = []
@@ -2670,7 +2671,7 @@ onMounted(() => {
           </div>
           <el-form label-position="top" class="vacate-form">
             <el-form-item :label="t('contractSettlement.fields.remark')">
-              <el-input v-model="form.remark" type="textarea" :rows="2" resize="none" />
+              <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" resize="none" />
             </el-form-item>
           </el-form>
         </section>

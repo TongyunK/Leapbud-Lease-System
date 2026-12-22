@@ -8,6 +8,7 @@ import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { cashFlowDirectionTone, cashFlowSourceTypeTone } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 
 const visible = defineModel<boolean>({ default: false })
 
@@ -166,7 +167,7 @@ function onOpenSourceRef() {
           </div>
           <div>
             <dt>{{ t('common.remark') }}</dt>
-            <dd>{{ dash(record.remark) }}</dd>
+            <dd>{{ dash(formatAutoRemarkMultiline(record.remark)) }}</dd>
           </div>
         </dl>
       </section>

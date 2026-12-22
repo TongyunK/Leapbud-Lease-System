@@ -18,6 +18,7 @@ import {
 import { fetchReceivables } from '@/api/receivables'
 import { fetchRefundOrders } from '@/api/refund-orders'
 import { formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import AttachmentField from '@/components/AttachmentField.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
@@ -1153,9 +1154,9 @@ function loanToneClass(row: ContractSettlementItemRecord) {
           class="term-dlg__remark"
         >
           <el-input
-            :model-value="record.remark"
+            :model-value="formatAutoRemarkMultiline(record.remark)"
             type="textarea"
-            :rows="2"
+            :autosize="{ minRows: 2, maxRows: 12 }"
             resize="none"
             disabled
           />

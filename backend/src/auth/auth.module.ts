@@ -5,6 +5,8 @@ import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { MailModule } from '../mail/mail.module';
 import { LoginCaptchaService } from './login-captcha.service';
+import { UserApiKeysService } from './user-api-keys.service';
+import { JwtAuthGuard } from './jwt-auth.guard';
 
 @Module({
   imports: [
@@ -21,7 +23,7 @@ import { LoginCaptchaService } from './login-captcha.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, LoginCaptchaService],
-  exports: [JwtModule, AuthService],
+  providers: [AuthService, LoginCaptchaService, UserApiKeysService, JwtAuthGuard],
+  exports: [JwtModule, AuthService, UserApiKeysService, JwtAuthGuard],
 })
 export class AuthModule {}

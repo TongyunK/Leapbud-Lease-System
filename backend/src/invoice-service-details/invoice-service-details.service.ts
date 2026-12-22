@@ -38,6 +38,8 @@ function decimalField(v: number, field: string): Prisma.Decimal {
   return new Prisma.Decimal(n);
 }
 
+const CANCELLED_INVOICE_DETAIL_LOCKED = '已取消的发票不可再改服务细节';
+
 function feeSubtotal(
   quantity: Prisma.Decimal,
   unitAmount: Prisma.Decimal,
@@ -203,6 +205,7 @@ export class InvoiceServiceDetailsService {
 
   async create(dto: CreateInvoiceServiceDetailDto, actor = '') {
     const invoice = await this.resolveInvoice(dto.invoiceId, dto.invoiceCode);
+    this.assertInvoiceOpenForDetails(invoice.status);
     const quantity = decimalField(dto.quantity ?? 0, 'quantity');
     const unitAmount = decimalField(dto.unitAmount ?? 0, 'unitAmount');
     const subtotal = feeSubtotal(quantity, unitAmount, dto.subtotal);
@@ -250,12 +253,14 @@ export class InvoiceServiceDetailsService {
                 ...(invoiceIdHints.length ? [{ id: { in: invoiceIdHints } }] : []),
               ],
             },
-            select: { id: true, invoiceCode: true },
+            select: { id: true, invoiceCode: true, status: true },
           })
         : [];
     const invoiceByCode = new Map(
       invoices
-        .filter((inv): inv is { id: string; invoiceCode: string } => Boolean(inv.invoiceCode))
+        .filter((inv): inv is { id: string; invoiceCode: string; status: string } =>
+          Boolean(inv.invoiceCode),
+        )
         .map((inv) => [inv.invoiceCode.toLowerCase(), inv]),
     );
     const invoiceById = new Map(invoices.map((inv) => [inv.id, inv]));
@@ -295,13 +300,13 @@ export class InvoiceServiceDetailsService {
         continue;
       }
 
-      let invoice: { id: string; invoiceCode: string | null } | null = null;
+      let invoice: { id: string; invoiceCode: string | null; status?: string | null } | null = null;
       if (invoiceIdHint) {
         invoice =
           invoiceById.get(invoiceIdHint) ||
           (await this.prisma.invoice.findUnique({
             where: { id: invoiceIdHint },
-            select: { id: true, invoiceCode: true },
+            select: { id: true, invoiceCode: true, status: true },
           }));
       } else if (invoiceCode) {
         invoice = invoiceByCode.get(invoiceCode.toLowerCase()) || null;
@@ -317,6 +322,15 @@ export class InvoiceServiceDetailsService {
             : `發票 ID「${invoiceIdHint}」未找到`,
           keys,
         );
+        continue;
+      }
+
+      if (s(invoice.status) === '已取消') {
+        failed += 1;
+        pushImportIssue(issues, 'failed', CANCELLED_INVOICE_DETAIL_LOCKED, {
+          ...keys,
+          發票編號: invoice.invoiceCode || invoice.id,
+        });
         continue;
       }
 
@@ -370,7 +384,10 @@ export class InvoiceServiceDetailsService {
     const invoiceId =
       dto.invoiceId !== undefined ? s(dto.invoiceId) : existing.invoiceId;
     if (!invoiceId) throw new BadRequestException('invoiceId is required');
-    await this.assertInvoice(invoiceId);
+    const currentInvoice = await this.assertInvoice(existing.invoiceId);
+    this.assertInvoiceOpenForDetails(currentInvoice.status);
+    const invoice = await this.assertInvoice(invoiceId);
+    this.assertInvoiceOpenForDetails(invoice.status);
 
     const quantity =
       dto.quantity !== undefined
@@ -409,6 +426,8 @@ export class InvoiceServiceDetailsService {
   async remove(id: string) {
     const existing = await this.prisma.invoiceServiceDetail.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Invoice service detail ${id} not found`);
+    const invoice = await this.assertInvoice(existing.invoiceId);
+    this.assertInvoiceOpenForDetails(invoice.status);
     await this.prisma.invoiceServiceDetail.delete({ where: { id } });
     return { success: true };
   }
@@ -423,7 +442,7 @@ export class InvoiceServiceDetailsService {
     if (id) {
       const row = await this.prisma.invoice.findUnique({
         where: { id },
-        select: { id: true, invoiceCode: true },
+        select: { id: true, invoiceCode: true, status: true },
       });
       if (!row) throw new BadRequestException('Invalid invoiceId');
       return row;
@@ -431,7 +450,7 @@ export class InvoiceServiceDetailsService {
     if (code) {
       const row = await this.prisma.invoice.findUnique({
         where: { invoiceCode: code },
-        select: { id: true, invoiceCode: true },
+        select: { id: true, invoiceCode: true, status: true },
       });
       if (!row) throw new BadRequestException('Invalid invoiceCode');
       return row;
@@ -442,9 +461,15 @@ export class InvoiceServiceDetailsService {
   private async assertInvoice(invoiceId: string) {
     const row = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
-      select: { id: true },
+      select: { id: true, status: true },
     });
     if (!row) throw new BadRequestException('Invalid invoiceId');
     return row;
+  }
+
+  private assertInvoiceOpenForDetails(status?: string | null) {
+    if (s(status) === '已取消') {
+      throw new BadRequestException(CANCELLED_INVOICE_DETAIL_LOCKED);
+    }
   }
 }

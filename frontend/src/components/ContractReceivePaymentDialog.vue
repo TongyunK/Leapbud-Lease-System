@@ -23,6 +23,7 @@ import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useTableColWidth } from '@/composables/useTableColWidth'
 import { formatMoney } from '@/utils/format'
+import { receivableValidityKey } from '@/constants/statusBadges'
 import { isImageAttachment, isPdfAttachment } from '@/utils/attachmentUrl'
 import TablePagination from '@/components/TablePagination.vue'
 import { useClientPagination } from '@/composables/useClientPagination'
@@ -175,13 +176,14 @@ const selectedOutstanding = computed(() =>
   selectedRows.value.reduce((sum, r) => sum + Math.max(0, Number(r.receivableAmount ?? 0)), 0),
 )
 
-const collectableSelected = computed(() =>
-  selectedRows.value.filter((r) => Number(r.receivableAmount ?? 0) > 0),
-)
+function isCollectableReceivable(row: ReceivableRecord) {
+  if (receivableValidityKey(row.invoiceStatus) === 'invalid') return false
+  return Number(row.receivableAmount ?? 0) > 0.009
+}
 
-const unpaidBillCount = computed(
-  () => rows.value.filter((r) => Number(r.receivableAmount ?? 0) > 0.009).length,
-)
+const collectableSelected = computed(() => selectedRows.value.filter(isCollectableReceivable))
+
+const unpaidBillCount = computed(() => rows.value.filter(isCollectableReceivable).length)
 
 const bookingBalance = computed(() => Math.max(0, Number(bookingAccount.value?.balance ?? 0)))
 
@@ -359,6 +361,7 @@ async function loadRows() {
         pageSize: 500,
         sortBy: 'invoiceDate',
         sortDir: 'desc',
+        validity: 'active',
       }),
       fetchBookingDepositByContractApi(contractId).catch(() => ({ data: null })),
     ])
@@ -643,7 +646,7 @@ function onViewCustomer() {
           class="receive-pay__table"
           @selection-change="onSelectionChange"
         >
-        <el-table-column type="selection" width="44" />
+        <el-table-column type="selection" width="44" :selectable="isCollectableReceivable" />
         <el-table-column type="index" label="#" width="52" :index="rowIndex" />
         <el-table-column
           :label="t('receivable.fields.invoiceCode')"

@@ -51,6 +51,7 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatAutoRemarkInline, formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import { packFilterValues } from '@/utils/columnFilter'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import { ACTION_COL_ICON, useActionColWidth } from '@/composables/useActionColWidth'
@@ -454,7 +455,7 @@ async function openConductRefund(row: DepositRefundRecord) {
   conductForm.refundDate = todayYmd()
   conductForm.actualRefundAmount = row.actualRefundAmount
   conductForm.bookingDepositRefundAmount = row.bookingDepositRefundAmount ?? 0
-  conductForm.remark = row.remark || ''
+  conductForm.remark = formatAutoRemarkMultiline(row.remark)
   conductPendingAttachments.value = []
   conductBookingBalance.value = 0
   conductVisible.value = true
@@ -562,7 +563,7 @@ async function openEdit(row: DepositRefundRecord) {
     actualRefundAmount: row.actualRefundAmount,
     bookingDepositRefundAmount: row.bookingDepositRefundAmount ?? 0,
     handlerId: row.handlerId || '',
-    remark: row.remark || '',
+    remark: formatAutoRemarkMultiline(row.remark),
   })
   resetFormAttachments()
   formExistingAttachments.value = [...(row.attachments || [])]
@@ -1230,7 +1231,7 @@ async function onImportFile(ev: Event) {
             :min-width="textColW(t('depositRefund.fields.remark'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ row.remark || '—' }}</template>
+            <template #default="{ row }">{{ formatAutoRemarkInline(row.remark) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('depositRefund.fields.receivableCount'), { interactive: true, contentMin: 80 })"
@@ -1435,7 +1436,7 @@ async function onImportFile(ev: Event) {
             />
           </el-form-item>
           <el-form-item :label="t('depositRefund.fields.remark')" class="span-2">
-            <el-input v-model="conductForm.remark" type="textarea" :rows="2" />
+            <el-input v-model="conductForm.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
           </el-form-item>
         </div>
       </el-form>
@@ -1624,7 +1625,7 @@ async function onImportFile(ev: Event) {
             />
           </el-form-item>
           <el-form-item :label="t('depositRefund.fields.remark')" class="span-2">
-            <el-input v-model="form.remark" type="textarea" :rows="2" />
+            <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
           </el-form-item>
         </div>
       </el-form>

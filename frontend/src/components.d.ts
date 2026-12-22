@@ -32,6 +32,7 @@ declare module 'vue' {
     ContractLoanItemDetailDrawer: typeof import('./components/ContractLoanItemDetailDrawer.vue')['default']
     ContractPeriodDetailDrawer: typeof import('./components/ContractPeriodDetailDrawer.vue')['default']
     ContractReceivePaymentDialog: typeof import('./components/ContractReceivePaymentDialog.vue')['default']
+    ContractRenewDetailDialog: typeof import('./components/ContractRenewDetailDialog.vue')['default']
     ContractRenewDialog: typeof import('./components/ContractRenewDialog.vue')['default']
     ContractSettlementDetailDrawer: typeof import('./components/ContractSettlementDetailDrawer.vue')['default']
     ContractSettlementItemsDialog: typeof import('./components/ContractSettlementItemsDialog.vue')['default']

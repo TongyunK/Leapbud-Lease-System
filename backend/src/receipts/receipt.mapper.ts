@@ -1,6 +1,15 @@
-import type { Contract, Customer, Invoice, Receipt, ReceiptAttachment, Receivable } from '@prisma/client'
+import type {
+  Contract,
+  Customer,
+  Invoice,
+  Occupant,
+  Receipt,
+  ReceiptAttachment,
+  Receivable,
+} from '@prisma/client'
 import { Prisma } from '@prisma/client'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
+import { normalizeWhatsappPhone } from '../common/whatsapp-phone'
 
 function iso(d: Date) {
   return d.toISOString()
@@ -82,9 +91,16 @@ export type ReceiptRefundItemLite = {
 }
 
 export type ReceiptWithRelations = Receipt & {
-  customer?: Pick<Customer, 'id' | 'customerCode' | 'name'> | null
+  customer?:
+    | (Pick<Customer, 'id' | 'customerCode' | 'name'> & {
+        primaryOccupant?: Pick<
+          Occupant,
+          'whatsapp' | 'mobilePhone' | 'contactPhone' | 'email'
+        > | null
+      })
+    | null
   contract?: Pick<Contract, 'id' | 'contractCode'> | null
-  invoice?: Pick<Invoice, 'id' | 'invoiceCode'> | null
+  invoice?: Pick<Invoice, 'id' | 'invoiceCode' | 'whatsappNumber'> | null
   receivable?: Pick<Receivable, 'id' | 'receivableCode'> | null
   allocations?: ReceiptAllocationRow[]
   attachments?: ReceiptAttachmentRow[]
@@ -131,9 +147,23 @@ function receiptRefundStatus(
 
 /** 勿整体 as const：allocations.orderBy 需可变数组以兼容 Prisma Include */
 export const receiptInclude: Prisma.ReceiptInclude = {
-  customer: { select: { id: true, customerCode: true, name: true } },
+  customer: {
+    select: {
+      id: true,
+      customerCode: true,
+      name: true,
+      primaryOccupant: {
+        select: {
+          whatsapp: true,
+          mobilePhone: true,
+          contactPhone: true,
+          email: true,
+        },
+      },
+    },
+  },
   contract: { select: { id: true, contractCode: true } },
-  invoice: { select: { id: true, invoiceCode: true } },
+  invoice: { select: { id: true, invoiceCode: true, whatsappNumber: true } },
   receivable: { select: { id: true, receivableCode: true } },
   allocations: {
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -148,6 +178,28 @@ export const receiptInclude: Prisma.ReceiptInclude = {
   },
   _count: { select: { cashFlows: true } },
   ...auditUserInclude,
+}
+
+/** 与手动发送 WhatsApp 相同：主使用者 WhatsApp → 关联发票号码 → 手机 → 联络电话 */
+function resolveReceiptSendWhatsapp(row: ReceiptWithRelations): string {
+  const occupant = row.customer?.primaryOccupant
+  for (const raw of [
+    occupant?.whatsapp,
+    row.invoice?.whatsappNumber,
+    occupant?.mobilePhone,
+    occupant?.contactPhone,
+  ]) {
+    const p = normalizeWhatsappPhone(raw)
+    if (p.startsWith('+') && p.length >= 8) return p
+  }
+  return ''
+}
+
+/** 与手动发送 Email 相同：客户主使用者电邮 */
+function resolveReceiptSendEmail(row: ReceiptWithRelations): string {
+  const email = String(row.customer?.primaryOccupant?.email || '').trim()
+  if (!email || !email.includes('@') || email.length < 5) return ''
+  return email
 }
 
 function joinUniqueCodes(codes: Array<string | null | undefined>) {
@@ -207,6 +259,8 @@ export function toReceiptDto(row: ReceiptWithRelations) {
     /** none=无退；partial=部分退；full=已全额退 */
     refundStatus: receiptRefundStatus(amount, refundedAmount),
     remark: row.remark,
+    sendWhatsappTo: resolveReceiptSendWhatsapp(row),
+    sendEmailTo: resolveReceiptSendEmail(row),
     allocations,
     attachments: (row.attachments ?? []).map(toReceiptAttachmentDto),
     cashFlowCount: row._count?.cashFlows ?? 0,

@@ -4,12 +4,14 @@ import type {
   Customer,
   Invoice,
   InvoiceServiceDetail,
+  Occupant,
   Room,
   User,
 } from '@prisma/client'
 import { Prisma } from '@prisma/client'
 import { auditActorLabel, auditUserInclude, type AuditUserRef } from '../common/audit'
 import { collectionStatusFromReceivableRows } from '../common/collection-status'
+import { normalizeWhatsappPhone } from '../common/whatsapp-phone'
 
 function iso(d: Date) {
   return d.toISOString()
@@ -53,7 +55,14 @@ export type InvoiceWithRelations = Invoice & {
     serviceDetails: number
   }
   contract?: Pick<Contract, 'id' | 'contractCode'> | null
-  customer?: Pick<Customer, 'id' | 'customerCode' | 'name'> | null
+  customer?:
+    | (Pick<Customer, 'id' | 'customerCode' | 'name'> & {
+        primaryOccupant?: Pick<
+          Occupant,
+          'whatsapp' | 'mobilePhone' | 'contactPhone' | 'email'
+        > | null
+      })
+    | null
   room?:
     | (Pick<Room, 'id' | 'roomCode' | 'name' | 'sizeSqft' | 'buildingId'> & {
         building?: Pick<Building, 'id' | 'name'> | null
@@ -105,7 +114,21 @@ export const invoiceInclude = {
     },
   },
   contract: { select: { id: true, contractCode: true } },
-  customer: { select: { id: true, customerCode: true, name: true } },
+  customer: {
+    select: {
+      id: true,
+      customerCode: true,
+      name: true,
+      primaryOccupant: {
+        select: {
+          whatsapp: true,
+          mobilePhone: true,
+          contactPhone: true,
+          email: true,
+        },
+      },
+    },
+  },
   room: {
     select: {
       id: true,
@@ -133,6 +156,28 @@ export const invoiceInclude = {
 function salesManagerLabel(u?: SalesManagerLite | null) {
   if (!u) return ''
   return (u.displayName || '').trim() || u.account
+}
+
+/** 与手动发送 WhatsApp 相同：主使用者 WhatsApp → 发票号码 → 手机 → 联络电话 */
+function resolveInvoiceSendWhatsapp(row: InvoiceWithRelations): string {
+  const occupant = row.customer?.primaryOccupant
+  for (const raw of [
+    occupant?.whatsapp,
+    row.whatsappNumber,
+    occupant?.mobilePhone,
+    occupant?.contactPhone,
+  ]) {
+    const p = normalizeWhatsappPhone(raw)
+    if (p.startsWith('+') && p.length >= 8) return p
+  }
+  return ''
+}
+
+/** 与手动发送 Email 相同：客户主使用者电邮 */
+function resolveInvoiceSendEmail(row: InvoiceWithRelations): string {
+  const email = String(row.customer?.primaryOccupant?.email || '').trim()
+  if (!email || !email.includes('@') || email.length < 5) return ''
+  return email
 }
 
 export function toInvoiceServiceDetailDto(row: InvoiceServiceDetailRow) {
@@ -193,6 +238,8 @@ export function toInvoiceDto(row: InvoiceWithRelations) {
     roomNameText: row.roomNameText,
     notes: row.notes,
     whatsappNumber: row.whatsappNumber,
+    sendWhatsappTo: resolveInvoiceSendWhatsapp(row),
+    sendEmailTo: resolveInvoiceSendEmail(row),
     shortTermRentalCode: row.shortTermRentalCode,
     rentalStartDate: dateTimeMinute(row.rentalStartDate),
     rentalEndDate: dateTimeMinute(row.rentalEndDate),

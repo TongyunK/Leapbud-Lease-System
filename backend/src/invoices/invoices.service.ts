@@ -20,6 +20,7 @@ import {
   UpdateInvoiceDto,
 } from './dto/invoice.dto'
 import { cashFlowCountsForInvoices } from '../common/cash-flow-entity-counts'
+import { normalizeAutoRemark } from '../common/auto-remark'
 import { invoiceInclude, toInvoiceDto } from './invoice.mapper'
 import { InvoiceAutoService } from './invoice-auto.service'
 import { RefundOrdersService } from '../contract-settlements/refund-orders.service'
@@ -30,6 +31,7 @@ import {
 } from '../receipts/receivable-received.sync'
 import {
   dateRangeFilter,
+  hkDateTimeDayRangeFilter,
   paginateArgs,
   parsePage,
   parsePageSize,
@@ -134,6 +136,25 @@ function nullId(v?: string | null): string | null {
   const t = s(v)
   return t || null
 }
+
+function dateOnlyKey(d: Date | null | undefined) {
+  if (!d) return ''
+  return d.toISOString().slice(0, 10)
+}
+
+function dateTimeMinuteKey(d: Date | null | undefined) {
+  if (!d) return ''
+  const iso = d.toISOString()
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`
+}
+
+function moneyClose(a: unknown, b: unknown) {
+  const na = Number(a?.toString?.() ?? a ?? 0)
+  const nb = Number(b?.toString?.() ?? b ?? 0)
+  return Math.abs((Number.isFinite(na) ? na : 0) - (Number.isFinite(nb) ? nb : 0)) <= 0.009
+}
+
+const CANCELLED_INVOICE_REMARK_ONLY = '已取消的发票仅可修改备注'
 
 @Injectable()
 export class InvoicesService {
@@ -458,7 +479,7 @@ export class InvoicesService {
     if (params.createdAtEmpty) {
       pushAndClause(where, { id: '__no_match__' })
     } else {
-      const createdRange = dateRangeFilter(params.createdAtFrom, params.createdAtTo)
+      const createdRange = hkDateTimeDayRangeFilter(params.createdAtFrom, params.createdAtTo)
       if (createdRange) where.createdAt = createdRange
     }
 
@@ -643,7 +664,7 @@ export class InvoicesService {
       refundDate,
       paymentMethod: s(dto.paymentMethod),
       handlerId: actorId || null,
-      remark: s(dto.remark) || `发票退款 ${snap.invoiceCode}`,
+      remark: normalizeAutoRemark(dto.remark) || `发票退款 ${snap.invoiceCode}`,
       items,
       actorId: actorId || null,
     })
@@ -912,7 +933,7 @@ export class InvoicesService {
             notes: s(dto.notes),
             whatsappNumber: s(dto.whatsappNumber),
             shortTermRentalCode: s(dto.shortTermRentalCode),
-            remark: s(dto.remark),
+            remark: normalizeAutoRemark(dto.remark),
             createdById: actorId || null,
             updatedById: actorId || null,
           },
@@ -1011,7 +1032,7 @@ export class InvoicesService {
             rentalEndDate: rentalEnd,
             rentalDurationText: s(dto.rentalDurationText),
             referredByCustomerId,
-            remark: s(dto.remark),
+            remark: normalizeAutoRemark(dto.remark),
             createdById: actorId || null,
             updatedById: actorId || null,
           },
@@ -1036,8 +1057,17 @@ export class InvoicesService {
   }
 
   async update(id: string, dto: UpdateInvoiceDto, actorId?: string | null) {
-    const existing = await this.prisma.invoice.findUnique({ where: { id } })
+    const existing = await this.prisma.invoice.findUnique({
+      where: { id },
+      include: {
+        serviceDetails: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] },
+      },
+    })
     if (!existing) throw new NotFoundException('Invoice not found')
+
+    if (s(existing.status) === '已取消') {
+      return this.updateCancelledInvoiceRemark(id, existing, dto, actorId)
+    }
 
     const source = this.normalizeInvoiceSource(dto.source ?? existing.source)
     let contractId = existing.contractId
@@ -1194,7 +1224,7 @@ export class InvoicesService {
                   ? s(dto.rentalDurationText)
                   : undefined,
             referredByCustomerId: source === 'short_term' ? referredByCustomerId : undefined,
-            remark: dto.remark !== undefined ? s(dto.remark) : undefined,
+            remark: dto.remark !== undefined ? normalizeAutoRemark(dto.remark) : undefined,
             updatedById: actorId || null,
           },
         })
@@ -1263,7 +1293,7 @@ export class InvoicesService {
     if (dto.paymentDueDate !== undefined) {
       data.paymentDueDate = parseDateOnly(dto.paymentDueDate, 'paymentDueDate')
     }
-    if (dto.remark !== undefined) data.remark = s(dto.remark)
+    if (dto.remark !== undefined) data.remark = normalizeAutoRemark(dto.remark)
 
     if (dto.salesManagerId !== undefined) {
       const salesManagerId = nullId(dto.salesManagerId)
@@ -1280,8 +1310,132 @@ export class InvoicesService {
     const where: Prisma.InvoiceWhereInput = { id: { in: ids } }
     await this.access.constrain(where, 'viaRoom')
 
+    const frozenKeys = businessKeys.filter((k) => k !== 'remark' && k !== 'updatedById')
+    if (frozenKeys.length) {
+      const cancelled = await this.prisma.invoice.count({
+        where: { AND: [where, { status: '已取消' }] },
+      })
+      if (cancelled > 0) {
+        throw new BadRequestException(CANCELLED_INVOICE_REMARK_ONLY)
+      }
+    }
+
     const result = await this.prisma.invoice.updateMany({ where, data })
     return { updated: result.count, requested: ids.length }
+  }
+
+  /** 已取消发票：冻结业务字段，仅允许改备注 */
+  private async updateCancelledInvoiceRemark(
+    id: string,
+    existing: Prisma.InvoiceGetPayload<{
+      include: { serviceDetails: true }
+    }>,
+    dto: UpdateInvoiceDto,
+    actorId?: string | null,
+  ) {
+    this.assertCancelledInvoiceFrozenFields(existing, dto)
+    await this.prisma.invoice.update({
+      where: { id },
+      data: {
+        ...(dto.remark !== undefined ? { remark: normalizeAutoRemark(dto.remark) } : {}),
+        updatedById: actorId || null,
+      },
+    })
+    return this.findOne(id)
+  }
+
+  private assertCancelledInvoiceFrozenFields(
+    existing: Prisma.InvoiceGetPayload<{ include: { serviceDetails: true } }>,
+    dto: UpdateInvoiceDto,
+  ) {
+    const fail = () => {
+      throw new BadRequestException(CANCELLED_INVOICE_REMARK_ONLY)
+    }
+    if (
+      dto.source !== undefined &&
+      this.normalizeInvoiceSource(dto.source) !== this.normalizeInvoiceSource(existing.source)
+    ) {
+      fail()
+    }
+    if (dto.contractId !== undefined && s(dto.contractId) !== s(existing.contractId)) fail()
+    if (dto.invoiceCode !== undefined && s(dto.invoiceCode) && s(dto.invoiceCode) !== s(existing.invoiceCode)) {
+      fail()
+    }
+    if (dto.customerId !== undefined && s(dto.customerId) !== s(existing.customerId)) fail()
+    if (dto.roomId !== undefined && s(dto.roomId) !== s(existing.roomId)) fail()
+    if (
+      dto.invoiceType !== undefined &&
+      normalizeInvoiceTypeStored(dto.invoiceType) !== normalizeInvoiceTypeStored(existing.invoiceType)
+    ) {
+      fail()
+    }
+    if (dto.description !== undefined && s(dto.description) !== s(existing.description)) fail()
+    if (dto.amount !== undefined && !moneyClose(dto.amount, existing.amount)) fail()
+    if (dto.status !== undefined && s(dto.status) && s(dto.status) !== s(existing.status)) fail()
+    if (dto.invoiceDate !== undefined && s(dto.invoiceDate) !== dateOnlyKey(existing.invoiceDate)) {
+      fail()
+    }
+    if (
+      dto.paymentDueDate !== undefined &&
+      s(dto.paymentDueDate) !== dateOnlyKey(existing.paymentDueDate)
+    ) {
+      fail()
+    }
+    if (dto.salesManagerId !== undefined && s(dto.salesManagerId) !== s(existing.salesManagerId)) {
+      fail()
+    }
+    if (dto.relatedReceivableRef !== undefined && s(dto.relatedReceivableRef) !== s(existing.relatedReceivableRef)) {
+      fail()
+    }
+    if (dto.attachment !== undefined && s(dto.attachment) !== s(existing.attachment)) fail()
+    if (dto.roomNameText !== undefined && s(dto.roomNameText) !== s(existing.roomNameText)) fail()
+    if (dto.notes !== undefined && s(dto.notes) !== s(existing.notes)) fail()
+    if (dto.whatsappNumber !== undefined && s(dto.whatsappNumber) !== s(existing.whatsappNumber)) {
+      fail()
+    }
+    if (
+      dto.shortTermRentalCode !== undefined &&
+      s(dto.shortTermRentalCode) !== s(existing.shortTermRentalCode)
+    ) {
+      fail()
+    }
+    if (
+      dto.rentalStartDate !== undefined &&
+      s(dto.rentalStartDate) !== dateTimeMinuteKey(existing.rentalStartDate)
+    ) {
+      fail()
+    }
+    if (
+      dto.rentalEndDate !== undefined &&
+      s(dto.rentalEndDate) !== dateTimeMinuteKey(existing.rentalEndDate)
+    ) {
+      fail()
+    }
+    if (
+      dto.rentalDurationText !== undefined &&
+      s(dto.rentalDurationText) !== s(existing.rentalDurationText)
+    ) {
+      fail()
+    }
+    if (
+      dto.referredByCustomerId !== undefined &&
+      s(dto.referredByCustomerId) !== s(existing.referredByCustomerId)
+    ) {
+      fail()
+    }
+    if (dto.serviceDetails !== undefined) {
+      const next = dto.serviceDetails
+      const prev = existing.serviceDetails
+      if (next.length !== prev.length) fail()
+      for (let i = 0; i < next.length; i++) {
+        const a = next[i]!
+        const b = prev[i]!
+        if (s(a.description) !== s(b.description)) fail()
+        if (!moneyClose(a.quantity, b.quantity)) fail()
+        if (!moneyClose(a.unitAmount, b.unitAmount)) fail()
+        if (s(a.remark) !== s(b.remark)) fail()
+      }
+    }
   }
 
   async importBatch(dto: ImportInvoicesDto, actorId?: string | null) {

@@ -206,6 +206,10 @@ model User {
   updatedUsers User[] @relation("UserUpdatedBy")
   /// 密码重置验证码
   passwordResetTokens PasswordResetToken[]
+  /// 个人 MCP／Integration API Key
+  apiKeys UserApiKey[]
+  /// API Key 查看明文邮箱验证码
+  apiKeyViewTokens UserApiKeyViewToken[]
 
   /// 作为创建人：房间配置
   createdRoomConfigOptions RoomConfigOption[] @relation("RoomConfigOptionCreatedBy")
@@ -413,6 +417,62 @@ model PasswordResetToken {
   @@index([userId])
   @@index([expiresAt])
   @@map("password_reset_tokens")
+}
+
+/// 用户个人 API Key（MCP／Integration；明文可经邮箱验证后再次查看）
+model UserApiKey {
+  /// 主键
+  id         String    @id @default(cuid())
+  /// 所属用户 ID
+  userId     String    @map("user_id")
+  /// 所属用户
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// 备注名称（如 Manus、本机 Cursor）
+  name       String    @default("")
+  /// 密钥前缀（展示用，如 lbk_a1b2c3d4）
+  keyPrefix  String    @map("key_prefix")
+  /// 完整密钥的 SHA-256 十六进制哈希（不可逆，鉴权用）
+  keyHash    String    @unique @map("key_hash")
+  /// 完整密钥可逆密文（enc:v1…；供邮箱验证后查看；旧 Key 可能为空）
+  keyCipher  String?   @map("key_cipher")
+  /// 最后使用时间（鉴权成功时更新）
+  lastUsedAt DateTime? @map("last_used_at")
+  /// 吊销时间（空=有效）
+  revokedAt  DateTime? @map("revoked_at")
+  /// 创建时间
+  createdAt  DateTime  @default(now()) @map("created_at")
+  /// 查看明文验证码
+  viewTokens UserApiKeyViewToken[]
+
+  @@index([userId])
+  @@index([userId, revokedAt])
+  @@map("user_api_keys")
+}
+
+/// API Key 查看明文邮箱验证码（绑定具体 Key）
+model UserApiKeyViewToken {
+  /// 主键
+  id         String    @id @default(cuid())
+  /// 所属用户 ID
+  userId     String    @map("user_id")
+  /// 所属用户
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// 所属 API Key ID
+  apiKeyId   String    @map("api_key_id")
+  /// 所属 API Key
+  apiKey     UserApiKey @relation(fields: [apiKeyId], references: [id], onDelete: Cascade)
+  /// 验证码哈希（不可明文）
+  codeHash   String    @map("code_hash")
+  /// 过期时间
+  expiresAt  DateTime  @map("expires_at")
+  /// 使用时间（空=未使用）
+  consumedAt DateTime? @map("consumed_at")
+  /// 创建时间
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, apiKeyId])
+  @@index([expiresAt])
+  @@map("user_api_key_view_tokens")
 }
 
 /// 房间配置字典：尺寸区间 / 窗户 / 空调

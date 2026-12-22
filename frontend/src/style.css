@@ -2230,6 +2230,18 @@ button {
   z-index: 5000 !important;
 }
 
+/* 加收定金：收款方式下拉与输入框同宽（短枚举默认会收成内容宽） */
+.top-up-payment-method-select-popper.el-select__popper,
+.top-up-payment-method-select-popper.el-popper {
+  box-sizing: border-box;
+}
+.top-up-payment-method-select-popper .el-select-dropdown,
+.top-up-payment-method-select-popper.el-select-dropdown {
+  width: 100% !important;
+  min-width: 100% !important;
+  box-sizing: border-box;
+}
+
 /* 办理退款弹窗：付款方式／日期浮层须盖过抬高后的 dialog（变量由弹窗打开时写入） */
 .settlement-refund-field-popper,
 .settlement-refund-field-popper.el-popper,
@@ -3929,6 +3941,7 @@ button {
   font-size: 0.92rem;
   line-height: 1.45;
   word-break: break-word;
+  white-space: pre-wrap;
 }
 
 .form-grid {

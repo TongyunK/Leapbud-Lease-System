@@ -3,6 +3,7 @@ import type { ImportBatchResult } from './customers'
 import type { ReceiptAttachmentRecord, ReceiptRecord } from '@/types/receipt'
 import type { ReceiptImportPayload } from '@/utils/receiptExport'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateInvoicePdfCache, invalidateReceiptPdfCache } from './document-templates'
 
 export type ReceiptWritePayload = {
   receiptCode?: string
@@ -108,7 +109,10 @@ export function createReceiptApi(
   payload: ReceiptWritePayload,
   opts?: { silentError?: boolean },
 ) {
-  return request.post<ReceiptRecord>('/receipts', payload, opts)
+  return request.post<ReceiptRecord>('/receipts', payload, opts).then((res) => {
+    invalidateInvoicePdfCache()
+    return res
+  })
 }
 
 export function updateReceiptApi(
@@ -116,11 +120,19 @@ export function updateReceiptApi(
   payload: Partial<ReceiptWritePayload>,
   opts?: { silentError?: boolean },
 ) {
-  return request.patch<ReceiptRecord>(`/receipts/${id}`, payload, opts)
+  return request.patch<ReceiptRecord>(`/receipts/${id}`, payload, opts).then((res) => {
+    invalidateReceiptPdfCache(id)
+    invalidateInvoicePdfCache()
+    return res
+  })
 }
 
 export function deleteReceiptApi(id: string) {
-  return request.delete<{ success: boolean }>(`/receipts/${id}`)
+  return request.delete<{ success: boolean }>(`/receipts/${id}`).then((res) => {
+    invalidateReceiptPdfCache(id)
+    invalidateInvoicePdfCache()
+    return res
+  })
 }
 
 /** 手动发送收据 WhatsApp（号码优先客户主使用者） */
@@ -149,7 +161,11 @@ export function batchDeleteReceiptsApi(ids: string[]) {
     deleted: number
     failed: number
     failures: Array<{ id: string; message: string }>
-  }>('/receipts/batch-delete', { ids })
+  }>('/receipts/batch-delete', { ids }).then((res) => {
+    invalidateReceiptPdfCache()
+    invalidateInvoicePdfCache()
+    return res
+  })
 }
 
 /** 批量修改收据字段（仅 SuperAdmin；仅提交的字段会更新） */
@@ -161,11 +177,21 @@ export type ReceiptBatchUpdatePayload = {
 }
 
 export function batchUpdateReceiptsApi(payload: ReceiptBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/receipts/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/receipts/batch-update', payload)
+    .then((res) => {
+      for (const id of payload.ids) invalidateReceiptPdfCache(id)
+      invalidateInvoicePdfCache()
+      return res
+    })
 }
 
 export function importReceiptsApi(items: ReceiptImportPayload[]) {
-  return request.post<ImportBatchResult>('/receipts/import', { items })
+  return request.post<ImportBatchResult>('/receipts/import', { items }).then((res) => {
+    invalidateReceiptPdfCache()
+    invalidateInvoicePdfCache()
+    return res
+  })
 }
 
 export function uploadReceiptAttachmentsApi(receiptId: string, files: File[]) {
@@ -289,7 +315,11 @@ export function collectWithBookingDepositApi(
     receiptIds: string[]
     movementIds: string[]
     account: BookingDepositAccount
-  }>('/receipts/collect-with-booking-deposit', payload, opts)
+  }>('/receipts/collect-with-booking-deposit', payload, opts).then((res) => {
+    invalidateInvoicePdfCache()
+    for (const id of res.data?.receiptIds || []) invalidateReceiptPdfCache(id)
+    return res
+  })
 }
 
 export function refundBookingDepositApi(
@@ -305,7 +335,11 @@ export function refundBookingDepositApi(
   return request.post<{
     movement: BookingDepositMovement
     account: BookingDepositAccount
-  }>('/receipts/booking-deposit/refund', payload, opts)
+  }>('/receipts/booking-deposit/refund', payload, opts).then((res) => {
+    invalidateInvoicePdfCache()
+    invalidateReceiptPdfCache()
+    return res
+  })
 }
 
 /** 签约中加收定金（默认新开收据；merge=合并到指定已有定金收据） */
@@ -326,5 +360,8 @@ export function topUpBookingDepositApi(
   return request.post<{
     movement: BookingDepositMovement
     account: BookingDepositAccount
-  }>('/receipts/booking-deposit/top-up', payload, opts)
+  }>('/receipts/booking-deposit/top-up', payload, opts).then((res) => {
+    invalidateReceiptPdfCache(payload.mergeReceiptId)
+    return res
+  })
 }

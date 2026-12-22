@@ -2,6 +2,7 @@ import request from './request'
 import type { OccupantRecord } from '@/types/customer'
 import type { ImportBatchResult } from './customers'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateAgreementPdfCache } from './document-templates'
 
 export type OccupantListQuery = {
   keyword?: string
@@ -72,7 +73,10 @@ export function createOccupantApi(payload: OccupantWritePayload) {
 }
 
 export function updateOccupantApi(id: string, payload: Partial<OccupantWritePayload>) {
-  return request.patch<OccupantRecord>(`/occupants/${id}`, payload)
+  return request.patch<OccupantRecord>(`/occupants/${id}`, payload).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }
 
 export function deleteOccupantApi(id: string) {
@@ -102,9 +106,17 @@ export type OccupantBatchUpdatePayload = {
 }
 
 export function batchUpdateOccupantsApi(payload: OccupantBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/occupants/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/occupants/batch-update', payload)
+    .then((res) => {
+      invalidateAgreementPdfCache()
+      return res
+    })
 }
 
 export function importOccupantsApi(items: OccupantWritePayload[]) {
-  return request.post<ImportBatchResult>('/occupants/import', { items })
+  return request.post<ImportBatchResult>('/occupants/import', { items }).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }

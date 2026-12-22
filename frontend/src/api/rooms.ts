@@ -2,6 +2,7 @@ import request from './request'
 import type { RoomImageRecord, RoomRecord, RoomStatus } from '@/types/room'
 import type { ImportBatchResult } from './customers'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateAllPrintPdfCaches } from './document-templates'
 
 export type RoomWritePayload = {
   roomCode: string
@@ -132,7 +133,10 @@ export function createRoomApi(payload: RoomWritePayload) {
 }
 
 export function updateRoomApi(id: string, payload: Partial<RoomWritePayload>) {
-  return request.patch<RoomRecord>(`/rooms/${id}`, payload)
+  return request.patch<RoomRecord>(`/rooms/${id}`, payload).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function deleteRoomApi(id: string) {
@@ -165,11 +169,19 @@ export type RoomBatchUpdatePayload = {
 }
 
 export function batchUpdateRoomsApi(payload: RoomBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/rooms/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/rooms/batch-update', payload)
+    .then((res) => {
+      invalidateAllPrintPdfCaches()
+      return res
+    })
 }
 
 export function importRoomsApi(items: RoomWritePayload[]) {
-  return request.post<ImportBatchResult>('/rooms/import', { items })
+  return request.post<ImportBatchResult>('/rooms/import', { items }).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function uploadRoomImagesApi(roomId: string, files: File[]) {

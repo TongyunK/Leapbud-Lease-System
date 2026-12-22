@@ -252,10 +252,12 @@ async function searchInvoicesRemote(query: string) {
       page: 1,
       pageSize: 40,
     })
-    invoiceSelectOptions.value = data.items.map((inv) => ({
-      value: inv.id,
-      label: invoiceOptionLabel(inv),
-    }))
+    invoiceSelectOptions.value = data.items
+      .filter((inv) => (inv.status || '').trim() !== '已取消')
+      .map((inv) => ({
+        value: inv.id,
+        label: invoiceOptionLabel(inv),
+      }))
   } catch {
     invoiceSelectOptions.value = []
   } finally {
@@ -291,7 +293,22 @@ function openCreate() {
   void searchInvoicesRemote('')
 }
 
+function isCancelledInvoiceDetail(row: InvoiceServiceDetailListRecord | null | undefined) {
+  return (row?.invoiceStatus || '').trim() === '已取消'
+}
+
+async function alertCancelledInvoiceDetail() {
+  await ElMessageBox.alert(t('invoiceServiceDetail.cancelledInvoiceLocked'), t('common.tip'), {
+    type: 'warning',
+    confirmButtonText: t('common.confirm'),
+  })
+}
+
 function openEdit(row: InvoiceServiceDetailListRecord) {
+  if (isCancelledInvoiceDetail(row)) {
+    void alertCancelledInvoiceDetail()
+    return
+  }
   editing.value = row
   Object.assign(form, {
     invoiceId: row.invoiceId || '',
@@ -329,7 +346,14 @@ function payloadFromForm(): InvoiceServiceDetailWritePayload {
 
 async function saveForm() {
   if (!form.invoiceId.trim()) {
-    ElMessage.warning(t('invoiceServiceDetail.invoiceRequired'))
+    await ElMessageBox.alert(t('invoiceServiceDetail.invoiceRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  if (isCancelledInvoiceDetail(editing.value)) {
+    await alertCancelledInvoiceDetail()
     return
   }
   try {
@@ -337,10 +361,16 @@ async function saveForm() {
     const invoiceId = payload.invoiceId || editing.value?.invoiceId || ''
     if (editing.value) {
       await updateInvoiceServiceDetailApi(editing.value.id, payload)
-      ElMessage.success(t('invoiceServiceDetail.updated'))
+      await ElMessageBox.alert(t('invoiceServiceDetail.updated'), t('common.tip'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     } else {
       await createInvoiceServiceDetailApi(payload)
-      ElMessage.success(t('invoiceServiceDetail.created'))
+      await ElMessageBox.alert(t('invoiceServiceDetail.created'), t('common.tip'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     }
     invalidateInvoicePdfCache(invoiceId)
     formVisible.value = false
@@ -351,6 +381,10 @@ async function saveForm() {
 }
 
 async function onDelete(row: InvoiceServiceDetailListRecord) {
+  if (isCancelledInvoiceDetail(row)) {
+    await alertCancelledInvoiceDetail()
+    return
+  }
   try {
     await ElMessageBox.confirm(
       t('invoiceServiceDetail.deleteConfirm', { desc: row.description || row.id }),
@@ -359,7 +393,10 @@ async function onDelete(row: InvoiceServiceDetailListRecord) {
     )
     await deleteInvoiceServiceDetailApi(row.id)
     invalidateInvoicePdfCache(row.invoiceId)
-    ElMessage.success(t('invoiceServiceDetail.deleted'))
+    await ElMessageBox.alert(t('invoiceServiceDetail.deleted'), t('common.tip'), {
+      type: 'success',
+      confirmButtonText: t('common.confirm'),
+    })
     await loadList()
   } catch {
     /* cancel */
@@ -841,6 +878,12 @@ async function onImportFile(ev: Event) {
                   v-admin-glow="perms.codes.update"
                   type="button"
                   class="action-pill action-pill--edit"
+                  :disabled="isCancelledInvoiceDetail(row)"
+                  :title="
+                    isCancelledInvoiceDetail(row)
+                      ? t('invoiceServiceDetail.cancelledInvoiceLocked')
+                      : undefined
+                  "
                   @click.stop="openEdit(row)"
                 >
                   {{ t('common.edit') }}
@@ -850,6 +893,12 @@ async function onImportFile(ev: Event) {
                   v-admin-glow="perms.codes.delete"
                   type="button"
                   class="action-pill action-pill--danger"
+                  :disabled="isCancelledInvoiceDetail(row)"
+                  :title="
+                    isCancelledInvoiceDetail(row)
+                      ? t('invoiceServiceDetail.cancelledInvoiceLocked')
+                      : undefined
+                  "
                   @click.stop="onDelete(row)"
                 >
                   {{ t('common.delete') }}

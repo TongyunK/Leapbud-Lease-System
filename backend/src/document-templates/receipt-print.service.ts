@@ -9,6 +9,7 @@ import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { fillDocxTemplate } from './docx-fill.util';
 import { convertDocxToPdf } from './pdf-convert.util';
+import { normalizeAutoRemark } from '../common/auto-remark';
 
 function s(v?: string | null) {
   return (v ?? '').trim();
@@ -174,7 +175,7 @@ export class ReceiptPrintService {
       amountRaw: decimalToFixed(receipt.amount) || '0.00',
       paymentMethod,
       cashCheque,
-      remark: s(receipt.remark),
+      remark: normalizeAutoRemark(receipt.remark),
       invoiceCode,
       contractCode: s(receipt.contract?.contractCode),
       receivableCode,

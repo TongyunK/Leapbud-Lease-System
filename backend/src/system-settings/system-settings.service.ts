@@ -34,8 +34,18 @@ import {
   SETTING_BRAND_TITLE,
   SETTING_CONTRACT_EXPIRING_SOON,
   SETTING_LOGIN_CAPTCHA_ENABLED,
+  SETTING_LOGIN_IDLE_LOGOUT_ENABLED,
+  SETTING_LOGIN_IDLE_LOGOUT_MINUTES,
   SETTING_LOGIN_LOCKOUT_MINUTES,
   SETTING_LOGIN_MAX_FAILED_ATTEMPTS,
+  SETTING_MCP_PUBLIC_URL,
+  SETTING_MCP_SERVER_NAME,
+  MCP_SETTING_KEYS,
+  MCP_SETTING_META,
+  isValidMcpServerName,
+  normalizeMcpPublicUrl,
+  normalizeMcpServerName,
+  resolveMcpPublicUrlValue,
   SETTING_MAIL_SENDING_EMAIL,
   SETTING_MAIL_SENDING_EMAIL_HOST,
   SETTING_MAIL_SENDING_EMAIL_PASSWORD,
@@ -51,6 +61,8 @@ import {
   mailSmtpFromValueMap,
   normalizeThemeColor,
   parseLoginCaptchaEnabled,
+  parseLoginIdleLogoutEnabled,
+  parseLoginIdleLogoutMinutes,
   parseLoginLockoutMinutes,
   parseLoginMaxFailedAttempts,
   type BrandingConfig,
@@ -78,6 +90,7 @@ import {
   UpdateBrandingDto,
   UpdateContractExpiringSoonDto,
   UpdateMailSmtpDto,
+  UpdateMcpDto,
   UpdateOpenNotifyChannelsDto,
   UpdateSystemSettingsDto,
   UpdateWhatsappApiDto,
@@ -91,6 +104,8 @@ export type SystemSettingsView = {
   loginMaxFailedAttempts: number
   loginLockoutMinutes: number
   loginCaptchaEnabled: boolean
+  loginIdleLogoutEnabled: boolean
+  loginIdleLogoutMinutes: number
   contractExpiringSoon: ContractExpiringSoonConfig
   mailSmtp: MailSmtpConfigView
   branding: BrandingConfig
@@ -98,6 +113,10 @@ export type SystemSettingsView = {
   whatsappAutoNotify: WhatsappAutoNotifyConfig
   /** 系统层已开放的通知发送方式 */
   openNotifyChannels: OccupantNotifyChannel[]
+  /** MCP 公网服务地址（无尾斜杠）；空则个人 Key 页回退环境变量 */
+  mcpPublicUrl: string
+  /** MCP 名称（配置 JSON 键名）；空则 leapbud */
+  mcpServerName: string
   updatedAt: string | null
   updatedBy: string | null
 }
@@ -457,6 +476,8 @@ export class SystemSettingsService {
       waRows,
       autoNotifyRow,
       openChannelsRow,
+      mcpUrlRow,
+      mcpNameRow,
     ] = await Promise.all([
       this.prisma.systemSetting.findUnique({
         where: { key: SETTING_RENT_INVOICE_LEAD_DAYS },
@@ -494,6 +515,14 @@ export class SystemSettingsService {
         where: { key: SETTING_NOTIFY_CHANNELS_OPEN },
         include: { updatedByUser: { select: auditUserSelect } },
       }),
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_MCP_PUBLIC_URL },
+        include: { updatedByUser: { select: auditUserSelect } },
+      }),
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_MCP_SERVER_NAME },
+        include: { updatedByUser: { select: auditUserSelect } },
+      }),
     ])
 
     const mailMap: Record<string, string> = {}
@@ -511,6 +540,8 @@ export class SystemSettingsService {
       expiringRow,
       autoNotifyRow,
       openChannelsRow,
+      mcpUrlRow,
+      mcpNameRow,
       ...mailRows,
       ...brandRows,
       ...loginRows,
@@ -535,15 +566,69 @@ export class SystemSettingsService {
       ),
       loginLockoutMinutes: parseLoginLockoutMinutes(loginMap[SETTING_LOGIN_LOCKOUT_MINUTES]),
       loginCaptchaEnabled: parseLoginCaptchaEnabled(loginMap[SETTING_LOGIN_CAPTCHA_ENABLED]),
+      loginIdleLogoutEnabled: parseLoginIdleLogoutEnabled(
+        loginMap[SETTING_LOGIN_IDLE_LOGOUT_ENABLED],
+      ),
+      loginIdleLogoutMinutes: parseLoginIdleLogoutMinutes(
+        loginMap[SETTING_LOGIN_IDLE_LOGOUT_MINUTES],
+      ),
       contractExpiringSoon: this.parseExpiringSoon(expiringRow?.value),
       mailSmtp: this.toMailSmtpView(mailSmtpFromValueMap(mailMap)),
       branding: brandingFromValueMap(brandMap, roomImagePublicUrl),
       whatsappApi: this.toWhatsappApiView(whatsappApiFromValueMap(waMap)),
       whatsappAutoNotify,
       openNotifyChannels: parseOpenNotifyChannels(openChannelsRow?.value),
+      mcpPublicUrl: normalizeMcpPublicUrl(mcpUrlRow?.value),
+      mcpServerName: normalizeMcpServerName(mcpNameRow?.value),
       updatedAt: newer?.updatedAt ? newer.updatedAt.toISOString() : null,
       updatedBy: auditActorLabel(newer?.updatedByUser) || null,
     }
+  }
+
+  /** 解析对外 MCP URL（设置 → 环境变量 → 公网文件根+/mcp → 本地默认） */
+  async resolveMcpPublicUrl(): Promise<string> {
+    const [mcpRow, fileBaseRow] = await Promise.all([
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_MCP_PUBLIC_URL },
+        select: { value: true },
+      }),
+      this.prisma.systemSetting.findUnique({
+        where: { key: SETTING_WHATSAPP_PUBLIC_FILE_BASE_URL },
+        select: { value: true },
+      }),
+    ])
+    return resolveMcpPublicUrlValue({
+      setting: mcpRow?.value,
+      publicFileBase: fileBaseRow?.value,
+    })
+  }
+
+  /** 解析 MCP 名称（设置空则 leapbud） */
+  async resolveMcpServerName(): Promise<string> {
+    const row = await this.prisma.systemSetting.findUnique({
+      where: { key: SETTING_MCP_SERVER_NAME },
+      select: { value: true },
+    })
+    return normalizeMcpServerName(row?.value)
+  }
+
+  async updateMcpPublicUrl(
+    dto: UpdateMcpDto,
+    actorId?: string | null,
+  ): Promise<SystemSettingsView> {
+    const mcpPublicUrl = normalizeMcpPublicUrl(dto.mcpPublicUrl)
+    if (mcpPublicUrl && !/^https?:\/\//i.test(mcpPublicUrl)) {
+      throw new BadRequestException('MCP 服務地址須以 http:// 或 https:// 開頭')
+    }
+    const mcpServerName = normalizeMcpServerName(dto.mcpServerName)
+    if (!isValidMcpServerName(mcpServerName)) {
+      throw new BadRequestException(
+        'MCP 名稱須以字母或數字開頭，僅可含字母、數字、底線、連字號，最長 64',
+      )
+    }
+    await this.upsertOneSetting(SETTING_MCP_PUBLIC_URL, mcpPublicUrl, actorId)
+    await this.upsertOneSetting(SETTING_MCP_SERVER_NAME, mcpServerName, actorId)
+    return this.getView()
   }
 
   async update(dto: UpdateSystemSettingsDto, actorId?: string | null): Promise<SystemSettingsView> {
@@ -556,6 +641,10 @@ export class SystemSettingsService {
     if (!Number.isFinite(lockMinutes) || lockMinutes < 1 || lockMinutes > 1440) {
       throw new BadRequestException('loginLockoutMinutes must be an integer between 1 and 1440')
     }
+    const idleMinutes = Math.trunc(Number(dto.loginIdleLogoutMinutes))
+    if (!Number.isFinite(idleMinutes) || idleMinutes < 1 || idleMinutes > 1440) {
+      throw new BadRequestException('loginIdleLogoutMinutes must be an integer between 1 and 1440')
+    }
 
     await Promise.all([
       this.upsertOneSetting(SETTING_LOGIN_MAX_FAILED_ATTEMPTS, String(maxFailed), actorId),
@@ -565,6 +654,12 @@ export class SystemSettingsService {
         dto.loginCaptchaEnabled === true ? 'true' : 'false',
         actorId,
       ),
+      this.upsertOneSetting(
+        SETTING_LOGIN_IDLE_LOGOUT_ENABLED,
+        dto.loginIdleLogoutEnabled === true ? 'true' : 'false',
+        actorId,
+      ),
+      this.upsertOneSetting(SETTING_LOGIN_IDLE_LOGOUT_MINUTES, String(idleMinutes), actorId),
     ])
 
     if (dto.mailSmtp) {
@@ -700,7 +795,8 @@ export class SystemSettingsService {
       | (typeof MAIL_SETTING_KEYS)[number]
       | (typeof BRAND_SETTING_KEYS)[number]
       | (typeof LOGIN_SETTING_KEYS)[number]
-      | (typeof WHATSAPP_SETTING_KEYS)[number],
+      | (typeof WHATSAPP_SETTING_KEYS)[number]
+      | (typeof MCP_SETTING_KEYS)[number],
     value: string,
     actorId?: string | null,
   ) {
@@ -711,7 +807,9 @@ export class SystemSettingsService {
           ? LOGIN_SETTING_META[key as (typeof LOGIN_SETTING_KEYS)[number]]
           : key in WHATSAPP_SETTING_META
             ? WHATSAPP_SETTING_META[key as (typeof WHATSAPP_SETTING_KEYS)[number]]
-            : BRAND_SETTING_META[key as (typeof BRAND_SETTING_KEYS)[number]]
+            : key in MCP_SETTING_META
+              ? MCP_SETTING_META[key as (typeof MCP_SETTING_KEYS)[number]]
+              : BRAND_SETTING_META[key as (typeof BRAND_SETTING_KEYS)[number]]
     await this.prisma.systemSetting.upsert({
       where: { key },
       create: {

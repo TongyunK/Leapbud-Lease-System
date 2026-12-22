@@ -14,6 +14,7 @@ import {
   UpdateBrandingDto,
   UpdateContractExpiringSoonDto,
   UpdateMailSmtpDto,
+  UpdateMcpDto,
   UpdateOpenNotifyChannelsDto,
   UpdateSystemSettingsDto,
   UpdateWhatsappApiDto,
@@ -44,6 +45,20 @@ export class SystemSettingsController {
   async getOpenNotifyChannels() {
     const channels = await this.service.getOpenNotifyChannels()
     return { channels }
+  }
+
+  /**
+   * 轻量：发票开立用的收款期限偏移天数（登录即可）。
+   * 完整 GET /system-settings 含 SMTP 等敏感字段，仅系统设置权限可取。
+   */
+  @Get('billing-defaults')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Invoice billing defaults (payment due offset days)' })
+  async getBillingDefaults() {
+    const rentPaymentDueOffsetDays = await this.service.getRentPaymentDueOffsetDays()
+    return { rentPaymentDueOffsetDays }
   }
 
   @Get()
@@ -79,6 +94,16 @@ export class SystemSettingsController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.service.updateContractExpiringSoon(dto, actorUserId(user))
+  }
+
+  /** MCP 公网服务地址与名称：仅 SuperAdmin 可改 */
+  @Put('mcp')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)
+  @Roles(UserRole.admin, UserRole.user)
+  @ApiOkResponse({ description: 'Update MCP public URL and server name (SuperAdmin)' })
+  updateMcp(@Body() dto: UpdateMcpDto, @CurrentUser() user: JwtPayload) {
+    return this.service.updateMcpPublicUrl(dto, actorUserId(user))
   }
 
   /** 邮件 SMTP（忘记密码发信等） */

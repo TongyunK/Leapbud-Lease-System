@@ -3,6 +3,7 @@ import type { ImportBatchResult } from './customers'
 import type { InvoiceRecord, InvoiceServiceDetailRecord } from '@/types/invoice'
 import type { InvoiceImportPayload } from '@/utils/invoiceExport'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateInvoicePdfCache } from './document-templates'
 
 export type InvoiceWritePayload = {
   source?: 'contract' | 'short_term' | string
@@ -82,7 +83,10 @@ export function fetchInvoiceSourceCounts() {
   return request.get<InvoiceSourceCounts>('/invoices/stats/source')
 }
 
-export function fetchInvoices(params?: InvoiceListQuery) {
+export function fetchInvoices(
+  params?: InvoiceListQuery,
+  opts?: { silentError?: boolean },
+) {
   const query: Record<string, string | number> = {}
   if (params?.keyword) query.keyword = params.keyword
   if (params?.contractId) query.contractId = params.contractId
@@ -121,11 +125,14 @@ export function fetchInvoices(params?: InvoiceListQuery) {
   if (params?.pageSize != null) query.pageSize = params.pageSize
   return request.get<PaginatedResult<InvoiceRecord>>('/invoices', {
     params: Object.keys(query).length ? query : undefined,
+    silentError: opts?.silentError,
   })
 }
 
-export function fetchInvoice(id: string) {
-  return request.get<InvoiceRecord>(`/invoices/${id}`)
+export function fetchInvoice(id: string, opts?: { silentError?: boolean }) {
+  return request.get<InvoiceRecord>(`/invoices/${id}`, {
+    silentError: opts?.silentError,
+  })
 }
 
 /** 预览下一个发票编号（不占用序号；合约传 contractId、短租传 roomId 以带房间后缀） */
@@ -154,13 +161,21 @@ export function updateInvoiceApi(
   payload: Partial<InvoiceWritePayload>,
   opts?: { silentError?: boolean },
 ) {
-  return request.patch<InvoiceRecord>(`/invoices/${id}`, payload, {
-    silentError: opts?.silentError,
-  })
+  return request
+    .patch<InvoiceRecord>(`/invoices/${id}`, payload, {
+      silentError: opts?.silentError,
+    })
+    .then((res) => {
+      invalidateInvoicePdfCache(id)
+      return res
+    })
 }
 
 export function deleteInvoiceApi(id: string) {
-  return request.delete<{ success: boolean }>(`/invoices/${id}`)
+  return request.delete<{ success: boolean }>(`/invoices/${id}`).then((res) => {
+    invalidateInvoicePdfCache(id)
+    return res
+  })
 }
 
 export type InvoiceRefundPreview = {
@@ -197,7 +212,12 @@ export function fetchInvoiceRefundPreview(id: string) {
 
 /** 取消发票（净挂账须 ≈ 0；须填原因） */
 export function cancelInvoiceApi(id: string, payload: { reason: string }) {
-  return request.post<InvoiceRecord>(`/invoices/${id}/cancel`, payload, { silentError: true })
+  return request
+    .post<InvoiceRecord>(`/invoices/${id}/cancel`, payload, { silentError: true })
+    .then((res) => {
+      invalidateInvoicePdfCache(id)
+      return res
+    })
 }
 
 /** 发票退款（生成退款单并一次打清） */
@@ -205,7 +225,10 @@ export function refundInvoiceApi(id: string, payload: InvoiceRefundPayload) {
   return request.post<{
     refundOrder: { id: string; refundCode: string; amount: number; status: string }
     invoice: InvoiceRecord
-  }>(`/invoices/${id}/refund`, payload, { silentError: true })
+  }>(`/invoices/${id}/refund`, payload, { silentError: true }).then((res) => {
+    invalidateInvoicePdfCache(id)
+    return res
+  })
 }
 
 /** 手动／测试发送发票 WhatsApp（号码优先客户主使用者） */
@@ -234,10 +257,15 @@ export function sendInvoiceEmailApi(id: string) {
 }
 
 export function batchDeleteInvoicesApi(ids: string[]) {
-  return request.post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
-    '/invoices/batch-delete',
-    { ids },
-  )
+  return request
+    .post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
+      '/invoices/batch-delete',
+      { ids },
+    )
+    .then((res) => {
+      invalidateInvoicePdfCache()
+      return res
+    })
 }
 
 /** 批量修改发票字段（仅 SuperAdmin；仅提交的字段会更新） */
@@ -254,9 +282,17 @@ export type InvoiceBatchUpdatePayload = {
 }
 
 export function batchUpdateInvoicesApi(payload: InvoiceBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/invoices/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/invoices/batch-update', payload)
+    .then((res) => {
+      for (const id of payload.ids) invalidateInvoicePdfCache(id)
+      return res
+    })
 }
 
 export function importInvoicesApi(items: InvoiceImportPayload[]) {
-  return request.post<ImportBatchResult>('/invoices/import', { items })
+  return request.post<ImportBatchResult>('/invoices/import', { items }).then((res) => {
+    invalidateInvoicePdfCache()
+    return res
+  })
 }

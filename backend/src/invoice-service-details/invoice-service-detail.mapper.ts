@@ -12,7 +12,10 @@ function decimalToNumber(value: Prisma.Decimal | number | null | undefined): num
   return Number(value.toString());
 }
 
-type InvoiceLite = Pick<Invoice, 'id' | 'invoiceCode' | 'contractId' | 'customerId' | 'roomId'> & {
+type InvoiceLite = Pick<
+  Invoice,
+  'id' | 'invoiceCode' | 'contractId' | 'customerId' | 'roomId' | 'status'
+> & {
   contract?: Pick<Contract, 'id' | 'contractCode'> | null;
   customer?: Pick<Customer, 'id' | 'customerCode' | 'name'> | null;
   room?: Pick<Room, 'id' | 'roomCode' | 'name'> | null;
@@ -29,6 +32,7 @@ export const invoiceServiceDetailInclude = {
     select: {
       id: true,
       invoiceCode: true,
+      status: true,
       contractId: true,
       customerId: true,
       roomId: true,
@@ -46,6 +50,7 @@ export function toInvoiceServiceDetailListDto(row: InvoiceServiceDetailWithRelat
     id: row.id,
     invoiceId: row.invoiceId,
     invoiceCode: inv?.invoiceCode ?? '',
+    invoiceStatus: inv?.status ?? '',
     contractId: inv?.contractId ?? inv?.contract?.id ?? '',
     contractCode: inv?.contract?.contractCode ?? '',
     customerId: inv?.customerId ?? inv?.customer?.id ?? '',

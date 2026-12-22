@@ -413,6 +413,7 @@ export default {
     loginFailedWithCount: 'Incorrect account or password ({n}/{max} consecutive failures)',
     locked: 'Account locked. Try again in {n} minutes',
     loginSuccess: 'Signed in successfully',
+    idleLogout: 'You were signed out after a period of inactivity. Please sign in again.',
   },
   register: {
     title: 'Create account',
@@ -490,6 +491,55 @@ export default {
     passwordTooShort: 'New password must be at least 6 characters',
     passwordSameAsCurrent: 'New password must differ from the current password',
     passwordChanged: 'Password updated. Please sign in again',
+    mcpApiKeys: 'MCP API Key',
+    mcpApiKeysHint:
+      'Use this to connect Leapbud MCP in Manus, Cursor, Doubao Work, etc. The key acts as you: same permissions and building access. After creation you can view the secret again with email verification.',
+    mcpUrlLabel: 'MCP server URL',
+    mcpUrlEmpty:
+      'If unset, a fallback is used (public file base+/mcp, or local http://127.0.0.1:PORT/mcp). For production, Super Admin should set https://your-domain/mcp under System Settings → MCP.',
+    mcpUrlPlaceholder: 'http://127.0.0.1:3410/mcp',
+    mcpKeyName: 'Label',
+    mcpKeyNamePlaceholder: 'e.g. Manus, Cursor',
+    mcpCreateKey: 'Generate key',
+    mcpCreating: 'Generating…',
+    mcpKeyCreatedTitle: 'Copy your API key now',
+    mcpKeyCreatedHint:
+      'Keep it safe. You can also use View later and confirm with an email code to see the secret again.',
+    mcpCopyKey: 'Copy key',
+    mcpCopyConfig: 'Copy config JSON',
+    mcpCopied: 'Copied to clipboard',
+    mcpCopyFailed: 'Copy failed — select manually',
+    mcpView: 'View',
+    mcpViewTitle: 'View API Key',
+    mcpViewHint:
+      'For security, a verification code is sent to your bound email before the full key is shown.',
+    mcpViewSendCode: 'Send code',
+    mcpViewSending: 'Sending…',
+    mcpViewResendIn: 'Resend in {n}s',
+    mcpViewCode: 'Code',
+    mcpViewCodePlaceholder: 'Enter the 6-digit code from email',
+    mcpViewReveal: 'Verify & show',
+    mcpViewRevealing: 'Verifying…',
+    mcpViewNotViewable:
+      'This key was created before encrypted storage. Generate a new key to enable viewing.',
+    mcpViewFailed: 'Could not reveal the key',
+    mcpViewSendFailed: 'Failed to send verification code',
+    mcpRevoke: 'Delete',
+    mcpRevokeConfirm: 'Delete key “{prefix}…”? Connected agents will stop working immediately.',
+    mcpRevoked: 'Deleted',
+    mcpLoadFailed: 'Could not load API keys',
+    mcpCreateFailed: 'Failed to create key',
+    mcpRevokeFailed: 'Failed to delete',
+    mcpEmpty: 'No API keys yet',
+    mcpColName: 'Name',
+    mcpColPrefix: 'Prefix',
+    mcpColCreated: 'Created',
+    mcpColLastUsed: 'Last used',
+    mcpColStatus: 'Status',
+    mcpStatusActive: 'Active',
+    mcpStatusRevoked: 'Revoked',
+    mcpConfigSample: 'Sample config (replace YOUR_API_KEY with the secret)',
+    mcpMaxActive: 'Max active keys: {n}',
   },
   user: {
     subtitle: 'Manage accounts, roles and status',
@@ -938,6 +988,7 @@ export default {
     leadDaysInvalid: 'Lead days must be an integer between 1 and 90',
     loginMaxFailedInvalid: 'Max failed attempts must be an integer between 1 and 30',
     loginLockoutMinutesInvalid: 'Lockout minutes must be an integer between 1 and 1440',
+    loginIdleLogoutMinutesInvalid: 'Idle logout minutes must be an integer between 1 and 1440',
     mailRequired: 'Please fill SMTP host and from email',
     mailPasswordPlaceholder: 'Enter SMTP password',
     mailPasswordKeep: 'Configured; use the eye icon to verify, then save if changed',
@@ -1019,9 +1070,9 @@ export default {
       mailDesc:
         'Configure SMTP and editable email body templates (invoice / receipt / password reset). Placeholder field names match the print-template field guide; click to insert.',
       login: 'Login security',
-      loginNavDesc: 'Password lockout',
+      loginNavDesc: 'Lockout · idle logout',
       loginDesc:
-        'Set how many consecutive wrong passwords lock an account, and how many minutes until login can be tried again.',
+        'Set password lockout, login captcha, and idle auto-logout after a period of no activity.',
       notifyChannels: 'Send channels',
       notifyChannelsNavDesc: 'Open channel gates',
       notifyChannelsDesc:
@@ -1041,6 +1092,10 @@ export default {
       expiringSoonNavDesc: 'Contract list filter',
       expiringSoonDesc:
         'Configure the contract list “Expiring soon” chip (SuperAdmin only). Counts and filters apply immediately after save.',
+      mcp: 'MCP',
+      mcpNavDesc: 'Agent endpoint URL and name',
+      mcpDesc:
+        'Set the public MCP server URL and name. The name is written into the sample config JSON on the personal API Key page. SuperAdmin only.',
     },
     fields: {
       brandLogo: 'System logo',
@@ -1052,6 +1107,8 @@ export default {
       loginMaxFailedAttempts: 'Failed attempts before lockout',
       loginLockoutMinutes: 'Lockout cooldown',
       loginCaptchaEnabled: 'Login captcha',
+      loginIdleLogoutEnabled: 'Idle auto-logout',
+      loginIdleLogoutMinutes: 'Idle logout after',
       mailHost: 'SMTP host',
       mailPort: 'Port',
       mailSecure: 'SSL',
@@ -1093,7 +1150,14 @@ export default {
       expiringWindow: 'Before contract end date',
       expiringStatusMode: 'Status filter',
       expiringStatusesPlaceholder: 'Select contract statuses',
+      mcpPublicUrl: 'MCP server URL',
+      mcpServerName: 'MCP name',
     },
+    mcpPublicUrlPlaceholder: 'http://127.0.0.1:3410/mcp (local) or https://your-domain/mcp',
+    mcpServerNamePlaceholder: 'leapbud',
+    mcpServerNameInvalid:
+      'MCP name must start with a letter or digit, and may only contain letters, digits, underscores, and hyphens (max 64).',
+    mcpSuperAdminOnly: 'Only Super Admins can change this',
     mail: {
       smtpTab: 'SMTP',
       templatesTab: 'Email templates',
@@ -1240,6 +1304,10 @@ export default {
         'Minutes to wait after lockout before another login attempt is allowed. Default 15.',
       loginCaptchaEnabled:
         'When on, the login page requires an image captcha to reduce bot brute-force attempts. Off by default.',
+      loginIdleLogoutEnabled:
+        'When on, a signed-in user is logged out after the minutes shown on the right with no mouse or keyboard activity. Range 1–1440. Default 30 minutes. Off by default.',
+      loginIdleLogoutMinutes:
+        'Minutes since the last activity before auto-logout. Range 1–1440. Default 30. Ignored while the switch is off.',
       mailHost: 'SMTP server host, e.g. mail.wisesystemtech.com',
       mailPort: 'Usually 587 (STARTTLS) or 465 (SSL). Turn on SSL for 465.',
       mailEmail: 'SMTP login and outbound from address',
@@ -1253,6 +1321,10 @@ export default {
         'Full HTTPS callback URL copied from Meta / your gateway, or a local path; editable and saved with settings.',
       whatsappPublicFileBaseUrl:
         'Public site root (HTTPS, no trailing slash). Invoice/receipt PDFs are archived to <base>/files/whatsapp-send/... for WhatsApp to fetch; each send log keeps that immutable URL. Falls back to env PUBLIC_FILE_BASE_URL if empty.',
+      mcpPublicUrl:
+        'Usually site-root+/mcp. Production: https://erp.example.com/mcp; local: http://127.0.0.1:3410/mcp. Shown on the personal API Key page. Fallback order: env → public file base+/mcp → local default.',
+      mcpServerName:
+        'Key name under mcpServers in the personal API Key sample JSON, and the MCP handshake server name. Default: leapbud. Must start with a letter or digit; letters, digits, underscores, and hyphens only; max 64. Leave blank on save to restore the default.',
       whatsappWebhookVerifyToken:
         'Must match the Verify Token in Meta Developer Console (hub.verify_token). Use Generate to fill automatically.',
       whatsappWebhookAppSecret:
@@ -2184,6 +2256,10 @@ export default {
     viewVacateSettlement: 'Details',
     vacateDetailTitle: 'Contract vacate details',
     cancelDetailTitle: 'Contract cancel details',
+    renewDetailTitle: 'Contract renewal details',
+    renewDetailLoadFailed: 'Failed to load renewal details',
+    renewDetailNotFound: 'Renewed contract not found',
+    renewDetailNoTransfer: 'No deposit transfer records',
     cancelDetailNotFound: 'No cancel settlement found for this contract',
     vacateDetailNotFound: 'No vacate settlement found for this contract',
     vacateReceivableStatus: 'Receivable status',
@@ -2531,6 +2607,7 @@ export default {
       partLabel: 'Part label',
       status: 'Status',
       roomDeposit: 'Room deposit',
+      depositInvoiceCode: 'Deposit invoice code',
       monthlyRent: 'Monthly rent',
       bookingDeposit: 'Deposit received',
       bookingDepositReceipt: 'Receipt code',
@@ -3160,6 +3237,9 @@ export default {
     shortRoomEmpty: 'No available rooms for this filter',
     shortCustomerEmpty: 'No matching customers (select a room first to narrow by building)',
     quickCreateCustomer: '+ Add customer',
+    quickCreateRoom: '+ Add room',
+    quickCreateRoomNeedShortTerm:
+      'This room does not allow short-term rentals and cannot be used on a short-term invoice. Enable short-term first, then select it.',
     contractSelectEmpty: 'No contracts available',
     shortRoomSizeBadge: '{n} sqft',
     edit: 'Edit invoice',
@@ -3217,6 +3297,7 @@ export default {
     cancelReasonPlaceholder: 'Enter cancel reason',
     cancelReasonRequired: 'Cancel reason is required',
     cancelled: 'Invoice cancelled',
+    cancelledBatchEditRemarkOnly: 'The selection includes cancelled invoices; batch edit can only change the remark',
     cancelFailed: 'Failed to cancel invoice',
     goRefund: 'Go refund',
     refund: 'Refund',
@@ -3240,6 +3321,9 @@ export default {
     resendInvoiceCancelledBlocked: 'Cancelled invoices cannot be sent',
     sendChannelLeadSingle: 'Send invoice “{code}” to customer “{customer}”.',
     sendChannelLeadBatch: 'Batch send {n} selected invoice(s).',
+    sendChannelDestLoading: 'Loading contact details…',
+    sendChannelDestMissingWa: 'No WhatsApp number found',
+    sendChannelDestMissingEmail: 'No email address found',
     sendChannelWa: 'WhatsApp sent to {to}',
     sendChannelEmailOk: 'Email sent to {to}',
     sendChannelWaFail: 'WhatsApp failed: {msg}',
@@ -3397,6 +3481,7 @@ export default {
     deleted: 'Service detail deleted',
     deleteConfirm: 'Delete service detail "{desc}"?',
     invoiceRequired: 'Please select an invoice',
+    cancelledInvoiceLocked: 'Cancelled invoices cannot change service details',
     importMissingInvoice:
       'Missing invoice code (所属发票); blank rows after a filled parent cell were previously skipped',
     dataIo: 'Import / Export',
@@ -3452,6 +3537,10 @@ export default {
     receivePaymentNeedAmount: 'Enter a payment amount greater than 0',
     receivePaymentAmountExceed: 'Amount cannot exceed outstanding {amount}',
     receivePaymentFullyPaid: 'This receivable is fully paid',
+    receivePaymentInvoiceCancelled:
+      'The invoice is cancelled; this invalid receivable cannot be collected',
+    invalidBatchEditRemarkOnly:
+      'The selection includes invalid receivables; batch edit can only change the remark',
     receivePaymentNoPerm: 'You do not have permission to create receipts',
     receivePaymentDone: 'Payment recorded. Receipt created and amounts updated.',
     receivePaymentFailed: 'Payment failed. Please try again.',
@@ -3571,6 +3660,9 @@ export default {
     sendChannelWhatsapp: 'WhatsApp',
     sendChannelEmail: 'Email',
     sendChannelRequired: 'Select at least one send channel',
+    sendChannelDestLoading: 'Loading contact details…',
+    sendChannelDestMissingWa: 'No WhatsApp number found',
+    sendChannelDestMissingEmail: 'No email address found',
     sendChannelLeadSingle:
       'Send receipt “{code}” to customer “{customer}”.',
     sendChannelLeadBatch: 'Batch-send {n} selected receipts.',

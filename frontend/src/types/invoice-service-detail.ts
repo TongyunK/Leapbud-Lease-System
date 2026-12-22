@@ -2,6 +2,7 @@ export interface InvoiceServiceDetailListRecord {
   id: string
   invoiceId: string
   invoiceCode: string
+  invoiceStatus?: string
   contractId: string
   contractCode: string
   customerId: string

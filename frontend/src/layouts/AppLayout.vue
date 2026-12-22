@@ -9,6 +9,7 @@ import {
   Close,
   ArrowDown,
   Filter,
+  Key,
   Lock,
   Message,
   OfficeBuilding,
@@ -25,10 +26,21 @@ import { useNavStore } from '@/stores/nav'
 import { useStatusStore } from '@/stores/status'
 import { useBrandingStore } from '@/stores/branding'
 import { useMenuRoleAccessStore } from '@/stores/menuRoleAccess'
-import { changeEmailApi, changePasswordApi, fetchMeApi } from '@/api/auth'
+import {
+  changeEmailApi,
+  changePasswordApi,
+  createMyApiKeyApi,
+  fetchMeApi,
+  fetchMyApiKeysApi,
+  revealApiKeyApi,
+  revokeMyApiKeyApi,
+  sendApiKeyViewCodeApi,
+  type UserApiKeyItem,
+} from '@/api/auth'
 import { isAxiosError } from 'axios'
 import { useIsCompact, useIsMobile } from '@/composables/useMediaQuery'
 import { useFrequentRoutes, type FrequentRouteName } from '@/composables/useFrequentRoutes'
+import { useIdleLogout } from '@/composables/useIdleLogout'
 import { registerMainBoundsPublisher } from '@/utils/layoutMainBounds'
 import { sweepOrphanOverlays } from '@/utils/sweepStuckOverlays'
 import type { MenuRecord } from '@/types/menu'
@@ -249,6 +261,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearMcpViewCooldown()
   registerMainBoundsPublisher(null)
   mainBoundsRo?.disconnect()
   mainBoundsRo = null
@@ -286,6 +299,20 @@ function onLogout() {
   router.replace({ name: 'login' })
 }
 
+useIdleLogout({
+  onIdle: async () => {
+    if (!userStore.isLoggedIn && router.currentRoute.value.name === 'login') {
+      return
+    }
+    onLogout()
+    await ElMessageBox.alert(t('login.idleLogout'), t('common.tip'))
+  },
+  onSessionLost: () => {
+    if (!userStore.isLoggedIn) return
+    onLogout()
+  },
+})
+
 function onUserCommand(cmd: string) {
   if (cmd === 'password') {
     pwdForm.current = ''
@@ -294,9 +321,272 @@ function onUserCommand(cmd: string) {
     pwdVisible.value = true
   } else if (cmd === 'email') {
     void openEmailDialog()
+  } else if (cmd === 'mcp') {
+    void openMcpDialog()
   } else if (cmd === 'logout') {
     onLogout()
   }
+}
+
+const mcpVisible = ref(false)
+const mcpLoading = ref(false)
+const mcpCreating = ref(false)
+const mcpCreateVisible = ref(false)
+const mcpKeys = ref<UserApiKeyItem[]>([])
+const mcpUrl = ref('')
+const mcpName = ref('leapbud')
+const mcpMaxActive = ref(10)
+const mcpKeyName = ref('')
+const mcpPlainKey = ref('')
+const mcpCreatedVisible = ref(false)
+
+const mcpViewVisible = ref(false)
+const mcpViewRow = ref<UserApiKeyItem | null>(null)
+const mcpViewCode = ref('')
+const mcpViewEmailMasked = ref('')
+const mcpViewSending = ref(false)
+const mcpViewRevealing = ref(false)
+const mcpViewPlainKey = ref('')
+const mcpViewCooldown = ref(0)
+let mcpViewCooldownTimer: ReturnType<typeof setInterval> | null = null
+
+const canSendMcpViewCode = computed(
+  () => mcpViewCooldown.value <= 0 && !mcpViewSending.value,
+)
+
+function clearMcpViewCooldown() {
+  mcpViewCooldown.value = 0
+  if (mcpViewCooldownTimer) {
+    clearInterval(mcpViewCooldownTimer)
+    mcpViewCooldownTimer = null
+  }
+}
+
+function startMcpViewCooldown(seconds = 60) {
+  clearMcpViewCooldown()
+  mcpViewCooldown.value = seconds
+  mcpViewCooldownTimer = setInterval(() => {
+    mcpViewCooldown.value -= 1
+    if (mcpViewCooldown.value <= 0) clearMcpViewCooldown()
+  }, 1000)
+}
+
+const mcpDisplayUrl = computed(
+  () => mcpUrl.value.trim() || t('account.mcpUrlPlaceholder'),
+)
+
+function mcpConfigJson(secretPlaceholder: string) {
+  const name = mcpName.value.trim() || 'leapbud'
+  return JSON.stringify(
+    {
+      mcpServers: {
+        [name]: {
+          type: 'streamableHttp',
+          url: mcpDisplayUrl.value,
+          headers: {
+            Authorization: `Bearer ${secretPlaceholder}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  )
+}
+
+async function openMcpDialog() {
+  mcpKeyName.value = ''
+  mcpPlainKey.value = ''
+  mcpCreateVisible.value = false
+  mcpCreatedVisible.value = false
+  mcpVisible.value = true
+  await loadMcpKeys()
+}
+
+async function loadMcpKeys() {
+  mcpLoading.value = true
+  try {
+    const { data } = await fetchMyApiKeysApi()
+    mcpKeys.value = data?.items || []
+    mcpUrl.value = (data?.mcpUrl || '').trim()
+    mcpName.value = (data?.mcpName || '').trim() || 'leapbud'
+    mcpMaxActive.value = data?.maxActive ?? 10
+  } catch (e: unknown) {
+    await ElMessageBox.alert(
+      accountErrorMessage(e, t('account.mcpLoadFailed')),
+      t('common.tip'),
+      { type: 'error' },
+    )
+  } finally {
+    mcpLoading.value = false
+  }
+}
+
+function openMcpCreateDialog() {
+  mcpKeyName.value = ''
+  mcpCreateVisible.value = true
+}
+
+async function createMcpKey() {
+  mcpCreating.value = true
+  try {
+    const { data } = await createMyApiKeyApi({
+      name: mcpKeyName.value.trim() || undefined,
+    })
+    mcpPlainKey.value = data?.apiKey || ''
+    mcpKeyName.value = ''
+    mcpCreateVisible.value = false
+    await loadMcpKeys()
+    if (mcpPlainKey.value) mcpCreatedVisible.value = true
+  } catch (e: unknown) {
+    await ElMessageBox.alert(
+      accountErrorMessage(e, t('account.mcpCreateFailed')),
+      t('common.tip'),
+      { type: 'error' },
+    )
+  } finally {
+    mcpCreating.value = false
+  }
+}
+
+async function copyText(text: string) {
+  const value = String(text || '')
+  let ok = false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value)
+      ok = true
+    }
+  } catch {
+    ok = false
+  }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = value
+      ta.setAttribute('readonly', 'true')
+      ta.style.position = 'fixed'
+      ta.style.left = '-9999px'
+      document.body.appendChild(ta)
+      ta.select()
+      ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+    } catch {
+      ok = false
+    }
+  }
+  // 全局 MessageBox：warning/error 默认确认键是「刪除」，此处须显式用「確認」
+  if (ok) {
+    await ElMessageBox.alert(t('account.mcpCopied'), t('common.tip'), {
+      type: 'success',
+      confirmButtonText: t('common.confirm'),
+    })
+  } else {
+    await ElMessageBox.alert(t('account.mcpCopyFailed'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+  }
+}
+
+async function revokeMcpKey(row: UserApiKeyItem) {
+  try {
+    await ElMessageBox.confirm(
+      t('account.mcpRevokeConfirm', { prefix: row.keyPrefix }),
+      t('common.tip'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await revokeMyApiKeyApi(row.id)
+    await ElMessageBox.alert(t('account.mcpRevoked'), t('common.tip'), { type: 'success' })
+    await loadMcpKeys()
+  } catch (e: unknown) {
+    await ElMessageBox.alert(
+      accountErrorMessage(e, t('account.mcpRevokeFailed')),
+      t('common.tip'),
+      { type: 'error' },
+    )
+  }
+}
+
+async function openMcpView(row: UserApiKeyItem) {
+  if (!row.viewable) {
+    await ElMessageBox.alert(t('account.mcpViewNotViewable'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  clearMcpViewCooldown()
+  mcpViewRow.value = row
+  mcpViewCode.value = ''
+  mcpViewEmailMasked.value = ''
+  mcpViewPlainKey.value = ''
+  mcpViewVisible.value = true
+}
+
+async function sendMcpViewCode() {
+  const row = mcpViewRow.value
+  if (!row || !canSendMcpViewCode.value) return
+  mcpViewSending.value = true
+  try {
+    const { data } = await sendApiKeyViewCodeApi(row.id, String(locale.value || ''))
+    mcpViewEmailMasked.value = data?.emailMasked || ''
+    startMcpViewCooldown(60)
+    await ElMessageBox.alert(
+      data?.message || t('account.mcpViewSendCode'),
+      t('common.tip'),
+      { type: 'success', confirmButtonText: t('common.confirm') },
+    )
+  } catch (e: unknown) {
+    await ElMessageBox.alert(
+      accountErrorMessage(e, t('account.mcpViewSendFailed')),
+      t('common.tip'),
+      { type: 'error' },
+    )
+  } finally {
+    mcpViewSending.value = false
+  }
+}
+
+async function revealMcpViewKey() {
+  const row = mcpViewRow.value
+  if (!row) return
+  const code = mcpViewCode.value.trim()
+  if (!code) {
+    await ElMessageBox.alert(t('account.mcpViewCodePlaceholder'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
+  mcpViewRevealing.value = true
+  try {
+    const { data } = await revealApiKeyApi(row.id, code, String(locale.value || ''))
+    mcpViewPlainKey.value = data?.apiKey || ''
+    mcpPlainKey.value = mcpViewPlainKey.value
+    if (!mcpViewPlainKey.value) {
+      await ElMessageBox.alert(t('account.mcpViewFailed'), t('common.tip'), { type: 'error' })
+    }
+  } catch (e: unknown) {
+    await ElMessageBox.alert(
+      accountErrorMessage(e, t('account.mcpViewFailed')),
+      t('common.tip'),
+      { type: 'error' },
+    )
+  } finally {
+    mcpViewRevealing.value = false
+  }
+}
+
+function formatMcpTime(iso: string | null | undefined) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleString(locale.value === 'en' ? 'en-HK' : 'zh-HK')
 }
 
 async function openEmailDialog() {
@@ -587,6 +877,10 @@ function onRemoveShortcut(name: FrequentRouteName, event: Event) {
                 <el-icon><Message /></el-icon>
                 <span>{{ t('account.manageEmail') }}</span>
               </el-dropdown-item>
+              <el-dropdown-item command="mcp">
+                <el-icon><Key /></el-icon>
+                <span>{{ t('account.mcpApiKeys') }}</span>
+              </el-dropdown-item>
               <el-dropdown-item divided command="logout">
                 <el-icon><SwitchButton /></el-icon>
                 <span>{{ t('home.logout') }}</span>
@@ -661,6 +955,199 @@ function onRemoveShortcut(name: FrequentRouteName, event: Event) {
         <el-button @click="emailVisible = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="emailSaving" @click="submitEmail">
           {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="mcpVisible"
+      :title="t('account.mcpApiKeys')"
+      width="820px"
+      destroy-on-close
+      class="lb-dialog"
+    >
+      <div v-loading="mcpLoading" class="mcp-api-keys">
+        <el-form label-position="top" class="mcp-api-keys__form">
+          <el-form-item :label="t('account.mcpUrlLabel')">
+            <el-input :model-value="mcpDisplayUrl" disabled />
+            <p v-if="!mcpUrl.trim()" class="mcp-api-keys__warn">{{ t('account.mcpUrlEmpty') }}</p>
+          </el-form-item>
+        </el-form>
+        <div class="mcp-api-keys__toolbar">
+          <el-button type="primary" @click="openMcpCreateDialog">
+            {{ t('account.mcpCreateKey') }}
+          </el-button>
+          <p class="mcp-api-keys__meta">{{ t('account.mcpMaxActive', { n: mcpMaxActive }) }}</p>
+        </div>
+        <el-table :data="mcpKeys" class="mcp-api-keys__table" empty-text="" table-layout="auto">
+          <el-table-column type="index" label="#" width="52" />
+          <el-table-column :label="t('account.mcpColName')" min-width="88" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="mcp-cell-nowrap">{{ row.name || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('account.mcpColPrefix')" min-width="120" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="mcp-cell-nowrap">{{ row.keyPrefix }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('account.mcpColCreated')" width="190">
+            <template #default="{ row }">
+              <span class="mcp-cell-nowrap">{{ formatMcpTime(row.createdAt) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('account.mcpColLastUsed')" width="190">
+            <template #default="{ row }">
+              <span class="mcp-cell-nowrap">{{ formatMcpTime(row.lastUsedAt) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('common.actions')" width="132" fixed="right">
+            <template #default="{ row }">
+              <div class="mcp-api-keys__actions">
+                <el-button type="primary" link @click="openMcpView(row)">
+                  {{ t('account.mcpView') }}
+                </el-button>
+                <el-button type="danger" link @click="revokeMcpKey(row)">
+                  {{ t('common.delete') }}
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+        <p v-if="!mcpLoading && mcpKeys.length === 0" class="mcp-api-keys__empty">
+          {{ t('account.mcpEmpty') }}
+        </p>
+        <div class="mcp-api-keys__sample">
+          <div class="mcp-api-keys__sample-label">{{ t('account.mcpConfigSample') }}</div>
+          <el-input
+            type="textarea"
+            :model-value="mcpConfigJson('YOUR_API_KEY')"
+            :rows="10"
+            readonly
+          />
+          <el-button class="mcp-api-keys__copy-cfg" @click="copyText(mcpConfigJson('YOUR_API_KEY'))">
+            {{ t('account.mcpCopyConfig') }}
+          </el-button>
+        </div>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="mcpVisible = false">{{ t('common.close') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="mcpCreateVisible"
+      :title="t('account.mcpCreateKey')"
+      width="440px"
+      destroy-on-close
+      class="lb-dialog"
+      append-to-body
+    >
+      <el-form label-position="top" @submit.prevent="createMcpKey">
+        <el-form-item :label="t('account.mcpKeyName')">
+          <el-input
+            v-model="mcpKeyName"
+            :placeholder="t('account.mcpKeyNamePlaceholder')"
+            maxlength="64"
+            clearable
+            autofocus
+            @keyup.enter="createMcpKey"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="mcpCreateVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="mcpCreating" @click="createMcpKey">
+          {{ mcpCreating ? t('account.mcpCreating') : t('account.mcpCreateKey') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="mcpCreatedVisible"
+      :title="t('account.mcpKeyCreatedTitle')"
+      width="520px"
+      destroy-on-close
+      class="lb-dialog"
+      append-to-body
+    >
+      <p class="account-email-hint">{{ t('account.mcpKeyCreatedHint') }}</p>
+      <el-input :model-value="mcpPlainKey" readonly type="textarea" :rows="3" />
+      <div class="mcp-api-keys__created-actions">
+        <el-button type="primary" @click="copyText(mcpPlainKey)">{{ t('account.mcpCopyKey') }}</el-button>
+        <el-button @click="copyText(mcpConfigJson(mcpPlainKey))">
+          {{ t('account.mcpCopyConfig') }}
+        </el-button>
+      </div>
+      <template #footer>
+        <el-button type="primary" @click="mcpCreatedVisible = false">{{ t('common.close') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="mcpViewVisible"
+      :title="t('account.mcpViewTitle')"
+      width="520px"
+      destroy-on-close
+      class="lb-dialog"
+      append-to-body
+      @closed="clearMcpViewCooldown"
+    >
+      <p v-if="mcpViewRow" class="mcp-api-keys__view-target">
+        {{ mcpViewRow.keyPrefix }}…
+        <template v-if="mcpViewRow.name"> · {{ mcpViewRow.name }}</template>
+      </p>
+      <template v-if="!mcpViewPlainKey">
+        <el-form label-position="top">
+          <el-form-item :label="t('account.mcpViewCode')">
+            <div class="mcp-api-keys__create-row">
+              <el-input
+                v-model="mcpViewCode"
+                :placeholder="t('account.mcpViewCodePlaceholder')"
+                maxlength="8"
+                clearable
+                @keyup.enter="revealMcpViewKey"
+              />
+              <el-button
+                :loading="mcpViewSending"
+                :disabled="!canSendMcpViewCode"
+                @click="sendMcpViewCode"
+              >
+                {{
+                  mcpViewSending
+                    ? t('account.mcpViewSending')
+                    : mcpViewCooldown > 0
+                      ? t('account.mcpViewResendIn', { n: mcpViewCooldown })
+                      : t('account.mcpViewSendCode')
+                }}
+              </el-button>
+            </div>
+            <p v-if="mcpViewEmailMasked" class="mcp-api-keys__meta">
+              → {{ mcpViewEmailMasked }}
+            </p>
+          </el-form-item>
+        </el-form>
+      </template>
+      <template v-else>
+        <el-input :model-value="mcpViewPlainKey" readonly type="textarea" :rows="3" />
+        <div class="mcp-api-keys__created-actions">
+          <el-button type="primary" @click="copyText(mcpViewPlainKey)">
+            {{ t('account.mcpCopyKey') }}
+          </el-button>
+          <el-button @click="copyText(mcpConfigJson(mcpViewPlainKey))">
+            {{ t('account.mcpCopyConfig') }}
+          </el-button>
+        </div>
+      </template>
+      <template #footer>
+        <el-button @click="mcpViewVisible = false">{{ t('common.close') }}</el-button>
+        <el-button
+          v-if="!mcpViewPlainKey"
+          type="primary"
+          :loading="mcpViewRevealing"
+          @click="revealMcpViewKey"
+        >
+          {{ mcpViewRevealing ? t('account.mcpViewRevealing') : t('account.mcpViewReveal') }}
         </el-button>
       </template>
     </el-dialog>
@@ -1551,6 +2038,107 @@ function onRemoveShortcut(name: FrequentRouteName, event: Event) {
   font-size: 0.82rem;
   line-height: 1.45;
   color: var(--lb-muted, #666);
+}
+
+.mcp-api-keys__view-target {
+  margin: 0 0 14px;
+  font-size: 1.125rem;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--lb-text, #1f2937);
+  word-break: break-all;
+}
+
+.mcp-api-keys__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 10px;
+}
+
+.mcp-api-keys__create-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  align-items: center;
+}
+
+.mcp-api-keys__create-row .el-input {
+  flex: 1;
+}
+
+.mcp-api-keys__warn,
+.mcp-api-keys__meta,
+.mcp-api-keys__empty {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  color: var(--lb-muted, #666);
+  line-height: 1.4;
+}
+
+.mcp-api-keys__warn {
+  color: #b45309;
+}
+
+.mcp-api-keys__toolbar .mcp-api-keys__meta {
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+.mcp-api-keys__table {
+  font-size: 15px;
+}
+
+.mcp-api-keys__table :deep(.el-table__header th) {
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.mcp-api-keys__table :deep(.el-table__cell) {
+  font-size: 15px;
+}
+
+.mcp-cell-nowrap {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.mcp-api-keys__sample {
+  margin-top: 16px;
+}
+
+.mcp-api-keys__sample-label {
+  margin-bottom: 6px;
+  font-size: 0.85rem;
+  color: var(--el-text-color-regular);
+}
+
+.mcp-api-keys__copy-cfg {
+  margin-top: 8px;
+}
+
+.mcp-api-keys__actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.mcp-api-keys__created-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.mcp-status--active {
+  color: #15803d;
+}
+
+.mcp-status--revoked {
+  color: var(--lb-muted, #888);
 }
 </style>
 

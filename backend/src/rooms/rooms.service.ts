@@ -266,6 +266,8 @@ export class RoomsService {
     sizeRangeIds?: string[];
     windowConfigs?: string[];
     acConfigs?: string[];
+    /** true=有窗（windowConfig 非空且非「无窗」类）；false=无窗／未填 */
+    hasWindow?: boolean;
     /** 仅列出已开启「允许短租」的房间 */
     allowShortTerm?: boolean;
     createdBys?: string[];
@@ -465,6 +467,8 @@ export class RoomsService {
     sizeRangeIds?: string[];
     windowConfigs?: string[];
     acConfigs?: string[];
+    /** true=有窗；false=无窗／未填 */
+    hasWindow?: boolean;
     allowShortTerm?: boolean;
     createdBys?: string[];
     updatedBys?: string[];
@@ -529,6 +533,26 @@ export class RoomsService {
     if (windowClause) and.push(windowClause as Prisma.RoomWhereInput);
     const acClause = stringFieldInOrEmpty('acConfig', params.acConfigs);
     if (acClause) and.push(acClause as Prisma.RoomWhereInput);
+
+    // 有窗／无窗：与业务「窗户配置」文案对齐（空／无窗／無窗 等视为无窗）
+    const noWindowLabels = ['无窗', '無窗', '无', 'none', 'n/a', 'na', '-'];
+    if (params.hasWindow === true) {
+      and.push({
+        AND: [
+          { windowConfig: { not: null } },
+          { NOT: { windowConfig: { equals: '' } } },
+          { NOT: { windowConfig: { in: noWindowLabels } } },
+        ],
+      });
+    } else if (params.hasWindow === false) {
+      and.push({
+        OR: [
+          { windowConfig: null },
+          { windowConfig: { equals: '' } },
+          { windowConfig: { in: noWindowLabels } },
+        ],
+      });
+    }
 
     const createdByClause = actorRelationInOrEmpty(
       'createdByUser',

@@ -3,6 +3,7 @@ import type { ImportBatchResult } from './customers'
 import type { InvoiceServiceDetailListRecord } from '@/types/invoice-service-detail'
 import type { InvoiceServiceDetailImportPayload } from '@/utils/invoiceServiceDetailExport'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateInvoicePdfCache } from './document-templates'
 
 export type InvoiceServiceDetailWritePayload = {
   invoiceId?: string
@@ -56,28 +57,51 @@ export function fetchInvoiceServiceDetail(id: string) {
 }
 
 export function createInvoiceServiceDetailApi(payload: InvoiceServiceDetailWritePayload) {
-  return request.post<InvoiceServiceDetailListRecord>('/invoice-service-details', payload)
+  return request
+    .post<InvoiceServiceDetailListRecord>('/invoice-service-details', payload)
+    .then((res) => {
+      invalidateInvoicePdfCache(res.data?.invoiceId || payload.invoiceId)
+      return res
+    })
 }
 
 export function updateInvoiceServiceDetailApi(
   id: string,
   payload: Partial<InvoiceServiceDetailWritePayload>,
 ) {
-  return request.patch<InvoiceServiceDetailListRecord>(`/invoice-service-details/${id}`, payload)
+  return request
+    .patch<InvoiceServiceDetailListRecord>(`/invoice-service-details/${id}`, payload)
+    .then((res) => {
+      invalidateInvoicePdfCache(res.data?.invoiceId || payload.invoiceId)
+      return res
+    })
 }
 
 export function deleteInvoiceServiceDetailApi(id: string) {
-  return request.delete<{ success: boolean }>(`/invoice-service-details/${id}`)
+  return request.delete<{ success: boolean }>(`/invoice-service-details/${id}`).then((res) => {
+    invalidateInvoicePdfCache()
+    return res
+  })
 }
 
 export function batchDeleteInvoiceServiceDetailsApi(ids: string[]) {
-  return request.post<{
-    deleted: number
-    failed: number
-    failures: Array<{ id: string; message: string }>
-  }>('/invoice-service-details/batch-delete', { ids })
+  return request
+    .post<{
+      deleted: number
+      failed: number
+      failures: Array<{ id: string; message: string }>
+    }>('/invoice-service-details/batch-delete', { ids })
+    .then((res) => {
+      invalidateInvoicePdfCache()
+      return res
+    })
 }
 
 export function importInvoiceServiceDetailsApi(items: InvoiceServiceDetailImportPayload[]) {
-  return request.post<ImportBatchResult>('/invoice-service-details/import', { items })
+  return request
+    .post<ImportBatchResult>('/invoice-service-details/import', { items })
+    .then((res) => {
+      invalidateInvoicePdfCache()
+      return res
+    })
 }

@@ -1,5 +1,6 @@
 import request from './request'
 import type { ContractConfigOption, ContractConfigType } from '@/types/contract-config'
+import { invalidateAgreementPdfCache } from './document-templates'
 
 export function fetchContractConfigs(params?: {
   type?: ContractConfigType
@@ -19,7 +20,10 @@ export function createContractConfigApi(payload: {
   sortOrder?: number
   active?: boolean
 }) {
-  return request.post<ContractConfigOption>('/contract-configs', payload)
+  return request.post<ContractConfigOption>('/contract-configs', payload).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }
 
 export function updateContractConfigApi(
@@ -32,11 +36,17 @@ export function updateContractConfigApi(
     active?: boolean
   },
 ) {
-  return request.patch<ContractConfigOption>(`/contract-configs/${id}`, payload)
+  return request.patch<ContractConfigOption>(`/contract-configs/${id}`, payload).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }
 
 export function deleteContractConfigApi(id: string) {
-  return request.delete<{ success: boolean }>(`/contract-configs/${id}`)
+  return request.delete<{ success: boolean }>(`/contract-configs/${id}`).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }
 
 export function batchDeleteContractConfigsApi(ids: string[]) {

@@ -16,6 +16,7 @@ import {
 } from '@/constants/statusBadges'
 import { INVOICE_TYPE_I18N_KEY } from '@/types/invoice'
 import { formatMoney } from '@/utils/format'
+import { formatInvoiceRemark } from '@/utils/invoiceRemark'
 import { pairDepositAppliesWithCash } from '@/utils/pairReceivableCollections'
 
 const visible = defineModel<boolean>({ default: false })
@@ -348,7 +349,7 @@ watch(
         <dl class="detail-grid two">
           <div class="full">
             <dt>{{ t('receivable.fields.remark') }}</dt>
-            <dd>{{ dash(record.remark) }}</dd>
+            <dd>{{ dash(formatInvoiceRemark(record.remark, t)) }}</dd>
           </div>
         </dl>
       </section>

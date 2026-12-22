@@ -108,6 +108,7 @@ export const useUserStore = defineStore('user', () => {
     user.value = normalized
     localStorage.setItem(TOKEN_KEY, accessToken)
     localStorage.setItem(USER_KEY, JSON.stringify(normalized))
+    localStorage.setItem('lb_last_activity', String(Date.now()))
   }
 
   /** 合并更新当前用户资料（不改 token） */

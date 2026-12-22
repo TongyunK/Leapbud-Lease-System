@@ -10,6 +10,7 @@ import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { depositRefundStatusTone } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 
 const visible = defineModel<boolean>({ default: false })
 
@@ -193,7 +194,7 @@ const refundRemaining = computed(() =>
           </div>
           <div class="full">
             <dt>{{ t('depositRefund.fields.remark') }}</dt>
-            <dd>{{ dash(record.remark) }}</dd>
+            <dd>{{ dash(formatAutoRemarkMultiline(record.remark)) }}</dd>
           </div>
         </dl>
       </section>

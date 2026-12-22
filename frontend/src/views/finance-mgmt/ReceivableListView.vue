@@ -52,7 +52,8 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime, formatMoney } from '@/utils/format'
-import { formatInvoiceRemark } from '@/utils/invoiceRemark'
+import { formatInvoiceRemarkInline } from '@/utils/invoiceRemark'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import { packFilterValues } from '@/utils/columnFilter'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -106,6 +107,11 @@ function validityLabel(invoiceStatus: string | null | undefined) {
     ? t('receivable.quickFilterInvalid')
     : t('receivable.quickFilterActive')
 }
+
+const validityFilterOptions = computed(() => [
+  { value: 'active', label: t('receivable.quickFilterActive') },
+  { value: 'invalid', label: t('receivable.quickFilterInvalid') },
+])
 
 const COLLECTION_STATUSES = ['pending', 'partial', 'settled'] as const
 
@@ -192,7 +198,24 @@ const relationDrawers = ref<InstanceType<typeof RelatedEntityDrawers> | null>(nu
 const receivePayVisible = ref(false)
 const receivePayTarget = ref<ReceivableRecord | null>(null)
 
+function isInvalidReceivable(row: ReceivableRecord | null | undefined) {
+  return receivableValidityKey(row?.invoiceStatus) === 'invalid'
+}
+
+const invalidEditLocked = computed(() => isInvalidReceivable(editing.value))
+
 function openReceivePayment(row: ReceivableRecord) {
+  if (isInvalidReceivable(row)) {
+    void ElMessageBox.alert(
+      t('receivable.receivePaymentInvoiceCancelled'),
+      t('receivable.receivePayment'),
+      {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      },
+    )
+    return
+  }
   const due = Number(row.receivableAmount ?? 0)
   if (!Number.isFinite(due) || due <= 0.009) {
     void ElMessageBox.alert(t('receivable.receivePaymentFullyPaid'), t('receivable.receivePayment'), {
@@ -261,9 +284,21 @@ const validityFilterChips = computed(() => [
   },
 ])
 
+function validityFromColumn(values?: string[]) {
+  const keys = (values || []).filter((v) => v === 'active' || v === 'invalid')
+  if (keys.length === 1) return keys[0] as 'active' | 'invalid'
+  return 'all' as const
+}
+
+/** 快捷芯片优先；芯片为全部时再看表头有效性筛选（空选＝不筛选） */
+function effectiveValidity(): 'all' | 'active' | 'invalid' {
+  if (validityFilter.value !== 'all') return validityFilter.value
+  return validityFromColumn(filters.validity)
+}
+
 async function loadQuickCounts() {
   try {
-    const { data } = await fetchReceivableQuickCounts({ validity: validityFilter.value })
+    const { data } = await fetchReceivableQuickCounts({ validity: effectiveValidity() })
     quickCounts.value = {
       all: data.all ?? 0,
       outstanding: data.outstanding ?? 0,
@@ -318,7 +353,7 @@ const {
       createdAtTo: created.to,
       outstanding: outstandingFilter.value || undefined,
       overdue: overdueFilter.value || undefined,
-      validity: validityFilter.value,
+      validity: effectiveValidity(),
       page: p,
       pageSize: ps,
     }
@@ -341,8 +376,15 @@ function toggleOverdueFilter() {
 function setValidityFilter(key: 'all' | 'active' | 'invalid') {
   if (validityFilter.value === key) return
   validityFilter.value = key
+  if (filters.validity?.length) setFilter('validity', [])
   resetPage()
   void reloadListAndCounts()
+}
+
+function onValidityColumnFilter(values: string[]) {
+  if (validityFilter.value !== 'all') validityFilter.value = 'all'
+  setFilter('validity', values)
+  void loadQuickCounts()
 }
 
 const receivableConditionCount = computed(
@@ -433,6 +475,7 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
@@ -537,6 +580,15 @@ async function onBatchEditSubmit() {
   const enabled = Object.values(batchEditEnable).some(Boolean)
   if (!enabled) {
     await ElMessageBox.alert(t('receivable.batchEdit.needField'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  if (
+    (batchEditEnable.invoiceDate || batchEditEnable.paymentDueDate) &&
+    selectedRows.value.some((r) => isInvalidReceivable(r))
+  ) {
+    await ElMessageBox.alert(t('receivable.invalidBatchEditRemarkOnly'), t('common.tip'), {
+      type: 'warning',
+    })
     return
   }
   const ids = [...selectedIds.value]
@@ -1138,7 +1190,7 @@ async function loadInvoicesPage(reset: boolean) {
       page,
       pageSize: SELECT_PAGE_SIZE,
     })
-    const items = data.items || []
+    const items = (data.items || []).filter((inv) => (inv.status || '').trim() !== '已取消')
     if (reset) {
       invoiceSelectOptions.value = keepSelectedInOptions(
         items,
@@ -1150,7 +1202,7 @@ async function loadInvoicesPage(reset: boolean) {
       await restoreSelectScroll(invoiceSelectScrollEl, prevTop)
     }
     invoiceSelectPage.value = page + 1
-    invoiceSelectHasMore.value = items.length >= SELECT_PAGE_SIZE
+    invoiceSelectHasMore.value = (data.items || []).length >= SELECT_PAGE_SIZE
   } catch {
     if (reset) {
       invoiceSelectOptions.value = keepSelectedInOptions(
@@ -1243,7 +1295,7 @@ async function openEdit(row: ReceivableRecord) {
     receivedAmount: row.receivedAmount ?? 0,
     refundedAmount: row.refundedAmount ?? 0,
     receivableAmount: row.receivableAmount,
-    remark: row.remark || '',
+    remark: formatAutoRemarkMultiline(row.remark),
   })
   receivableAmountTouched.value = true
   receivedAmountTouched.value = true
@@ -1338,13 +1390,18 @@ async function saveForm() {
     return
   }
   try {
-    const payload = payloadFromForm()
-    if (editing.value) {
-      await updateReceivableApi(editing.value.id, payload)
+    if (editing.value && invalidEditLocked.value) {
+      await updateReceivableApi(editing.value.id, { remark: form.remark.trim() || '' })
       await ElMessageBox.alert(t('receivable.updated'), t('common.confirm'), { type: 'success' })
     } else {
-      await createReceivableApi(payload)
-      await ElMessageBox.alert(t('receivable.created'), t('common.confirm'), { type: 'success' })
+      const payload = payloadFromForm()
+      if (editing.value) {
+        await updateReceivableApi(editing.value.id, payload)
+        await ElMessageBox.alert(t('receivable.updated'), t('common.confirm'), { type: 'success' })
+      } else {
+        await createReceivableApi(payload)
+        await ElMessageBox.alert(t('receivable.created'), t('common.confirm'), { type: 'success' })
+      }
     }
     formVisible.value = false
     await reloadListAndCounts()
@@ -1806,14 +1863,19 @@ async function onImportFile(ev: Event) {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="
-              statusColW(t('receivable.fields.validity'), validityLabels, {
-                interactive: false,
-              })
-            "
+            :min-width="statusColW(t('receivable.fields.validity'), validityLabels)"
           >
             <template #header>
-              <span>{{ t('receivable.fields.validity') }}</span>
+              <TableColumnHeader
+                :label="t('receivable.fields.validity')"
+                filterable
+                sortable
+                :options="validityFilterOptions"
+                :model-value="filters.validity || []"
+                :sort-order="sortOrderOf('validity')"
+                @update:model-value="onValidityColumnFilter"
+                @update:sort-order="(v) => setSort('validity', v)"
+              />
             </template>
             <template #default="{ row }">
               <StatusBadge
@@ -2019,7 +2081,7 @@ async function onImportFile(ev: Event) {
             :min-width="textColW(t('receivable.fields.remark'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ formatInvoiceRemark(row.remark, t) || '—' }}</template>
+            <template #default="{ row }">{{ formatInvoiceRemarkInline(row.remark, t) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('receivable.fields.receiptCount'), { interactive: true, contentMin: 80 })"
@@ -2099,7 +2161,12 @@ async function onImportFile(ev: Event) {
                   v-admin-glow="receiptPerms.codes.create"
                   type="button"
                   class="action-pill action-pill--accent"
-                  :disabled="Number(row.receivableAmount ?? 0) <= 0.009"
+                  :disabled="isInvalidReceivable(row) || Number(row.receivableAmount ?? 0) <= 0.009"
+                  :title="
+                    isInvalidReceivable(row)
+                      ? t('receivable.receivePaymentInvoiceCancelled')
+                      : undefined
+                  "
                   @click.stop="openReceivePayment(row)"
                 >
                   {{ t('receivable.receivePayment') }}
@@ -2272,6 +2339,7 @@ async function onImportFile(ev: Event) {
               type="date"
               value-format="YYYY-MM-DD"
               style="width: 100%"
+              :disabled="invalidEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('receivable.fields.paymentDueDate')">
@@ -2280,6 +2348,7 @@ async function onImportFile(ev: Event) {
               type="date"
               value-format="YYYY-MM-DD"
               style="width: 100%"
+              :disabled="invalidEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('receivable.fields.invoiceAmount')">
@@ -2290,6 +2359,7 @@ async function onImportFile(ev: Event) {
               :step="100"
               controls-position="right"
               style="width: 100%"
+              :disabled="invalidEditLocked"
               @change="onInvoiceAmountChange"
             />
           </el-form-item>
@@ -2301,6 +2371,7 @@ async function onImportFile(ev: Event) {
               :step="100"
               controls-position="right"
               style="width: 100%"
+              :disabled="invalidEditLocked"
               @change="onReceivedAmountChange"
             />
           </el-form-item>
@@ -2311,6 +2382,7 @@ async function onImportFile(ev: Event) {
               :step="100"
               controls-position="right"
               style="width: 100%"
+              :disabled="invalidEditLocked"
               @change="onReceivableAmountManual"
             />
           </el-form-item>
@@ -2339,7 +2411,12 @@ async function onImportFile(ev: Event) {
                 plain
                 :icon="Plus"
                 class="period-add-btn"
-                :disabled="!editing"
+                :disabled="!editing || isInvalidReceivable(editing)"
+                :title="
+                  isInvalidReceivable(editing)
+                    ? t('receivable.receivePaymentInvoiceCancelled')
+                    : undefined
+                "
                 @click="openAddReceiptFromForm"
               >
                 {{ t('receivable.addReceipt') }}
@@ -2436,9 +2513,9 @@ async function onImportFile(ev: Event) {
                   </div>
                   <div class="period-table__cell period-table__cell--remark" role="cell">
                     <el-input
-                      :model-value="row.remark || '—'"
+                      :model-value="formatAutoRemarkMultiline(row.remark) || '—'"
                       disabled
-                      :title="row.remark || undefined"
+                      :title="formatAutoRemarkMultiline(row.remark) || undefined"
                     />
                   </div>
                   <div class="period-table__cell period-table__cell--attach" role="cell">
@@ -2455,7 +2532,7 @@ async function onImportFile(ev: Event) {
 
         <div class="form-grid">
           <el-form-item :label="t('receivable.fields.remark')" class="span-2">
-            <el-input v-model="form.remark" type="textarea" :rows="2" />
+            <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
           </el-form-item>
         </div>
       </el-form>

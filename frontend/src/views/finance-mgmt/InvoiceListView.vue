@@ -40,11 +40,11 @@ import type {
   InvoiceSourceCounts,
 } from '@/api/invoices'
 import { fetchContracts } from '@/api/contracts'
-import { fetchCustomers } from '@/api/customers'
+import { fetchCustomer, fetchCustomers } from '@/api/customers'
 import { fetchRooms } from '@/api/rooms'
 import { fetchRoomConfigs } from '@/api/room-configs'
 import { fetchUsers } from '@/api/users'
-import { fetchSystemSettings } from '@/api/system-settings'
+import { fetchBillingDefaultsApi } from '@/api/system-settings'
 import type { InvoiceRecord, InvoiceServiceDetailRecord } from '@/types/invoice'
 import type { RoomConfigOption } from '@/types/room-config'
 import { useBuildingScopeStore } from '@/stores/buildingScope'
@@ -58,7 +58,11 @@ import {
   normalizeContractInvoiceType,
 } from '@/types/invoice'
 import type { ContractRecord } from '@/types/contract'
-import type { CustomerRecord } from '@/types/customer'
+import type { CustomerRecord, OccupantContactFields } from '@/types/customer'
+import {
+  formatWhatsappPhoneDisplay,
+  normalizeWhatsappPhone,
+} from '@/utils/whatsappPhone'
 import type { RoomRecord } from '@/types/room'
 import type { UserRecord } from '@/types/user'
 import { useIsMobile } from '@/composables/useMediaQuery'
@@ -83,6 +87,7 @@ import type { CashFlowRecord } from '@/types/cash-flow'
 import { fetchCashFlow } from '@/api/cash-flows'
 import SelectWithViewAction from '@/components/SelectWithViewAction.vue'
 import CustomerCreateDialog from '@/components/CustomerCreateDialog.vue'
+import RoomCreateDialog from '@/components/RoomCreateDialog.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ExportIcon from '@/components/icons/ExportIcon.vue'
 import RefreshListButton from '@/components/RefreshListButton.vue'
@@ -100,7 +105,8 @@ import { useImportProgress } from '@/composables/useImportProgress'
 import { addDaysYmd } from '@/utils/contractPeriodDuration'
 import { formatDateTime, formatMoney } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
-import { formatInvoiceRemark } from '@/utils/invoiceRemark'
+import { formatInvoiceRemarkInline } from '@/utils/invoiceRemark'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import { EMPTY_FILTER_VALUE, packFilterValues } from '@/utils/columnFilter'
 import ActionDetailButton from '@/components/ActionDetailButton.vue'
 import { ACTION_COL_ICON, measureActionColWidth } from '@/composables/useActionColWidth'
@@ -141,6 +147,7 @@ const isMobile = useIsMobile()
 const perms = useResourcePermissions('invoices')
 const refundPerms = useResourcePermissions('refundOrders')
 const customerPerms = useResourcePermissions('customers')
+const roomPerms = useResourcePermissions('rooms')
 const SELECT_PAGE_SIZE = 20
 const SHORT_ROOM_PAGE_SIZE = 20
 const {
@@ -291,6 +298,15 @@ const sendChannelResults = ref<InvoiceSendChannelResult[]>([])
 const sendChannelBusy = ref(false)
 const lastBatchSendChannels = ref<InvoiceSendChannel[]>([])
 const batchSendSkippedHint = ref('')
+const sendChannelDestLoading = ref(false)
+const sendChannelWaTo = ref('')
+const sendChannelEmailTo = ref('')
+const sendChannelBatchWaTos = ref<string[]>([])
+const sendChannelBatchEmailTos = ref<string[]>([])
+const sendChannelCustomerCache = new Map<
+  string,
+  OccupantContactFields | null
+>()
 
 const sendChannelDialogTitle = computed(() => {
   if (sendChannelPhase.value === 'result') return t('receipt.sendResultTitle')
@@ -308,6 +324,109 @@ const sendChannelResultTone = computed(() => {
   return 'warning' as const
 })
 
+function plausibleInvoiceSendEmail(raw?: string | null) {
+  const email = String(raw || '').trim()
+  if (!email || !email.includes('@') || email.length < 5) return ''
+  return email
+}
+
+function resolveInvoiceSendWhatsapp(
+  invoiceWhatsapp: string | null | undefined,
+  occupant?: OccupantContactFields | null,
+) {
+  for (const raw of [
+    occupant?.whatsapp,
+    invoiceWhatsapp,
+    occupant?.mobilePhone,
+    occupant?.contactPhone,
+  ]) {
+    const p = normalizeWhatsappPhone(raw)
+    if (p.startsWith('+') && p.length >= 8) return p
+  }
+  return ''
+}
+
+async function loadInvoiceSendOccupant(customerId: string) {
+  const id = customerId.trim()
+  if (!id) return null
+  if (sendChannelCustomerCache.has(id)) return sendChannelCustomerCache.get(id) || null
+  try {
+    const { data } = await fetchCustomer(id, { silentError: true })
+    const occupant = data?.primaryOccupant || null
+    sendChannelCustomerCache.set(id, occupant)
+    return occupant
+  } catch {
+    sendChannelCustomerCache.set(id, null)
+    return null
+  }
+}
+
+async function resolveInvoiceSendDestinations(row: InvoiceRecord) {
+  if (row.sendWhatsappTo != null || row.sendEmailTo != null) {
+    return {
+      whatsapp: String(row.sendWhatsappTo || '').trim(),
+      email: String(row.sendEmailTo || '').trim(),
+    }
+  }
+  const occupant = await loadInvoiceSendOccupant(row.customerId || '')
+  return {
+    whatsapp: resolveInvoiceSendWhatsapp(row.whatsappNumber, occupant),
+    email: plausibleInvoiceSendEmail(occupant?.email),
+  }
+}
+
+function uniqueSendDestinations(values: string[]) {
+  return [...new Set(values.map((v) => v.trim()).filter(Boolean))]
+}
+
+const sendChannelWhatsappDestText = computed(() => {
+  if (sendChannelDestLoading.value) return t('invoice.sendChannelDestLoading')
+  if (sendChannelMode.value === 'batch') {
+    const list = sendChannelBatchWaTos.value.map((v) => formatWhatsappPhoneDisplay(v) || v)
+    if (!list.length) return t('invoice.sendChannelDestMissingWa')
+    return list.join('、')
+  }
+  const raw = sendChannelWaTo.value
+  if (!raw) return t('invoice.sendChannelDestMissingWa')
+  return formatWhatsappPhoneDisplay(raw) || raw
+})
+
+const sendChannelEmailDestText = computed(() => {
+  if (sendChannelDestLoading.value) return t('invoice.sendChannelDestLoading')
+  if (sendChannelMode.value === 'batch') {
+    const list = sendChannelBatchEmailTos.value
+    if (!list.length) return t('invoice.sendChannelDestMissingEmail')
+    return list.join('、')
+  }
+  return sendChannelEmailTo.value || t('invoice.sendChannelDestMissingEmail')
+})
+
+async function loadInvoiceSendChannelDestinations() {
+  sendChannelDestLoading.value = true
+  sendChannelWaTo.value = ''
+  sendChannelEmailTo.value = ''
+  sendChannelBatchWaTos.value = []
+  sendChannelBatchEmailTos.value = []
+  try {
+    if (sendChannelMode.value === 'single') {
+      const row = sendChannelTarget.value
+      if (!row) return
+      const dest = await resolveInvoiceSendDestinations(row)
+      sendChannelWaTo.value = dest.whatsapp
+      sendChannelEmailTo.value = dest.email
+      return
+    }
+    const rows = selectedRows.value.filter((r) => r.status !== '已取消' && !!r.id)
+    const dests = await mapPool(rows, INVOICE_BATCH_SEND_CONCURRENCY, (row) =>
+      resolveInvoiceSendDestinations(row),
+    )
+    sendChannelBatchWaTos.value = uniqueSendDestinations(dests.map((d) => d.whatsapp))
+    sendChannelBatchEmailTos.value = uniqueSendDestinations(dests.map((d) => d.email))
+  } finally {
+    sendChannelDestLoading.value = false
+  }
+}
+
 function openInvoiceSendChannelDialog(
   mode: 'single' | 'batch',
   row?: InvoiceRecord | null,
@@ -321,6 +440,7 @@ function openInvoiceSendChannelDialog(
   sendChannelBusy.value = false
   batchSendSkippedHint.value = skippedHint
   sendChannelDialogVisible.value = true
+  void loadInvoiceSendChannelDestinations()
 }
 
 function closeInvoiceSendChannelDialog() {
@@ -334,6 +454,12 @@ function onInvoiceSendChannelDialogClosed() {
   sendChannelResults.value = []
   sendChannelBusy.value = false
   batchSendSkippedHint.value = ''
+  sendChannelDestLoading.value = false
+  sendChannelWaTo.value = ''
+  sendChannelEmailTo.value = ''
+  sendChannelBatchWaTos.value = []
+  sendChannelBatchEmailTos.value = []
+  sendChannelCustomerCache.clear()
 }
 
 async function sendInvoiceViaChannels(
@@ -520,6 +646,7 @@ async function onPrintInvoice(row: InvoiceRecord) {
 const keyword = ref('')
 const formVisible = ref(false)
 const editing = ref<InvoiceRecord | null>(null)
+const cancelledEditLocked = computed(() => (editing.value?.status || '').trim() === '已取消')
 /** 新增／编辑弹窗：合约下拉（懒加载，随大厦权限／顶栏范围） */
 const contractSelectOptions = ref<ContractRecord[]>([])
 const contractSelectLoading = ref(false)
@@ -868,6 +995,20 @@ async function onBatchEditSubmit() {
   }
   if (batchEditEnable.salesManagerId && !batchEditForm.salesManagerId.trim()) {
     await ElMessageBox.alert(t('invoice.salesManagerRequired'), t('common.tip'), { type: 'warning' })
+    return
+  }
+  const frozenBatch =
+    batchEditEnable.invoiceType ||
+    batchEditEnable.description ||
+    batchEditEnable.amount ||
+    batchEditEnable.status ||
+    batchEditEnable.invoiceDate ||
+    batchEditEnable.paymentDueDate ||
+    batchEditEnable.salesManagerId
+  if (frozenBatch && selectedRows.value.some((r) => (r.status || '').trim() === '已取消')) {
+    await ElMessageBox.alert(t('invoice.cancelledBatchEditRemarkOnly'), t('common.tip'), {
+      type: 'warning',
+    })
     return
   }
   const ids = [...selectedIds.value]
@@ -1317,11 +1458,18 @@ function onShortCustomerChange(customerId: string) {
 
 const shortCustomerSelectRef = ref<{ blur: () => void } | null>(null)
 const quickCreateCustomerVisible = ref(false)
+const quickCreateRoomVisible = ref(false)
 
 function openQuickCreateCustomer() {
   if (!customerPerms.create) return
   shortCustomerSelectRef.value?.blur()
   quickCreateCustomerVisible.value = true
+}
+
+function openQuickCreateRoom() {
+  if (editing.value || !roomPerms.create) return
+  shortRoomSelectRef.value?.blur()
+  quickCreateRoomVisible.value = true
 }
 
 function onQuickCustomerCreated(customer: CustomerRecord) {
@@ -1331,6 +1479,24 @@ function onQuickCustomerCreated(customer: CustomerRecord) {
   }
   form.customerId = customer.id
   onShortCustomerChange(customer.id)
+}
+
+async function onQuickRoomCreated(room: RoomRecord) {
+  if (!room.allowShortTerm) {
+    await ElMessageBox.alert(
+      t('invoice.quickCreateRoomNeedShortTerm'),
+      t('invoice.createShortTerm'),
+      {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      },
+    )
+    return
+  }
+  if (!shortRooms.value.some((r) => r.id === room.id)) {
+    shortRooms.value = [room, ...shortRooms.value]
+  }
+  form.roomId = room.id
 }
 
 function onShortRoomChange(roomId: string) {
@@ -1387,11 +1553,13 @@ watch(
 )
 
 function addFeeRow() {
+  if (cancelledEditLocked.value) return
   feeRows.value.push(defaultFeeRow())
   feePage.value = Math.ceil(feeRows.value.length / FEE_PAGE_SIZE)
 }
 
 function removeFeeRow(idx: number) {
+  if (cancelledEditLocked.value) return
   if (feeRows.value.length <= 1) {
     ElMessage.warning(t('invoice.serviceDetailMinOne'))
     return
@@ -1432,6 +1600,7 @@ function onFeeIndexOutsidePointerDown(e: Event) {
 }
 
 async function startEditFeeIndex(uid: string, currentIndex: number) {
+  if (cancelledEditLocked.value) return
   if (feeRows.value.length <= 1) return
   unbindFeeIndexOutside()
   feeIndexCommitLock = false
@@ -1506,6 +1675,10 @@ function onFeeIndexKeydown(e: KeyboardEvent) {
 }
 
 function onFeeDragStart(uid: string, e: DragEvent) {
+  if (cancelledEditLocked.value) {
+    e.preventDefault()
+    return
+  }
   dragFeeUid.value = uid
   e.dataTransfer?.setData('text/plain', uid)
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
@@ -1770,7 +1943,7 @@ const paymentDueOffsetDays = ref(3)
 
 async function loadPaymentDueOffsetDays() {
   try {
-    const { data } = await fetchSystemSettings()
+    const { data } = await fetchBillingDefaultsApi()
     const n = Math.trunc(Number(data?.rentPaymentDueOffsetDays))
     paymentDueOffsetDays.value = Number.isFinite(n) ? Math.min(90, Math.max(0, n)) : 3
   } catch {
@@ -2334,7 +2507,7 @@ function applyInvoiceToForm(row: InvoiceRecord) {
     invoiceDate: row.invoiceDate || '',
     paymentDueDate: row.paymentDueDate || '',
     salesManagerId: row.salesManagerId || '',
-    remark: row.remark || '',
+    remark: formatAutoRemarkMultiline(row.remark),
     customerId: row.customerId || '',
     roomId: row.roomId || '',
     rentalStartDate: normalizeRentalDateTime(row.rentalStartDate),
@@ -2563,17 +2736,60 @@ function payloadFromForm(): InvoiceWritePayload {
 }
 
 async function saveForm() {
+  if (cancelledEditLocked.value && editing.value) {
+    try {
+      await updateInvoiceApi(
+        editing.value.id,
+        { remark: form.remark.trim() || '' },
+        { silentError: true },
+      )
+      invalidateInvoicePdfCache(editing.value.id)
+      await ElMessageBox.alert(t('invoice.updated'), t('invoice.edit'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
+      formVisible.value = false
+      await reloadListAndCounts()
+    } catch (e) {
+      const raw =
+        e && typeof e === 'object' && 'response' in e
+          ? (e as { response?: { data?: { message?: string | string[] } } }).response?.data
+              ?.message
+          : undefined
+      const msg = Array.isArray(raw)
+        ? raw.join('; ')
+        : typeof raw === 'string' && raw.trim()
+          ? raw
+          : e instanceof Error && e.message
+            ? e.message
+            : t('common.error')
+      await ElMessageBox.alert(msg, t('invoice.edit'), {
+        type: 'error',
+        confirmButtonText: t('common.confirm'),
+      })
+    }
+    return
+  }
   if (isShortTermForm.value) {
     if (!form.customerId.trim()) {
-      ElMessage.warning(t('invoice.customerRequired'))
+      await ElMessageBox.alert(t('invoice.customerRequired'), t('common.tip'), {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      })
       return
     }
     if (!form.salesManagerId.trim()) {
-      ElMessage.warning(t('invoice.salesManagerRequired'))
+      await ElMessageBox.alert(t('invoice.salesManagerRequired'), t('common.tip'), {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      })
       return
     }
     if (!form.roomId.trim()) {
-      ElMessage.warning(t('invoice.roomRequired'))
+      await ElMessageBox.alert(t('invoice.roomRequired'), t('common.tip'), {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      })
       return
     }
     if (
@@ -2583,23 +2799,38 @@ async function saveForm() {
       return
     }
     if (!form.rentalStartDate?.trim() || !form.rentalEndDate?.trim()) {
-      ElMessage.warning(t('invoice.rentalDatesRequired'))
+      await ElMessageBox.alert(t('invoice.rentalDatesRequired'), t('common.tip'), {
+        type: 'warning',
+        confirmButtonText: t('common.confirm'),
+      })
       return
     }
   } else if (!form.contractId.trim()) {
-    ElMessage.warning(t('invoice.contractRequired'))
+    await ElMessageBox.alert(t('invoice.contractRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   if (!String(form.invoiceDate || '').trim()) {
-    ElMessage.warning(t('invoice.invoiceDateRequired'))
+    await ElMessageBox.alert(t('invoice.invoiceDateRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   if (!String(form.paymentDueDate || '').trim()) {
-    ElMessage.warning(t('invoice.paymentDueDateRequired'))
+    await ElMessageBox.alert(t('invoice.paymentDueDateRequired'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   if (!serviceDetailsPayload().length) {
-    ElMessage.warning(t('invoice.serviceDetailMinOne'))
+    await ElMessageBox.alert(t('invoice.serviceDetailMinOne'), t('common.tip'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
     return
   }
   try {
@@ -2608,10 +2839,16 @@ async function saveForm() {
     if (editing.value) {
       await updateInvoiceApi(editing.value.id, payload, { silentError: silent })
       invalidateInvoicePdfCache(editing.value.id)
-      ElMessage.success(t('invoice.updated'))
+      await ElMessageBox.alert(t('invoice.updated'), t('invoice.edit'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     } else {
       await createInvoiceApi(payload, { silentError: silent })
-      ElMessage.success(t('invoice.created'))
+      await ElMessageBox.alert(t('invoice.created'), t('invoice.create'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     }
     formVisible.value = false
     await reloadListAndCounts()
@@ -3384,7 +3621,7 @@ async function onImportFile(ev: Event) {
             :min-width="textColW(t('invoice.fields.remark'), { kind: 'long' })"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ formatInvoiceRemark(row.remark, t) || '—' }}</template>
+            <template #default="{ row }">{{ formatInvoiceRemarkInline(row.remark, t) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="statusColW(t('invoice.fields.source'), [t('invoice.source.contract'), t('invoice.source.short_term')])"
@@ -3769,6 +4006,7 @@ async function onImportFile(ev: Event) {
                 :remote-method="searchShortCustomersRemote"
                 :loading="shortCustomerLoading"
                 :placeholder="t('invoice.fields.customerName')"
+                :disabled="cancelledEditLocked"
                 @visible-change="onShortCustomerSelectVisible"
                 @change="onShortCustomerChange"
               >
@@ -3810,6 +4048,7 @@ async function onImportFile(ev: Event) {
               style="width: 100%"
               popper-class="invoice-sales-manager-select-popper"
               :placeholder="t('invoice.fields.salesManager')"
+              :disabled="cancelledEditLocked"
             >
               <el-option
                 v-for="u in users"
@@ -3925,6 +4164,17 @@ async function onImportFile(ev: Event) {
                 <template #empty>
                   <div class="invoice-short-room-empty">{{ t('invoice.shortRoomEmpty') }}</div>
                 </template>
+                <template v-if="!editing && roomPerms.create" #footer>
+                  <button
+                    v-admin-glow="roomPerms.codes.create"
+                    type="button"
+                    class="contract-select-create"
+                    @mousedown.stop.prevent
+                    @click.stop="openQuickCreateRoom"
+                  >
+                    {{ t('invoice.quickCreateRoom') }}
+                  </button>
+                </template>
               </el-select>
             </SelectWithViewAction>
           </el-form-item>
@@ -3934,6 +4184,7 @@ async function onImportFile(ev: Event) {
               type="date"
               value-format="YYYY-MM-DD"
               style="width: 100%"
+              :disabled="cancelledEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('invoice.fields.paymentDueDate')" required>
@@ -3942,6 +4193,7 @@ async function onImportFile(ev: Event) {
               type="date"
               value-format="YYYY-MM-DD"
               style="width: 100%"
+              :disabled="cancelledEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('invoice.fields.rentalStartDate')" required>
@@ -3953,6 +4205,7 @@ async function onImportFile(ev: Event) {
               class="invoice-rental-datetime"
               popper-class="invoice-rental-datetime-popper"
               style="width: 100%"
+              :disabled="cancelledEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('invoice.fields.rentalEndDate')" required>
@@ -3964,6 +4217,7 @@ async function onImportFile(ev: Event) {
               class="invoice-rental-datetime"
               popper-class="invoice-rental-datetime-popper"
               style="width: 100%"
+              :disabled="cancelledEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('invoice.fields.amount')" required>
@@ -3984,6 +4238,7 @@ async function onImportFile(ev: Event) {
               fit-input-width
               style="width: 100%"
               popper-class="invoice-status-select-popper"
+              :disabled="cancelledEditLocked"
             >
               <el-option
                 v-for="s in INVOICE_STATUSES"
@@ -4083,6 +4338,7 @@ async function onImportFile(ev: Event) {
               fit-input-width
               style="width: 100%"
               popper-class="invoice-type-select-popper"
+              :disabled="cancelledEditLocked"
             >
               <el-option
                 v-for="s in CONTRACT_INVOICE_TYPES"
@@ -4101,6 +4357,7 @@ async function onImportFile(ev: Event) {
               fit-input-width
               style="width: 100%"
               popper-class="invoice-status-select-popper"
+              :disabled="cancelledEditLocked"
             >
               <el-option
                 v-for="s in INVOICE_STATUSES"
@@ -4126,6 +4383,7 @@ async function onImportFile(ev: Event) {
               type="date"
               value-format="YYYY-MM-DD"
               style="width: 100%"
+              :disabled="cancelledEditLocked"
             />
           </el-form-item>
           <el-form-item :label="t('invoice.fields.paymentDueDate')" required>
@@ -4134,6 +4392,7 @@ async function onImportFile(ev: Event) {
               type="date"
               value-format="YYYY-MM-DD"
               style="width: 100%"
+              :disabled="cancelledEditLocked"
             />
           </el-form-item>
         </div>
@@ -4148,6 +4407,7 @@ async function onImportFile(ev: Event) {
                 plain
                 :icon="Plus"
                 class="period-add-btn"
+                :disabled="cancelledEditLocked"
                 @click="addFeeRow"
               >
                 {{ t('invoice.addServiceDetailRow') }}
@@ -4216,7 +4476,8 @@ async function onImportFile(ev: Event) {
                     <button
                       type="button"
                       class="period-row__handle"
-                      draggable="true"
+                      :draggable="!cancelledEditLocked"
+                      :disabled="cancelledEditLocked"
                       :title="t('invoice.dragServiceDetail')"
                       aria-label="drag"
                       @dragstart="onFeeDragStart(fee.uid, $event)"
@@ -4256,6 +4517,7 @@ async function onImportFile(ev: Event) {
                       resize="none"
                       class="fee-table__textarea"
                       :placeholder="t('invoice.fields.feeDescription')"
+                      :disabled="cancelledEditLocked"
                     />
                   </div>
                   <div class="period-table__cell fee-table__cell--qty" role="cell">
@@ -4265,6 +4527,7 @@ async function onImportFile(ev: Event) {
                       :precision="2"
                       controls-position="right"
                       style="width: 100%"
+                      :disabled="cancelledEditLocked"
                     />
                   </div>
                   <div class="period-table__cell fee-table__cell--unit" role="cell">
@@ -4274,6 +4537,7 @@ async function onImportFile(ev: Event) {
                       :precision="2"
                       controls-position="right"
                       style="width: 100%"
+                      :disabled="cancelledEditLocked"
                     />
                   </div>
                   <div class="period-table__cell fee-table__cell--sub" role="cell">
@@ -4287,10 +4551,17 @@ async function onImportFile(ev: Event) {
                       resize="none"
                       class="fee-table__textarea"
                       :placeholder="t('invoice.fields.feeRemark')"
+                      :disabled="cancelledEditLocked"
                     />
                   </div>
                   <div class="period-table__cell fee-table__cell--actions" role="cell">
-                    <el-button type="danger" link :icon="Delete" @click="removeFeeRow(idx)" />
+                    <el-button
+                      type="danger"
+                      link
+                      :icon="Delete"
+                      :disabled="cancelledEditLocked"
+                      @click="removeFeeRow(idx)"
+                    />
                   </div>
                 </div>
                 <div v-if="!feeRows.length" class="fee-table__empty">
@@ -4302,7 +4573,7 @@ async function onImportFile(ev: Event) {
         </section>
 
         <el-form-item :label="t('invoice.fields.remark')" class="invoice-form__remark">
-          <el-input v-model="form.remark" type="textarea" :rows="2" />
+          <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -4329,6 +4600,12 @@ async function onImportFile(ev: Event) {
       v-model="quickCreateCustomerVisible"
       :default-building-id="shortTermFormScopeBuildingId()"
       @saved="onQuickCustomerCreated"
+    />
+    <RoomCreateDialog
+      v-model="quickCreateRoomVisible"
+      :default-building-id="shortTermFormScopeBuildingId()"
+      default-allow-short-term
+      @saved="onQuickRoomCreated"
     />
 
     <ImportProgressDialog
@@ -4521,7 +4798,7 @@ async function onImportFile(ev: Event) {
       v-model="sendChannelDialogVisible"
       class="lb-dialog invoice-send-channel-dialog"
       :title="sendChannelDialogTitle"
-      width="440px"
+      width="520px"
       :close-on-click-modal="!sendChannelBusy"
       :close-on-press-escape="!sendChannelBusy"
       :show-close="!sendChannelBusy"
@@ -4548,8 +4825,18 @@ async function onImportFile(ev: Event) {
         </p>
         <div class="invoice-send-channel__label">{{ t('receipt.sendChannelLabel') }}</div>
         <el-checkbox-group v-model="sendChannelSelected" class="invoice-send-channel__group">
-          <el-checkbox value="whatsapp">{{ t('receipt.sendChannelWhatsapp') }}</el-checkbox>
-          <el-checkbox value="email">{{ t('receipt.sendChannelEmail') }}</el-checkbox>
+          <div class="invoice-send-channel__row">
+            <el-checkbox value="whatsapp">{{ t('receipt.sendChannelWhatsapp') }}</el-checkbox>
+            <span class="invoice-send-channel__dest">
+              {{ sendChannelWhatsappDestText }}
+            </span>
+          </div>
+          <div class="invoice-send-channel__row">
+            <el-checkbox value="email">{{ t('receipt.sendChannelEmail') }}</el-checkbox>
+            <span class="invoice-send-channel__dest">
+              {{ sendChannelEmailDestText }}
+            </span>
+          </div>
         </el-checkbox-group>
       </template>
 
@@ -5295,9 +5582,24 @@ async function onImportFile(ev: Event) {
 
 .invoice-send-channel__group {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 18px;
+  flex-direction: column;
+  gap: 10px;
   font-size: 15px;
+}
+
+.invoice-send-channel__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.invoice-send-channel__dest {
+  min-width: 0;
+  color: var(--el-text-color-regular);
+  font-size: 15px;
+  line-height: 1.45;
+  word-break: break-all;
 }
 
 .invoice-send-channel__sending {

@@ -36,9 +36,9 @@ import type {
   ReceiptWritePayload,
   ReceiptListQuery,
 } from '@/api/receipts'
-import { fetchCustomers } from '@/api/customers'
+import { fetchCustomer, fetchCustomers } from '@/api/customers'
 import { fetchContracts } from '@/api/contracts'
-import { fetchInvoices } from '@/api/invoices'
+import { fetchInvoice, fetchInvoices } from '@/api/invoices'
 import { fetchReceivables } from '@/api/receivables'
 import type {
   ReceiptAllocationRecord,
@@ -50,8 +50,12 @@ import { isPdfAttachment, isImageAttachment } from '@/utils/attachmentUrl'
 import { packFilterValues } from '@/utils/columnFilter'
 import StatusBadge from '@/components/StatusBadge.vue'
 import CountListPill from '@/components/CountListPill.vue'
-import { receiptKindTone } from '@/constants/statusBadges'
-import type { CustomerRecord } from '@/types/customer'
+import { receiptKindTone, receivableValidityKey } from '@/constants/statusBadges'
+import type { CustomerRecord, OccupantContactFields } from '@/types/customer'
+import {
+  formatWhatsappPhoneDisplay,
+  normalizeWhatsappPhone,
+} from '@/utils/whatsappPhone'
 import type { ContractRecord } from '@/types/contract'
 import type { InvoiceRecord } from '@/types/invoice'
 import type { ReceivableRecord } from '@/types/receivable'
@@ -78,6 +82,8 @@ import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
+import { formatAutoRemarkInline, formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import {
   formatBookingDepositChangeLog,
   isStructuredBookingDepositChangeLog,
@@ -117,13 +123,7 @@ const printingReceiptId = ref<string | null>(null)
 const sendingWhatsappId = ref<string | null>(null)
 
 function receiptApiErrorMessage(e: unknown, fallback: string) {
-  const ax = e as { response?: { data?: { message?: string | string[] } }; message?: string }
-  const raw = ax?.response?.data?.message
-  if (Array.isArray(raw) && raw[0]) return String(raw[0])
-  if (typeof raw === 'string' && raw.trim()) return raw
-  if (e instanceof Error && e.message) return e.message
-  if (typeof ax?.message === 'string' && ax.message.trim()) return ax.message
-  return fallback
+  return extractApiErrorMessage(e, fallback)
 }
 
 type ReceiptSendChannel = 'whatsapp' | 'email'
@@ -140,6 +140,13 @@ const sendChannelTarget = ref<ReceiptRecord | null>(null)
 const sendChannelSelected = ref<ReceiptSendChannel[]>([])
 const sendChannelResults = ref<ReceiptSendChannelResult[]>([])
 const sendChannelBusy = ref(false)
+const sendChannelDestLoading = ref(false)
+const sendChannelWaTo = ref('')
+const sendChannelEmailTo = ref('')
+const sendChannelBatchWaTos = ref<string[]>([])
+const sendChannelBatchEmailTos = ref<string[]>([])
+const sendChannelCustomerCache = new Map<string, OccupantContactFields | null>()
+const sendChannelInvoiceWaCache = new Map<string, string>()
 
 const sendChannelDialogTitle = computed(() => {
   if (sendChannelPhase.value === 'result') return t('receipt.sendResultTitle')
@@ -157,6 +164,131 @@ const sendChannelResultTone = computed(() => {
   return 'warning' as const
 })
 
+function plausibleReceiptSendEmail(raw?: string | null) {
+  const email = String(raw || '').trim()
+  if (!email || !email.includes('@') || email.length < 5) return ''
+  return email
+}
+
+/** 与后端手动发送 WhatsApp 相同：主使用者 WhatsApp → 关联发票号码 → 手机 → 联络电话 */
+function resolveReceiptSendWhatsapp(
+  invoiceWhatsapp: string | null | undefined,
+  occupant?: OccupantContactFields | null,
+) {
+  for (const raw of [
+    occupant?.whatsapp,
+    invoiceWhatsapp,
+    occupant?.mobilePhone,
+    occupant?.contactPhone,
+  ]) {
+    const p = normalizeWhatsappPhone(raw)
+    if (p.startsWith('+') && p.length >= 8) return p
+  }
+  return ''
+}
+
+async function loadReceiptSendOccupant(customerId: string) {
+  const id = customerId.trim()
+  if (!id) return null
+  if (sendChannelCustomerCache.has(id)) return sendChannelCustomerCache.get(id) || null
+  try {
+    const { data } = await fetchCustomer(id, { silentError: true })
+    const occupant = data?.primaryOccupant || null
+    sendChannelCustomerCache.set(id, occupant)
+    return occupant
+  } catch {
+    sendChannelCustomerCache.set(id, null)
+    return null
+  }
+}
+
+async function loadReceiptSendInvoiceWhatsapp(invoiceId: string) {
+  const id = invoiceId.trim()
+  if (!id) return ''
+  if (sendChannelInvoiceWaCache.has(id)) return sendChannelInvoiceWaCache.get(id) || ''
+  try {
+    const { data } = await fetchInvoice(id, { silentError: true })
+    const number = String(data?.whatsappNumber || '').trim()
+    sendChannelInvoiceWaCache.set(id, number)
+    return number
+  } catch {
+    sendChannelInvoiceWaCache.set(id, '')
+    return ''
+  }
+}
+
+async function resolveReceiptSendDestinations(row: ReceiptRecord) {
+  if (row.sendWhatsappTo != null || row.sendEmailTo != null) {
+    return {
+      whatsapp: String(row.sendWhatsappTo || '').trim(),
+      email: String(row.sendEmailTo || '').trim(),
+    }
+  }
+  const [occupant, invoiceWhatsapp] = await Promise.all([
+    loadReceiptSendOccupant(row.customerId || ''),
+    loadReceiptSendInvoiceWhatsapp(row.invoiceId || ''),
+  ])
+  return {
+    whatsapp: resolveReceiptSendWhatsapp(invoiceWhatsapp, occupant),
+    email: plausibleReceiptSendEmail(occupant?.email),
+  }
+}
+
+function uniqueSendDestinations(values: string[]) {
+  return [...new Set(values.map((v) => v.trim()).filter(Boolean))]
+}
+
+const sendChannelWhatsappDestText = computed(() => {
+  if (sendChannelDestLoading.value) return t('receipt.sendChannelDestLoading')
+  if (sendChannelMode.value === 'batch') {
+    const list = sendChannelBatchWaTos.value.map((v) => formatWhatsappPhoneDisplay(v) || v)
+    if (!list.length) return t('receipt.sendChannelDestMissingWa')
+    return list.join('、')
+  }
+  const raw = sendChannelWaTo.value
+  if (!raw) return t('receipt.sendChannelDestMissingWa')
+  return formatWhatsappPhoneDisplay(raw) || raw
+})
+
+const sendChannelEmailDestText = computed(() => {
+  if (sendChannelDestLoading.value) return t('receipt.sendChannelDestLoading')
+  if (sendChannelMode.value === 'batch') {
+    const list = sendChannelBatchEmailTos.value
+    if (!list.length) return t('receipt.sendChannelDestMissingEmail')
+    return list.join('、')
+  }
+  return sendChannelEmailTo.value || t('receipt.sendChannelDestMissingEmail')
+})
+
+/** 批量收据并发数：兼顾 SMTP／PDF 与 WhatsApp 限流 */
+const RECEIPT_BATCH_SEND_CONCURRENCY = 3
+
+async function loadReceiptSendChannelDestinations() {
+  sendChannelDestLoading.value = true
+  sendChannelWaTo.value = ''
+  sendChannelEmailTo.value = ''
+  sendChannelBatchWaTos.value = []
+  sendChannelBatchEmailTos.value = []
+  try {
+    if (sendChannelMode.value === 'single') {
+      const row = sendChannelTarget.value
+      if (!row) return
+      const dest = await resolveReceiptSendDestinations(row)
+      sendChannelWaTo.value = dest.whatsapp
+      sendChannelEmailTo.value = dest.email
+      return
+    }
+    const rows = selectedRows.value.filter((r) => !!r.id)
+    const dests = await mapPool(rows, RECEIPT_BATCH_SEND_CONCURRENCY, (row) =>
+      resolveReceiptSendDestinations(row),
+    )
+    sendChannelBatchWaTos.value = uniqueSendDestinations(dests.map((d) => d.whatsapp))
+    sendChannelBatchEmailTos.value = uniqueSendDestinations(dests.map((d) => d.email))
+  } finally {
+    sendChannelDestLoading.value = false
+  }
+}
+
 function openSendChannelDialog(mode: 'single' | 'batch', row?: ReceiptRecord | null) {
   sendChannelMode.value = mode
   sendChannelTarget.value = row || null
@@ -165,6 +297,7 @@ function openSendChannelDialog(mode: 'single' | 'batch', row?: ReceiptRecord | n
   sendChannelResults.value = []
   sendChannelBusy.value = false
   sendChannelDialogVisible.value = true
+  void loadReceiptSendChannelDestinations()
 }
 
 function closeSendChannelDialog() {
@@ -177,10 +310,14 @@ function onSendChannelDialogClosed() {
   sendChannelPhase.value = 'pick'
   sendChannelResults.value = []
   sendChannelBusy.value = false
+  sendChannelDestLoading.value = false
+  sendChannelWaTo.value = ''
+  sendChannelEmailTo.value = ''
+  sendChannelBatchWaTos.value = []
+  sendChannelBatchEmailTos.value = []
+  sendChannelCustomerCache.clear()
+  sendChannelInvoiceWaCache.clear()
 }
-
-/** 批量收据并发数：兼顾 SMTP／PDF 与 WhatsApp 限流 */
-const RECEIPT_BATCH_SEND_CONCURRENCY = 3
 
 /** 按所选渠道发送；同收据多渠道并行；返回各渠道明细 */
 async function sendReceiptViaChannels(
@@ -306,7 +443,7 @@ type ReceiptCustomerOpt = Pick<CustomerRecord, 'id' | 'customerCode' | 'name'>
 type ReceiptContractOpt = Pick<ContractRecord, 'id' | 'contractCode' | 'customerId' | 'customerName'>
 type ReceiptInvoiceOpt = Pick<
   InvoiceRecord,
-  'id' | 'invoiceCode' | 'customerId' | 'contractId' | 'customerName'
+  'id' | 'invoiceCode' | 'customerId' | 'contractId' | 'customerName' | 'status'
 >
 type ReceiptReceivableOpt = Pick<
   ReceivableRecord,
@@ -317,6 +454,7 @@ type ReceiptReceivableOpt = Pick<
   | 'invoiceId'
   | 'customerName'
   | 'receivableAmount'
+  | 'invoiceStatus'
 >
 
 const customerSelectOptions = ref<ReceiptCustomerOpt[]>([])
@@ -1316,13 +1454,16 @@ async function loadInvoicesPage(reset: boolean) {
       page,
       pageSize: SELECT_PAGE_SIZE,
     })
-    const items: ReceiptInvoiceOpt[] = data.items.map((inv) => ({
-      id: inv.id,
-      invoiceCode: inv.invoiceCode,
-      customerId: inv.customerId,
-      contractId: inv.contractId,
-      customerName: inv.customerName,
-    }))
+    const items: ReceiptInvoiceOpt[] = data.items
+      .filter((inv) => inv.status !== '已取消')
+      .map((inv) => ({
+        id: inv.id,
+        invoiceCode: inv.invoiceCode,
+        customerId: inv.customerId,
+        contractId: inv.contractId,
+        customerName: inv.customerName,
+        status: inv.status,
+      }))
     if (reset) {
       invoiceSelectOptions.value = keepSelectedInOptions(
         items,
@@ -1374,6 +1515,7 @@ async function loadReceivablesPage(reset: boolean) {
       keyword: receivableSelectKeyword.value || undefined,
       page,
       pageSize: SELECT_PAGE_SIZE,
+      validity: 'active',
     })
     const items: ReceiptReceivableOpt[] = data.items.map((r) => ({
       id: r.id,
@@ -1383,6 +1525,7 @@ async function loadReceivablesPage(reset: boolean) {
       invoiceId: r.invoiceId,
       customerName: r.customerName,
       receivableAmount: r.receivableAmount,
+      invoiceStatus: r.invoiceStatus,
     }))
     if (reset) {
       receivableSelectOptions.value = keepSelectedInOptions(
@@ -1735,7 +1878,7 @@ async function openEdit(row: ReceiptRecord) {
     paymentDate: detail.paymentDate || '',
     paymentMethod: detail.paymentMethod || RECEIPT_PAYMENT_METHODS[0],
     amount: detail.amount,
-    remark: detail.remark || '',
+    remark: formatAutoRemarkMultiline(detail.remark),
     changeLog: detail.changeLog || '',
   })
   revokeFormAttObjectUrls()
@@ -1761,7 +1904,7 @@ async function openEdit(row: ReceiptRecord) {
 }
 
 function payloadFromForm(): ReceiptWritePayload {
-  // 多摊收据：不可改金额／应收／收款方式（与后端校验一致），只允许改备注等
+  // 编辑不可改金额（与后端校验一致）；多摊另不可改应收／收款方式
   // 新增不传编号，由后端自动编号；编辑才带表单值
   // 修改记录由系统维护，弹窗不提交 changeLog
   const receiptCodePayload = editing.value
@@ -1774,6 +1917,19 @@ function payloadFromForm(): ReceiptWritePayload {
       kind: form.kind || undefined,
       contractId: form.contractId.trim() || null,
       paymentDate: form.paymentDate || undefined,
+      remark: form.remark.trim() || undefined,
+    }
+  }
+  if (editing.value) {
+    return {
+      customerId: form.customerId.trim() || undefined,
+      receiptCode: receiptCodePayload,
+      kind: form.kind || undefined,
+      contractId: form.contractId.trim() || null,
+      invoiceId: form.invoiceId.trim() || null,
+      receivableId: form.receivableId.trim() || null,
+      paymentDate: form.paymentDate || undefined,
+      paymentMethod: form.paymentMethod || undefined,
       remark: form.remark.trim() || undefined,
     }
   }
@@ -1818,6 +1974,21 @@ async function saveForm() {
     )
     return
   }
+  if (!editing.value) {
+    const inv = invoiceSelectOptions.value.find((r) => r.id === form.invoiceId)
+    const recv = receivableSelectOptions.value.find((r) => r.id === form.receivableId)
+    if (inv?.status === '已取消' || receivableValidityKey(recv?.invoiceStatus) === 'invalid') {
+      await ElMessageBox.alert(
+        t('receivable.receivePaymentInvoiceCancelled'),
+        t('receipt.create'),
+        {
+          type: 'warning',
+          confirmButtonText: t('common.confirm'),
+        },
+      )
+      return
+    }
+  }
   saving.value = true
   try {
     const payload = payloadFromForm()
@@ -1845,7 +2016,7 @@ async function saveForm() {
     resetFormAttachments()
     await Promise.all([loadList(), loadKindChipCounts()])
   } catch (e) {
-    const msg = e instanceof Error && e.message ? e.message : t('common.failed')
+    const msg = extractApiErrorMessage(e, t('common.failed'))
     try {
       await ElMessageBox.alert(msg, editing.value ? t('receipt.edit') : t('receipt.create'), {
         type: 'error',
@@ -2481,7 +2652,7 @@ async function onImportFile(ev: Event) {
                 @update:sort-order="(v) => setSort('remark', v)"
               />
             </template>
-            <template #default="{ row }">{{ row.remark || '—' }}</template>
+            <template #default="{ row }">{{ formatAutoRemarkInline(row.remark) || '—' }}</template>
           </el-table-column>
           <el-table-column
             :min-width="colW(t('receipt.fields.attachments'), { contentMin: 80 })"
@@ -2721,33 +2892,7 @@ async function onImportFile(ev: Event) {
               />
             </el-select>
           </el-form-item>
-          <el-form-item
-            v-if="isMultiAllocationEdit"
-            class="span-2"
-          >
-            <template #label>
-              <span class="form-label-with-tip">
-                {{ t('receipt.sections.allocations') }}
-                <el-tooltip :content="t('receipt.multiAllocEditHint')" placement="top">
-                  <el-icon class="form-label-tip" :size="14"><QuestionFilled /></el-icon>
-                </el-tooltip>
-              </span>
-            </template>
-            <ul class="receipt-alloc-form">
-              <li v-for="a in formAllocations" :key="a.id" class="receipt-alloc-form__row">
-                <button
-                  type="button"
-                  class="fk-link"
-                  @click="openReceivableSide(a.receivableId, 'ltr')"
-                >
-                  {{ a.invoiceCode || a.receivableCode || '—' }}
-                </button>
-                <span class="receipt-alloc-form__code">{{ a.receivableCode || '—' }}</span>
-                <strong>{{ moneyOrDash(a.amount) }}</strong>
-              </li>
-            </ul>
-          </el-form-item>
-          <el-form-item v-else :label="t('receipt.fields.receivableCode')">
+          <el-form-item v-if="!isMultiAllocationEdit" :label="t('receipt.fields.receivableCode')">
             <SelectWithViewAction
               clearable
               :disabled="!form.receivableId"
@@ -2887,7 +3032,7 @@ async function onImportFile(ev: Event) {
               :precision="2"
               :step="1"
               controls-position="right"
-              :disabled="isMultiAllocationEdit"
+              :disabled="!!editing"
               style="width: 100%"
             />
           </el-form-item>
@@ -2974,8 +3119,33 @@ async function onImportFile(ev: Event) {
               @close="formImageViewerVisible = false"
             />
           </el-form-item>
+          <el-form-item
+            v-if="isMultiAllocationEdit"
+            class="span-2"
+          >
+            <template #label>
+              <span class="form-label-with-tip">
+                {{ t('receipt.sections.allocations') }}
+                <el-tooltip :content="t('receipt.multiAllocEditHint')" placement="top">
+                  <el-icon class="form-label-tip" :size="14"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+            </template>
+            <ul class="receipt-alloc-form">
+              <li v-for="a in formAllocations" :key="a.id" class="receipt-alloc-form__row">
+                <button
+                  type="button"
+                  class="fk-link"
+                  @click="openReceivableSide(a.receivableId, 'ltr')"
+                >
+                  {{ a.invoiceCode || a.receivableCode || '—' }}
+                </button>
+                <strong>{{ moneyOrDash(a.amount) }}</strong>
+              </li>
+            </ul>
+          </el-form-item>
           <el-form-item :label="t('receipt.fields.remark')" class="span-2">
-            <el-input v-model="form.remark" type="textarea" :rows="2" />
+            <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
           </el-form-item>
         </div>
       </el-form>
@@ -2991,7 +3161,7 @@ async function onImportFile(ev: Event) {
       v-model="sendChannelDialogVisible"
       class="lb-dialog receipt-send-channel-dialog"
       :title="sendChannelDialogTitle"
-      width="440px"
+      width="520px"
       :close-on-click-modal="!sendChannelBusy"
       :close-on-press-escape="!sendChannelBusy"
       :show-close="!sendChannelBusy"
@@ -3014,8 +3184,18 @@ async function onImportFile(ev: Event) {
         </p>
         <div class="receipt-send-channel__label">{{ t('receipt.sendChannelLabel') }}</div>
         <el-checkbox-group v-model="sendChannelSelected" class="receipt-send-channel__group">
-          <el-checkbox value="whatsapp">{{ t('receipt.sendChannelWhatsapp') }}</el-checkbox>
-          <el-checkbox value="email">{{ t('receipt.sendChannelEmail') }}</el-checkbox>
+          <div class="receipt-send-channel__row">
+            <el-checkbox value="whatsapp">{{ t('receipt.sendChannelWhatsapp') }}</el-checkbox>
+            <span class="receipt-send-channel__dest">
+              {{ sendChannelWhatsappDestText }}
+            </span>
+          </div>
+          <div class="receipt-send-channel__row">
+            <el-checkbox value="email">{{ t('receipt.sendChannelEmail') }}</el-checkbox>
+            <span class="receipt-send-channel__dest">
+              {{ sendChannelEmailDestText }}
+            </span>
+          </div>
         </el-checkbox-group>
       </template>
 
@@ -3327,28 +3507,26 @@ async function onImportFile(ev: Event) {
 }
 
 .receipt-alloc-form__row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
-  gap: 10px;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 10px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--lb-brand, #0f4a32) 5%, #fff);
   border: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e6e6e6);
 }
 
-.receipt-alloc-form__code {
-  font-size: 12px;
-  color: var(--lb-muted, #666);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.receipt-alloc-form__row .fk-link {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: calc(100% - 7em);
 }
 
 .receipt-alloc-form__row strong {
+  flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
   color: var(--lb-brand, #0f4a32);
-  justify-self: end;
 }
 
 .select-option-ellipsis {
@@ -3512,9 +3690,24 @@ async function onImportFile(ev: Event) {
 
 .receipt-send-channel__group {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 18px;
+  flex-direction: column;
+  gap: 10px;
   font-size: 15px;
+}
+
+.receipt-send-channel__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.receipt-send-channel__dest {
+  min-width: 0;
+  color: var(--el-text-color-regular);
+  font-size: 15px;
+  line-height: 1.45;
+  word-break: break-all;
 }
 
 .receipt-send-channel__sending {

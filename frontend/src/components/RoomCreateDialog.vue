@@ -22,6 +22,8 @@ const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{
   zIndex?: number
   defaultBuildingId?: string
+  /** 短租发票快捷新增：默认开启允许短租，否则新建房间无法入选下拉 */
+  defaultAllowShortTerm?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -146,7 +148,7 @@ function resetForm() {
     subleaseMark: '',
     leaseCapability: 'flexible',
     splitCount: 2,
-    allowShortTerm: false,
+    allowShortTerm: props.defaultAllowShortTerm === true,
   })
 }
 

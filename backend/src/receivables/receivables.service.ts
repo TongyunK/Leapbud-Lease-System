@@ -40,6 +40,7 @@ import {
 import { actorLabelsOrEmpty } from '../common/audit'
 import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
 import { syncReceivableReceivedAmount } from '../receipts/receivable-received.sync'
+import { normalizeAutoRemark } from '../common/auto-remark'
 
 function s(v?: string | null) {
   return (v ?? '').trim()
@@ -64,6 +65,19 @@ function nullId(v?: string | null): string | null {
   const t = s(v)
   return t || null
 }
+
+function dateOnlyKey(d: Date | null | undefined) {
+  if (!d) return ''
+  return d.toISOString().slice(0, 10)
+}
+
+function moneyClose(a: unknown, b: unknown) {
+  const na = Number(a?.toString?.() ?? a ?? 0)
+  const nb = Number(b?.toString?.() ?? b ?? 0)
+  return Math.abs((Number.isFinite(na) ? na : 0) - (Number.isFinite(nb) ? nb : 0)) <= 0.009
+}
+
+const INVALID_RECEIVABLE_REMARK_ONLY = '所属发票已取消，失效应收仅可修改备注'
 
 function amountDupKey(
   invoiceId: string,
@@ -508,6 +522,7 @@ export class ReceivablesService {
     if (key === 'createdAt') return [{ createdAt: dir }]
     if (key === 'updatedAt') return [{ updatedAt: dir }]
     if (key === 'createdBy') return [{ createdByUser: { account: dir } }]
+    if (key === 'validity') return [{ invoice: { status: dir } }, { receivableCode: 'desc' }]
     return [{ createdAt: 'desc' }, { receivableCode: 'desc' }]
   }
 
@@ -668,6 +683,7 @@ export class ReceivablesService {
           invoiceDate: true,
           paymentDueDate: true,
           amount: true,
+          status: true,
         },
       })
       if (!row) throw new BadRequestException('Invalid invoiceId')
@@ -684,6 +700,7 @@ export class ReceivablesService {
           invoiceDate: true,
           paymentDueDate: true,
           amount: true,
+          status: true,
         },
       })
       if (!row) throw new BadRequestException(`发票编号「${invoiceCode}」不存在`)
@@ -742,6 +759,9 @@ export class ReceivablesService {
 
   async create(dto: CreateReceivableDto, actorId?: string | null) {
     const invoice = await this.resolveInvoice(dto)
+    if (s(invoice.status) === '已取消') {
+      throw new BadRequestException('所属发票已取消，不可再新增或改动应收')
+    }
     const contractOverride = await this.resolveContractOverride(dto)
     const contractId = contractOverride?.id || invoice.contractId
     const customerId =
@@ -790,7 +810,7 @@ export class ReceivablesService {
           receivedAmount,
           refundedAmount,
           receivableAmount,
-          remark: s(dto.remark),
+          remark: normalizeAutoRemark(dto.remark),
           relatedReceiptRef: s(dto.relatedReceiptRef),
           depositRefundId,
           createdById: actorId || null,
@@ -811,8 +831,15 @@ export class ReceivablesService {
   }
 
   async update(id: string, dto: UpdateReceivableDto, actorId?: string | null) {
-    const existing = await this.prisma.receivable.findUnique({ where: { id } })
+    const existing = await this.prisma.receivable.findUnique({
+      where: { id },
+      include: { invoice: { select: { status: true } } },
+    })
     if (!existing) throw new NotFoundException('Receivable not found')
+
+    if (s(existing.invoice?.status) === '已取消') {
+      return this.updateInvalidReceivableRemark(id, existing, dto, actorId)
+    }
 
     let invoiceId = existing.invoiceId
     let contractId = existing.contractId
@@ -904,7 +931,7 @@ export class ReceivablesService {
           receivedAmount,
           refundedAmount,
           receivableAmount,
-          remark: dto.remark !== undefined ? s(dto.remark) : undefined,
+          remark: dto.remark !== undefined ? normalizeAutoRemark(dto.remark) : undefined,
           relatedReceiptRef:
             dto.receiptIds === undefined && dto.relatedReceiptRef !== undefined
               ? s(dto.relatedReceiptRef)
@@ -966,7 +993,7 @@ export class ReceivablesService {
     if (dto.paymentDueDate !== undefined) {
       data.paymentDueDate = parseDateOnly(dto.paymentDueDate, 'paymentDueDate')
     }
-    if (dto.remark !== undefined) data.remark = s(dto.remark)
+    if (dto.remark !== undefined) data.remark = normalizeAutoRemark(dto.remark)
 
     const businessKeys = Object.keys(data)
     if (!businessKeys.length) {
@@ -977,8 +1004,103 @@ export class ReceivablesService {
     const where: Prisma.ReceivableWhereInput = { id: { in: ids } }
     await this.access.constrain(where, 'viaCustomer')
 
+    const frozenKeys = businessKeys.filter((k) => k !== 'remark' && k !== 'updatedById')
+    if (frozenKeys.length) {
+      const invalid = await this.prisma.receivable.count({
+        where: { AND: [where, { invoice: { status: '已取消' } }] },
+      })
+      if (invalid > 0) {
+        throw new BadRequestException(INVALID_RECEIVABLE_REMARK_ONLY)
+      }
+    }
+
     const result = await this.prisma.receivable.updateMany({ where, data })
     return { updated: result.count, requested: ids.length }
+  }
+
+  /** 失效应收：冻结金额／日期／关联，仅允许改备注 */
+  private async updateInvalidReceivableRemark(
+    id: string,
+    existing: Prisma.ReceivableGetPayload<{
+      include: { invoice: { select: { status: true } } }
+    }>,
+    dto: UpdateReceivableDto,
+    actorId?: string | null,
+  ) {
+    await this.assertInvalidReceivableFrozenFields(existing, dto)
+    await this.prisma.receivable.update({
+      where: { id },
+      data: {
+        ...(dto.remark !== undefined ? { remark: normalizeAutoRemark(dto.remark) } : {}),
+        updatedById: actorId || null,
+      },
+    })
+    return this.findOne(id)
+  }
+
+  private async assertInvalidReceivableFrozenFields(
+    existing: Prisma.ReceivableGetPayload<{
+      include: { invoice: { select: { status: true } } }
+    }>,
+    dto: UpdateReceivableDto,
+  ) {
+    const fail = () => {
+      throw new BadRequestException(INVALID_RECEIVABLE_REMARK_ONLY)
+    }
+    if (dto.invoiceId !== undefined && s(dto.invoiceId) !== s(existing.invoiceId)) fail()
+    if (dto.receivableCode !== undefined && s(dto.receivableCode) && s(dto.receivableCode) !== s(existing.receivableCode)) {
+      fail()
+    }
+    if (dto.contractId !== undefined && s(dto.contractId) !== s(existing.contractId)) fail()
+    if (dto.customerId !== undefined && s(dto.customerId) !== s(existing.customerId)) fail()
+    if (dto.invoiceDate !== undefined && s(dto.invoiceDate) !== dateOnlyKey(existing.invoiceDate)) {
+      fail()
+    }
+    if (
+      dto.paymentDueDate !== undefined &&
+      s(dto.paymentDueDate) !== dateOnlyKey(existing.paymentDueDate)
+    ) {
+      fail()
+    }
+    if (dto.invoiceAmount !== undefined && !moneyClose(dto.invoiceAmount, existing.invoiceAmount)) {
+      fail()
+    }
+    if (dto.receivedAmount !== undefined && !moneyClose(dto.receivedAmount, existing.receivedAmount)) {
+      fail()
+    }
+    if (dto.refundedAmount !== undefined && !moneyClose(dto.refundedAmount, existing.refundedAmount)) {
+      fail()
+    }
+    if (
+      dto.receivableAmount !== undefined &&
+      !moneyClose(dto.receivableAmount, existing.receivableAmount)
+    ) {
+      fail()
+    }
+    if (
+      dto.relatedReceiptRef !== undefined &&
+      s(dto.relatedReceiptRef) !== s(existing.relatedReceiptRef)
+    ) {
+      fail()
+    }
+    if (dto.depositRefundId !== undefined && s(dto.depositRefundId) !== s(existing.depositRefundId)) {
+      fail()
+    }
+    if (dto.receiptIds !== undefined) {
+      const next = [...new Set(dto.receiptIds.map((x) => s(x)).filter(Boolean))].sort()
+      const linked = await this.prisma.receipt.findMany({
+        where: { receivableId: existing.id },
+        select: { id: true },
+      })
+      const alloc = await this.prisma.receiptAllocation.findMany({
+        where: { receivableId: existing.id },
+        select: { receiptId: true },
+      })
+      const prev = [
+        ...new Set([...linked.map((r) => r.id), ...alloc.map((a) => a.receiptId)]),
+      ].sort()
+      if (next.length !== prev.length || next.some((id, i) => id !== prev[i])) fail()
+    }
   }
 
   async importBatch(dto: ImportReceivablesDto, actorId?: string | null) {

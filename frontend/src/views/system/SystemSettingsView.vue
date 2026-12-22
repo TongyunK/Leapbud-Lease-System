@@ -6,6 +6,7 @@ import {
   Message,
   Brush,
   Lock,
+  Key,
   DocumentCopy,
   QuestionFilled,
   RefreshRight,
@@ -17,8 +18,10 @@ import {
 import WhatsappIcon from '@/components/icons/WhatsappIcon.vue'
 import type { Component } from 'vue'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
+import { useUserStore } from '@/stores/user'
 import {
   fetchSystemSettings,
+  updateMcpPublicUrlApi,
   updateOpenNotifyChannelsApi,
   updateSystemSettingsApi,
   updateWhatsappApiApi,
@@ -39,7 +42,7 @@ import { probeImageHasTransparency } from '@/utils/logoFrame'
 import { formatDateTime } from '@/utils/format'
 import type { BrandingConfig, MailSmtpConfig, WhatsappApiConfig } from '@/types/system-setting'
 
-type SettingsSectionId = 'branding' | 'mail' | 'login' | 'notifyChannels' | 'whatsapp'
+type SettingsSectionId = 'branding' | 'mail' | 'login' | 'notifyChannels' | 'whatsapp' | 'mcp'
 type WhatsappMainTab = 'connect' | 'numbers' | 'categories' | 'templates'
 type MailMainTab = 'smtp' | 'templates'
 
@@ -49,16 +52,20 @@ const DEFAULT_WA_CALLBACK_PATH = '/api/whatsapp/webhook'
 
 const { t } = useI18n()
 const perms = useResourcePermissions('systemSettings')
+const userStore = useUserStore()
 const brandingStore = useBrandingStore()
+const canEditMcp = computed(() => userStore.isSuperAdmin)
 
 const loading = ref(false)
 const saving = ref(false)
 const savingWhatsappConnect = ref(false)
 const savingOpenChannels = ref(false)
+const savingMcp = ref(false)
 const uploadingLogo = ref(false)
 const dirty = ref(false)
 const whatsappConnectDirty = ref(false)
 const openChannelsDirty = ref(false)
+const mcpDirty = ref(false)
 const whatsappMainTab = ref<WhatsappMainTab>('connect')
 const mailMainTab = ref<MailMainTab>('smtp')
 const activeSection = ref<SettingsSectionId>('branding')
@@ -102,10 +109,14 @@ const form = reactive({
   loginMaxFailedAttempts: 5,
   loginLockoutMinutes: 15,
   loginCaptchaEnabled: false,
+  loginIdleLogoutEnabled: false,
+  loginIdleLogoutMinutes: 30,
   mailSmtp: defaultMail(),
   branding: defaultBranding(),
   whatsappApi: defaultWhatsappApi(),
   openNotifyChannels: [...DEFAULT_OPEN_NOTIFY_CHANNELS] as OccupantNotifyChannel[],
+  mcpPublicUrl: '',
+  mcpServerName: 'leapbud',
 })
 
 const snapshot = reactive({
@@ -113,10 +124,14 @@ const snapshot = reactive({
   loginMaxFailedAttempts: 5,
   loginLockoutMinutes: 15,
   loginCaptchaEnabled: false,
+  loginIdleLogoutEnabled: false,
+  loginIdleLogoutMinutes: 30,
   mailSmtp: defaultMail(),
   branding: defaultBranding(),
   whatsappApi: defaultWhatsappApi(),
   openNotifyChannels: [...DEFAULT_OPEN_NOTIFY_CHANNELS] as OccupantNotifyChannel[],
+  mcpPublicUrl: '',
+  mcpServerName: 'leapbud',
 })
 
 const openChannelManageOptions = SYSTEM_OPEN_NOTIFY_CHANNEL_OPTIONS
@@ -169,6 +184,11 @@ const sections = computed(() => [
     icon: WhatsappIcon,
     title: t('systemSettings.sections.whatsapp'),
   },
+  {
+    id: 'mcp' as const,
+    icon: Key,
+    title: t('systemSettings.sections.mcp'),
+  },
 ])
 
 const whatsappConnectTabActive = computed(
@@ -178,6 +198,7 @@ const mailSmtpTabActive = computed(
   () => activeSection.value === 'mail' && mailMainTab.value === 'smtp',
 )
 const notifyChannelsSectionActive = computed(() => activeSection.value === 'notifyChannels')
+const mcpSectionActive = computed(() => activeSection.value === 'mcp')
 const showSettingsFooter = computed(() => {
   if (activeSection.value === 'whatsapp') return whatsappConnectTabActive.value
   if (activeSection.value === 'mail') return mailSmtpTabActive.value
@@ -186,12 +207,18 @@ const showSettingsFooter = computed(() => {
 const footerDirty = computed(() => {
   if (whatsappConnectTabActive.value) return whatsappConnectDirty.value
   if (notifyChannelsSectionActive.value) return openChannelsDirty.value
+  if (mcpSectionActive.value) return mcpDirty.value
   return dirty.value
 })
 const footerSaving = computed(() => {
   if (whatsappConnectTabActive.value) return savingWhatsappConnect.value
   if (notifyChannelsSectionActive.value) return savingOpenChannels.value
+  if (mcpSectionActive.value) return savingMcp.value
   return saving.value
+})
+const showFooterActions = computed(() => {
+  if (mcpSectionActive.value) return canEditMcp.value
+  return perms.update
 })
 
 function onWhatsappTabChange(tab: WhatsappMainTab) {
@@ -254,6 +281,8 @@ function markDirty() {
     Math.trunc(Number(form.loginMaxFailedAttempts)) !== snapshot.loginMaxFailedAttempts ||
     Math.trunc(Number(form.loginLockoutMinutes)) !== snapshot.loginLockoutMinutes ||
     !!form.loginCaptchaEnabled !== !!snapshot.loginCaptchaEnabled ||
+    !!form.loginIdleLogoutEnabled !== !!snapshot.loginIdleLogoutEnabled ||
+    Math.trunc(Number(form.loginIdleLogoutMinutes)) !== snapshot.loginIdleLogoutMinutes ||
     !mailEqual(form.mailSmtp, snapshot.mailSmtp) ||
     !brandingEqual(form.branding, snapshot.branding)
 }
@@ -323,13 +352,24 @@ function applySnapshot() {
   snapshot.loginMaxFailedAttempts = Math.trunc(Number(form.loginMaxFailedAttempts)) || 5
   snapshot.loginLockoutMinutes = Math.trunc(Number(form.loginLockoutMinutes)) || 15
   snapshot.loginCaptchaEnabled = !!form.loginCaptchaEnabled
+  snapshot.loginIdleLogoutEnabled = !!form.loginIdleLogoutEnabled
+  snapshot.loginIdleLogoutMinutes = Math.trunc(Number(form.loginIdleLogoutMinutes)) || 30
   snapshot.mailSmtp = { ...form.mailSmtp }
   snapshot.branding = { ...form.branding }
   snapshot.whatsappApi = { ...form.whatsappApi }
   snapshot.openNotifyChannels = [...form.openNotifyChannels]
+  snapshot.mcpPublicUrl = String(form.mcpPublicUrl || '').trim()
+  snapshot.mcpServerName = String(form.mcpServerName || '').trim() || 'leapbud'
   dirty.value = false
   whatsappConnectDirty.value = false
   openChannelsDirty.value = false
+  mcpDirty.value = false
+}
+
+function markMcpDirty() {
+  mcpDirty.value =
+    String(form.mcpPublicUrl || '').trim() !== String(snapshot.mcpPublicUrl || '').trim() ||
+    String(form.mcpServerName || '').trim() !== String(snapshot.mcpServerName || '').trim()
 }
 
 function markWhatsappConnectDirty() {
@@ -367,12 +407,16 @@ async function load() {
     form.loginMaxFailedAttempts = data.loginMaxFailedAttempts ?? 5
     form.loginLockoutMinutes = data.loginLockoutMinutes ?? 15
     form.loginCaptchaEnabled = !!data.loginCaptchaEnabled
+    form.loginIdleLogoutEnabled = !!data.loginIdleLogoutEnabled
+    form.loginIdleLogoutMinutes = data.loginIdleLogoutMinutes ?? 30
     form.mailSmtp = applyMail(data.mailSmtp || defaultMail())
     form.branding = applyBranding(data.branding)
     form.whatsappApi = applyWhatsappApi(data.whatsappApi)
     form.openNotifyChannels = Array.isArray(data.openNotifyChannels)
       ? parseOccupantNotifyChannels(data.openNotifyChannels)
       : [...DEFAULT_OPEN_NOTIFY_CHANNELS]
+    form.mcpPublicUrl = String(data.mcpPublicUrl || '').trim()
+    form.mcpServerName = String(data.mcpServerName || '').trim() || 'leapbud'
     meta.updatedAt = data.updatedAt
     meta.updatedBy = data.updatedBy
     brandingStore.patchFromSettings(form.branding)
@@ -391,6 +435,8 @@ function resetForm() {
   form.loginMaxFailedAttempts = snapshot.loginMaxFailedAttempts
   form.loginLockoutMinutes = snapshot.loginLockoutMinutes
   form.loginCaptchaEnabled = snapshot.loginCaptchaEnabled
+  form.loginIdleLogoutEnabled = snapshot.loginIdleLogoutEnabled
+  form.loginIdleLogoutMinutes = snapshot.loginIdleLogoutMinutes
   form.mailSmtp = { ...snapshot.mailSmtp }
   form.branding = { ...snapshot.branding }
   dirty.value = false
@@ -406,6 +452,12 @@ function resetOpenChannelsForm() {
   openChannelsDirty.value = false
 }
 
+function resetMcpForm() {
+  form.mcpPublicUrl = snapshot.mcpPublicUrl
+  form.mcpServerName = snapshot.mcpServerName
+  mcpDirty.value = false
+}
+
 function resetFooterForm() {
   if (whatsappConnectTabActive.value) {
     resetWhatsappConnectForm()
@@ -415,7 +467,43 @@ function resetFooterForm() {
     resetOpenChannelsForm()
     return
   }
+  if (mcpSectionActive.value) {
+    resetMcpForm()
+    return
+  }
   resetForm()
+}
+
+async function saveMcp() {
+  if (!canEditMcp.value) return
+  savingMcp.value = true
+  try {
+    const mcpServerName = String(form.mcpServerName || '').trim() || 'leapbud'
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mcpServerName)) {
+      await ElMessageBox.alert(t('systemSettings.mcpServerNameInvalid'), t('common.tip'), {
+        type: 'warning',
+      })
+      return
+    }
+    const { data } = await updateMcpPublicUrlApi({
+      mcpPublicUrl: String(form.mcpPublicUrl || '').trim().replace(/\/+$/, ''),
+      mcpServerName,
+    })
+    form.mcpPublicUrl = String(data.mcpPublicUrl || '').trim()
+    form.mcpServerName = String(data.mcpServerName || '').trim() || 'leapbud'
+    meta.updatedAt = data.updatedAt
+    meta.updatedBy = data.updatedBy
+    snapshot.mcpPublicUrl = form.mcpPublicUrl
+    snapshot.mcpServerName = form.mcpServerName
+    mcpDirty.value = false
+    await ElMessageBox.alert(t('systemSettings.saved'), t('common.tip'), { type: 'success' })
+  } catch (e: unknown) {
+    await ElMessageBox.alert(apiErrorMessage(e, t('systemSettings.saveFailed')), t('common.tip'), {
+      type: 'error',
+    })
+  } finally {
+    savingMcp.value = false
+  }
 }
 
 async function saveOpenNotifyChannels() {
@@ -503,6 +591,10 @@ async function saveFooter() {
     await saveOpenNotifyChannels()
     return
   }
+  if (mcpSectionActive.value) {
+    await saveMcp()
+    return
+  }
   await save()
 }
 
@@ -571,6 +663,13 @@ async function save() {
     })
     return
   }
+  const idleMinutes = Math.trunc(Number(form.loginIdleLogoutMinutes))
+  if (!Number.isFinite(idleMinutes) || idleMinutes < 1 || idleMinutes > 1440) {
+    await ElMessageBox.alert(t('systemSettings.loginIdleLogoutMinutesInvalid'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
   const host = form.mailSmtp.host.trim()
   const email = form.mailSmtp.email.trim()
   if (!host || !email) {
@@ -601,6 +700,8 @@ async function save() {
       loginMaxFailedAttempts: maxFailed,
       loginLockoutMinutes: lockMinutes,
       loginCaptchaEnabled: !!form.loginCaptchaEnabled,
+      loginIdleLogoutEnabled: !!form.loginIdleLogoutEnabled,
+      loginIdleLogoutMinutes: idleMinutes,
       mailSmtp: {
         host,
         port: Math.trunc(Number(form.mailSmtp.port)) || 587,
@@ -623,6 +724,8 @@ async function save() {
     form.loginMaxFailedAttempts = data.loginMaxFailedAttempts ?? maxFailed
     form.loginLockoutMinutes = data.loginLockoutMinutes ?? lockMinutes
     form.loginCaptchaEnabled = !!data.loginCaptchaEnabled
+    form.loginIdleLogoutEnabled = !!data.loginIdleLogoutEnabled
+    form.loginIdleLogoutMinutes = data.loginIdleLogoutMinutes ?? idleMinutes
     form.mailSmtp = applyMail(data.mailSmtp || defaultMail())
     form.branding = applyBranding(data.branding)
     form.whatsappApi = applyWhatsappApi(data.whatsappApi)
@@ -630,6 +733,7 @@ async function save() {
     meta.updatedAt = data.updatedAt
     meta.updatedBy = data.updatedBy
     applySnapshot()
+    window.dispatchEvent(new CustomEvent('lb-login-options-changed'))
     await ElMessageBox.alert(t('systemSettings.saved'), t('common.tip'), { type: 'success' })
   } catch (e: unknown) {
     await ElMessageBox.alert(apiErrorMessage(e, t('systemSettings.saveFailed')), t('common.tip'), {
@@ -932,6 +1036,43 @@ onMounted(() => {
                   <el-switch
                     id="ss-login-captcha"
                     v-model="form.loginCaptchaEnabled"
+                    :disabled="!perms.update"
+                    @change="markDirty"
+                  />
+                </div>
+              </div>
+
+              <div class="field-block field-block--inline">
+                <div class="field-block__copy">
+                  <label class="field-block__label" for="ss-login-idle-logout">
+                    <span>{{ t('systemSettings.fields.loginIdleLogoutEnabled') }}</span>
+                    <el-tooltip
+                      :content="t('systemSettings.hints.loginIdleLogoutEnabled')"
+                      placement="top"
+                      :fallback-placements="['top', 'left', 'right']"
+                    >
+                      <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </label>
+                </div>
+                <div class="field-block__control field-block__control--compact">
+                  <el-input-number
+                    id="ss-login-idle-logout-minutes"
+                    v-model="form.loginIdleLogoutMinutes"
+                    class="settings-num"
+                    size="large"
+                    :min="1"
+                    :max="1440"
+                    :step="1"
+                    :disabled="!perms.update || !form.loginIdleLogoutEnabled"
+                    :aria-label="t('systemSettings.fields.loginIdleLogoutMinutes')"
+                    controls-position="right"
+                    @change="markDirty"
+                  />
+                  <span class="field-block__unit">{{ t('systemSettings.unit.minutes') }}</span>
+                  <el-switch
+                    id="ss-login-idle-logout"
+                    v-model="form.loginIdleLogoutEnabled"
                     :disabled="!perms.update"
                     @change="markDirty"
                   />
@@ -1372,6 +1513,74 @@ onMounted(() => {
               </WhatsappSettingsPanel>
             </div>
           </section>
+
+          <section v-else-if="activeSection === 'mcp'" class="settings-card">
+            <header class="settings-card__head">
+              <div class="settings-card__icon" aria-hidden="true">
+                <el-icon :size="19"><Key /></el-icon>
+              </div>
+              <div class="settings-card__head-text">
+                <h3 class="settings-card__title">
+                  <span>{{ t('systemSettings.sections.mcp') }}</span>
+                  <el-tooltip
+                    :content="t('systemSettings.sections.mcpDesc')"
+                    placement="top"
+                    :fallback-placements="['top', 'left', 'right']"
+                  >
+                    <el-icon class="settings-tip" :size="15"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </h3>
+              </div>
+            </header>
+
+            <div class="settings-card__body">
+              <p v-if="!canEditMcp" class="settings-inline-hint">
+                {{ t('systemSettings.mcpSuperAdminOnly') }}
+              </p>
+              <div class="field-block">
+                <label class="field-block__label" for="ss-mcp-public-url">
+                  <span>{{ t('systemSettings.fields.mcpPublicUrl') }}</span>
+                  <el-tooltip
+                    :content="t('systemSettings.hints.mcpPublicUrl')"
+                    placement="top"
+                    :fallback-placements="['top', 'left', 'right']"
+                  >
+                    <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </label>
+                <el-input
+                  id="ss-mcp-public-url"
+                  v-model="form.mcpPublicUrl"
+                  :disabled="!canEditMcp"
+                  maxlength="500"
+                  clearable
+                  :placeholder="t('systemSettings.mcpPublicUrlPlaceholder')"
+                  @input="markMcpDirty"
+                />
+              </div>
+              <div class="field-block">
+                <label class="field-block__label" for="ss-mcp-server-name">
+                  <span>{{ t('systemSettings.fields.mcpServerName') }}</span>
+                  <el-tooltip
+                    :content="t('systemSettings.hints.mcpServerName')"
+                    placement="top"
+                    :fallback-placements="['top', 'left', 'right']"
+                  >
+                    <el-icon class="settings-tip" :size="16"><QuestionFilled /></el-icon>
+                  </el-tooltip>
+                </label>
+                <el-input
+                  id="ss-mcp-server-name"
+                  v-model="form.mcpServerName"
+                  :disabled="!canEditMcp"
+                  maxlength="64"
+                  clearable
+                  :placeholder="t('systemSettings.mcpServerNamePlaceholder')"
+                  @input="markMcpDirty"
+                />
+              </div>
+            </div>
+          </section>
         </el-form>
       </div>
 
@@ -1387,13 +1596,24 @@ onMounted(() => {
           </template>
           <span v-if="footerDirty" class="system-settings__dirty">{{ t('systemSettings.unsaved') }}</span>
         </div>
-        <div v-if="perms.update" class="system-settings__actions">
+        <div v-if="showFooterActions" class="system-settings__actions">
           <el-button :disabled="!footerDirty || footerSaving" @click="resetFooterForm">
             <el-icon class="el-icon--left"><RefreshRight /></el-icon>
             {{ t('systemSettings.reset') }}
           </el-button>
           <el-button
+            v-if="!mcpSectionActive"
             v-admin-glow="perms.codes.update"
+            type="primary"
+            class="lb-btn-primary"
+            :loading="footerSaving"
+            :disabled="!footerDirty"
+            @click="saveFooter"
+          >
+            {{ t('common.save') }}
+          </el-button>
+          <el-button
+            v-else
             type="primary"
             class="lb-btn-primary"
             :loading="footerSaving"
@@ -1669,6 +1889,13 @@ onMounted(() => {
   padding: 16px 18px 18px;
 }
 
+.settings-inline-hint {
+  margin: 0 0 12px;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--lb-muted, #666);
+}
+
 .settings-card__body--fill {
   display: flex;
   flex-direction: column;
@@ -1847,6 +2074,10 @@ onMounted(() => {
   margin-top: 12px;
 }
 
+.settings-card__body > .field-block + .field-block {
+  margin-top: 14px;
+}
+
 .field-block__copy {
   min-width: 0;
   flex: 1;
@@ -1875,6 +2106,10 @@ onMounted(() => {
 
 .field-block__control--compact {
   flex-shrink: 0;
+}
+
+.field-block__control--compact :deep(.el-switch) {
+  margin-left: 4px;
 }
 
 .field-block__control--port {

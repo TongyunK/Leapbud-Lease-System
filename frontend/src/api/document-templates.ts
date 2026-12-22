@@ -182,6 +182,18 @@ function setCachedAgreementTicket(contractId: string, ticket: AgreementPreviewTi
   }
 }
 
+/** 合约数据变更后清预览缓存，避免列印仍用旧 PDF 票据 */
+export function invalidateAgreementPdfCache(contractId?: string | null) {
+  const id = String(contractId ?? '').trim()
+  if (id) {
+    agreementTicketCache.delete(id)
+    agreementTicketInflight.delete(id)
+    return
+  }
+  agreementTicketCache.clear()
+  agreementTicketInflight.clear()
+}
+
 async function fetchAgreementPreviewTicket(
   contractId: string,
   opts?: { silentError?: boolean },
@@ -192,7 +204,8 @@ async function fetchAgreementPreviewTicket(
   const inflight = agreementTicketInflight.get(contractId)
   if (inflight) return inflight
 
-  const task = (async () => {
+  let task!: Promise<AgreementPreviewTicket>
+  task = (async () => {
     const res = await request.post<{ ticket: string; fileName: string }>(
       '/document-templates/prints/agreement/preview-ticket',
       { contractId, format: 'pdf' },
@@ -202,7 +215,9 @@ async function fetchAgreementPreviewTicket(
     const fileName = String(res.data?.fileName || 'agreement.pdf')
     if (!ticket) throw new Error('未能创建 PDF 预览')
     const entry = { ticket, fileName, at: Date.now() }
-    setCachedAgreementTicket(contractId, entry)
+    if (agreementTicketInflight.get(contractId) === task) {
+      setCachedAgreementTicket(contractId, entry)
+    }
     return entry
   })()
 
@@ -210,7 +225,9 @@ async function fetchAgreementPreviewTicket(
   try {
     return await task
   } finally {
-    agreementTicketInflight.delete(contractId)
+    if (agreementTicketInflight.get(contractId) === task) {
+      agreementTicketInflight.delete(contractId)
+    }
   }
 }
 
@@ -324,7 +341,10 @@ export function createDocumentTemplateApi(fields: DocumentTemplateWriteFields, f
   const fd = new FormData()
   appendFields(fd, fields)
   fd.append('file', file)
-  return request.post<DocumentTemplateRecord>('/document-templates', fd)
+  return request.post<DocumentTemplateRecord>('/document-templates', fd).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function updateDocumentTemplateApi(
@@ -335,18 +355,27 @@ export function updateDocumentTemplateApi(
   const fd = new FormData()
   appendFields(fd, fields)
   if (file) fd.append('file', file)
-  return request.patch<DocumentTemplateRecord>(`/document-templates/${id}`, fd)
+  return request.patch<DocumentTemplateRecord>(`/document-templates/${id}`, fd).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function deleteDocumentTemplateApi(id: string) {
-  return request.delete(`/document-templates/${id}`)
+  return request.delete(`/document-templates/${id}`).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function batchDeleteDocumentTemplatesApi(ids: string[]) {
   return request.post<{
     deleted: number
     failures: Array<{ id: string; message: string }>
-  }>('/document-templates/batch-delete', { ids })
+  }>('/document-templates/batch-delete', { ids }).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export async function downloadDocumentTemplateApi(id: string, fallbackName = 'template.docx') {
@@ -407,7 +436,7 @@ export async function printAgreementApi(
   }
 }
 
-/** 悬停预热：提前生成预览票据，点击时可直接打开最终 PDF */
+/** 悬停预热：提前生成预览票据；合约变更处须调用 invalidateAgreementPdfCache */
 export function prefetchAgreementPdfApi(contractId: string) {
   if (
     !contractId ||
@@ -423,6 +452,7 @@ export function prefetchAgreementPdfApi(contractId: string) {
  * 在浏览器新标签页预览协议最终 PDF。
  * 走短时预览 URL（带 Content-Disposition），「另存为」才会是「合约编号-客户名称.pdf」。
  * 必须在用户点击的同步阶段先打开窗口，否则 await 之后会被浏览器拦截弹窗。
+ * 有缓存则复用（悬停预热，10 分钟）；合约及相关资料变更处须调用 invalidateAgreementPdfCache。
  */
 export async function previewAgreementPdfApi(
   contractId: string,
@@ -525,18 +555,16 @@ export function invalidateInvoicePdfCache(invoiceId?: string | null) {
 
 async function fetchInvoicePreviewTicket(
   invoiceId: string,
-  opts?: { silentError?: boolean; force?: boolean },
+  opts?: { silentError?: boolean },
 ): Promise<InvoicePreviewTicket> {
-  if (opts?.force) invalidateInvoicePdfCache(invoiceId)
-  else {
-    const cached = getCachedInvoiceTicket(invoiceId)
-    if (cached) return cached
-  }
+  const cached = getCachedInvoiceTicket(invoiceId)
+  if (cached) return cached
 
   const inflight = invoiceTicketInflight.get(invoiceId)
   if (inflight) return inflight
 
-  const task = (async () => {
+  let task!: Promise<InvoicePreviewTicket>
+  task = (async () => {
     const res = await request.post<{ ticket: string; fileName: string }>(
       '/document-templates/prints/invoice/preview-ticket',
       { invoiceId, format: 'pdf' },
@@ -546,7 +574,7 @@ async function fetchInvoicePreviewTicket(
     const fileName = String(res.data?.fileName || 'invoice.pdf')
     if (!ticket) throw new Error('未能创建 PDF 预览')
     const entry = { ticket, fileName, at: Date.now() }
-    // 若期间已被 invalidate／force 换新任务，勿把旧预热结果写回缓存
+    // 若期间已被 invalidate 换新任务，勿把旧预热结果写回缓存
     if (invoiceTicketInflight.get(invoiceId) === task) {
       setCachedInvoiceTicket(invoiceId, entry)
     }
@@ -601,7 +629,7 @@ export function prefetchInvoicePdfApi(invoiceId: string) {
 /**
  * 在浏览器新标签页预览发票最终 PDF。
  * 走短时预览 URL，「另存为」为「发票编号-客户名称.pdf」。
- * 有缓存则复用（悬停预热）；发票／服务细节变更处须调用 invalidateInvoicePdfCache。
+ * 有缓存则复用（悬停预热，10 分钟）；发票／服务细节及相关资料变更处须调用 invalidateInvoicePdfCache。
  */
 export async function previewInvoicePdfApi(
   invoiceId: string,
@@ -767,6 +795,25 @@ function setCachedReceiptTicket(receiptId: string, ticket: ReceiptPreviewTicket)
   }
 }
 
+/** 收据数据变更后清预览缓存，避免列印仍用旧 PDF 票据 */
+export function invalidateReceiptPdfCache(receiptId?: string | null) {
+  const id = String(receiptId ?? '').trim()
+  if (id) {
+    receiptTicketCache.delete(id)
+    receiptTicketInflight.delete(id)
+    return
+  }
+  receiptTicketCache.clear()
+  receiptTicketInflight.clear()
+}
+
+/** 客户／房间／大厦／模板等共用资料变更时，三种列印预览都可能过期 */
+export function invalidateAllPrintPdfCaches() {
+  invalidateAgreementPdfCache()
+  invalidateInvoicePdfCache()
+  invalidateReceiptPdfCache()
+}
+
 async function fetchReceiptPreviewTicket(
   receiptId: string,
   opts?: { silentError?: boolean },
@@ -777,7 +824,8 @@ async function fetchReceiptPreviewTicket(
   const inflight = receiptTicketInflight.get(receiptId)
   if (inflight) return inflight
 
-  const task = (async () => {
+  let task!: Promise<ReceiptPreviewTicket>
+  task = (async () => {
     const res = await request.post<{ ticket: string; fileName: string }>(
       '/document-templates/prints/receipt/preview-ticket',
       { receiptId, format: 'pdf' },
@@ -787,7 +835,9 @@ async function fetchReceiptPreviewTicket(
     const fileName = String(res.data?.fileName || 'receipt.pdf')
     if (!ticket) throw new Error('未能创建 PDF 预览')
     const entry = { ticket, fileName, at: Date.now() }
-    setCachedReceiptTicket(receiptId, entry)
+    if (receiptTicketInflight.get(receiptId) === task) {
+      setCachedReceiptTicket(receiptId, entry)
+    }
     return entry
   })()
 
@@ -795,7 +845,9 @@ async function fetchReceiptPreviewTicket(
   try {
     return await task
   } finally {
-    receiptTicketInflight.delete(receiptId)
+    if (receiptTicketInflight.get(receiptId) === task) {
+      receiptTicketInflight.delete(receiptId)
+    }
   }
 }
 
@@ -822,7 +874,7 @@ export async function printReceiptApi(
   }
 }
 
-/** 悬停预热：提前生成收据预览票据 */
+/** 悬停预热：提前生成收据预览票据；收据变更处须调用 invalidateReceiptPdfCache */
 export function prefetchReceiptPdfApi(receiptId: string) {
   if (
     !receiptId ||
@@ -837,6 +889,7 @@ export function prefetchReceiptPdfApi(receiptId: string) {
 /**
  * 在浏览器新标签页预览收据最终 PDF。
  * 「另存为」为「收据编号-客户名称.pdf」。
+ * 有缓存则复用（悬停预热，10 分钟）；收据及相关资料变更处须调用 invalidateReceiptPdfCache。
  */
 export async function previewReceiptPdfApi(
   receiptId: string,

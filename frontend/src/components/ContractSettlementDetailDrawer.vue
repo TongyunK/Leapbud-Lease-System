@@ -15,6 +15,7 @@ import {
   contractSettlementTypeTone,
 } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 
 const visible = defineModel<boolean>({ default: false })
 
@@ -259,7 +260,7 @@ function onOpenRefundOrder(id: string) {
           </div>
           <div>
             <dt>{{ t('common.remark') }}</dt>
-            <dd>{{ showRemark ? dash(record.remark) : '—' }}</dd>
+            <dd>{{ showRemark ? dash(formatAutoRemarkMultiline(record.remark)) : '—' }}</dd>
           </div>
         </dl>
       </section>

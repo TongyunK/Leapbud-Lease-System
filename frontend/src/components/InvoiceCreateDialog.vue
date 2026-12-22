@@ -8,7 +8,7 @@ import {
   previewInvoiceDraftPdfApi,
   type InvoicePreviewDraft,
 } from '@/api/document-templates'
-import { fetchSystemSettings } from '@/api/system-settings'
+import { fetchBillingDefaultsApi } from '@/api/system-settings'
 import type { ContractRecord } from '@/types/contract'
 import {
   CONTRACT_INVOICE_TYPES,
@@ -99,7 +99,7 @@ const paymentDueOffsetDays = ref(3)
 
 async function loadPaymentDueOffsetDays() {
   try {
-    const { data } = await fetchSystemSettings()
+    const { data } = await fetchBillingDefaultsApi()
     const n = Math.trunc(Number(data?.rentPaymentDueOffsetDays))
     paymentDueOffsetDays.value = Number.isFinite(n) ? Math.min(90, Math.max(0, n)) : 3
   } catch {
@@ -672,7 +672,7 @@ async function onSave() {
       </section>
 
       <el-form-item :label="t('invoice.fields.remark')" class="invoice-form__remark">
-        <el-input v-model="form.remark" type="textarea" :rows="2" />
+        <el-input v-model="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" />
       </el-form-item>
     </el-form>
     <template #footer>

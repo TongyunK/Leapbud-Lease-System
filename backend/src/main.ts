@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { RequestMethod, ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { join } from 'path';
@@ -8,7 +8,10 @@ import { AppModule } from './app.module';
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
-  app.setGlobalPrefix('api');
+  // MCP Streamable HTTP 挂在 /mcp（与系统设置／Agent 配置一致），不走 /api 前缀
+  app.setGlobalPrefix('api', {
+    exclude: [{ path: 'mcp', method: RequestMethod.ALL }],
+  });
   // 本地 Vite / 无入口 Nginx 时：/files/* → uploads（与 Docker Nginx /files/ 路径一致）
   app.useStaticAssets(join(process.cwd(), 'uploads'), {
     prefix: '/files/',
@@ -42,6 +45,8 @@ async function bootstrap() {
   await app.listen(port);
   // eslint-disable-next-line no-console
   console.log(`API http://127.0.0.1:${port}/api  Swagger http://127.0.0.1:${port}/api/docs`);
+  // eslint-disable-next-line no-console
+  console.log(`MCP  http://127.0.0.1:${port}/mcp  (Bearer lbk_…)`);
   // eslint-disable-next-line no-console
   console.log(`Files http://127.0.0.1:${port}/files/  (uploads)`);
 }

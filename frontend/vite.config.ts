@@ -36,6 +36,25 @@ export default defineConfig({
         target: 'http://127.0.0.1:3410',
         changeOrigin: true,
       },
+      // MCP Streamable HTTP：Cloudflare 等穿透打到 Vite 时需转发到后端（勿被 SPA 吃成 404）
+      '/mcp': {
+        target: 'http://127.0.0.1:3410',
+        changeOrigin: true,
+        // 显式保留鉴权头，避免部分客户端／代理丢 Authorization
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq, req) => {
+            const auth = req.headers.authorization
+            if (auth) proxyReq.setHeader('authorization', auth)
+            const apiKey = req.headers['x-api-key']
+            if (apiKey) {
+              proxyReq.setHeader(
+                'x-api-key',
+                Array.isArray(apiKey) ? String(apiKey[0]) : String(apiKey),
+              )
+            }
+          })
+        },
+      },
       // 房间图 / 附件：与生产 Nginx /files/ 一致，转发到后端静态目录
       '/files': {
         target: 'http://127.0.0.1:3410',

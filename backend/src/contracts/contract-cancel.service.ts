@@ -41,6 +41,7 @@ import {
   type CancelBookingDepositAction,
   type CancelPaidInvoiceAction,
 } from './dto/cancel-contract.dto';
+import { appendAutoRemark } from '../common/auto-remark';
 
 function s(v?: string | null) {
   return (v ?? '').trim();
@@ -621,7 +622,7 @@ export class ContractCancelService {
         select: { remark: true, roomId: true, requirementId: true },
       });
       const mergedRemark = remark
-        ? [s(existing.remark), `【取消 ${cancelDateStr}】${remark}`].filter(Boolean).join('\n')
+        ? appendAutoRemark(existing.remark, `【取消 ${cancelDateStr}】${remark}`)
         : undefined;
       const after = await tx.contract.update({
         where: { id },

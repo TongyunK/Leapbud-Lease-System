@@ -21,7 +21,10 @@ import {
   runServerBatchDelete,
 } from '@/composables/useTableSelection'
 import TablePagination from '@/components/TablePagination.vue'
+import TableColumnHeader from '@/components/TableColumnHeader.vue'
+import ClearTableFiltersButton from '@/components/ClearTableFiltersButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useTableSortFilter } from '@/composables/useTableSortFilter'
 import {
   receivableValidityKey,
   receivableValidityTone,
@@ -79,6 +82,25 @@ function validityLabel(invoiceStatus: string | null | undefined) {
     ? t('receivable.quickFilterInvalid')
     : t('receivable.quickFilterActive')
 }
+
+const validityFilterOptions = computed(() => [
+  { value: 'active', label: t('receivable.quickFilterActive') },
+  { value: 'invalid', label: t('receivable.quickFilterInvalid') },
+])
+
+const {
+  filters,
+  setFilter,
+  setSort,
+  sortOrderOf,
+  activeConditionCount,
+  clearAll,
+  apply: applySortFilter,
+} = useTableSortFilter<ReceivableRecord>()
+
+const columnGetters = {
+  validity: (row: ReceivableRecord) => receivableValidityKey(row.invoiceStatus),
+}
 const {
   tableRef,
   selectedCount,
@@ -110,19 +132,21 @@ const title = computed(() => {
 
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
-  if (!q) return receivables.value
-  return receivables.value.filter((rec) =>
-    [
-      rec.receivableCode,
-      rec.invoiceCode,
-      rec.customerName,
-      rec.relatedReceiptRef,
-      rec.depositRefundCode,
-    ]
-      .join(' ')
-      .toLowerCase()
-      .includes(q),
-  )
+  const base = !q
+    ? receivables.value
+    : receivables.value.filter((rec) =>
+        [
+          rec.receivableCode,
+          rec.invoiceCode,
+          rec.customerName,
+          rec.relatedReceiptRef,
+          rec.depositRefundCode,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(q),
+      )
+  return applySortFilter(base, columnGetters)
 })
 
 const { page, pageSize, pageSizes, paged, total, rowIndex, resetPage } =
@@ -152,7 +176,7 @@ const {
   filterRows: (row) => receivableValidityKey(row.invoiceStatus) === 'active',
 })
 
-watch(keyword, () => resetPage())
+watch([keyword, filters], () => resetPage(), { deep: true })
 
 async function loadReceivables() {
   const customerId = props.customerId?.trim()
@@ -195,6 +219,7 @@ watch(
   ([open, customerId, invoiceId, depositRefundId, contractId]) => {
     if (open && (customerId || invoiceId || depositRefundId || contractId)) {
       keyword.value = ''
+      clearAll()
       resetPage()
       clearSelection()
       void loadReceivables()
@@ -202,6 +227,7 @@ watch(
     if (!open) {
       receivables.value = []
       keyword.value = ''
+      clearAll()
       clearSelection()
     }
   },
@@ -273,6 +299,7 @@ async function onToolbarDelete() {
           :prefix-icon="Search"
           :placeholder="t('receivable.searchPlaceholder')"
         />
+        <ClearTableFiltersButton :count="activeConditionCount" @clear="clearAll" />
         <div v-if="canDelete" class="related-list__actions">
           <button
             v-admin-glow="perms.batchDelete ? perms.codes.batchDelete : perms.codes.delete"
@@ -287,7 +314,7 @@ async function onToolbarDelete() {
       </div>
 
       <div class="related-list__body">
-        <p v-if="!loading && !filtered.length" class="related-list__empty">—</p>
+        <p v-if="!loading && !receivables.length" class="related-list__empty">—</p>
         <el-table
           v-else
           :key="tableLayoutKey"
@@ -368,13 +395,20 @@ async function onToolbarDelete() {
             </template>
           </el-table-column>
           <el-table-column
-            :label="t('receivable.fields.validity')"
-            :min-width="
-              statusColW(t('receivable.fields.validity'), validityLabels, {
-                interactive: false,
-              })
-            "
+            :min-width="statusColW(t('receivable.fields.validity'), validityLabels)"
           >
+            <template #header>
+              <TableColumnHeader
+                :label="t('receivable.fields.validity')"
+                filterable
+                sortable
+                :options="validityFilterOptions"
+                :model-value="filters.validity || []"
+                :sort-order="sortOrderOf('validity')"
+                @update:model-value="(v) => setFilter('validity', v)"
+                @update:sort-order="(v) => setSort('validity', v)"
+              />
+            </template>
             <template #default="{ row }">
               <StatusBadge
                 :tone="receivableValidityTone(row.invoiceStatus)"

@@ -2,6 +2,7 @@ import request from './request'
 import type { ContractRecord } from '@/types/contract'
 import type { ImportBatchResult } from './customers'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateAgreementPdfCache } from './document-templates'
 
 export type ContractPeriodWritePayload = {
   dateType: string
@@ -197,8 +198,8 @@ export function fetchIssueBlockedAlerts() {
   return request.get<IssueBlockedAlertResult>('/contracts/alerts/issue-blocked')
 }
 
-export function fetchContract(id: string) {
-  return request.get<ContractRecord>(`/contracts/${id}`)
+export function fetchContract(id: string, opts?: { silentError?: boolean }) {
+  return request.get<ContractRecord>(`/contracts/${id}`, opts)
 }
 
 export function createContractApi(payload: ContractWritePayload) {
@@ -206,12 +207,18 @@ export function createContractApi(payload: ContractWritePayload) {
 }
 
 export function updateContractApi(id: string, payload: Partial<ContractWritePayload>) {
-  return request.patch<ContractRecord>(`/contracts/${id}`, payload)
+  return request.patch<ContractRecord>(`/contracts/${id}`, payload).then((res) => {
+    invalidateAgreementPdfCache(id)
+    return res
+  })
 }
 
 /** 开单：上传租客签约文件，签约中 → 租赁中 */
 export function openContractOrderApi(id: string, attachment: string) {
-  return request.post<ContractRecord>(`/contracts/${id}/open-order`, { attachment })
+  return request.post<ContractRecord>(`/contracts/${id}/open-order`, { attachment }).then((res) => {
+    invalidateAgreementPdfCache(id)
+    return res
+  })
 }
 
 /** 续约预览 */
@@ -399,11 +406,12 @@ export function changePaymentCycleApi(
   payload: { paymentCycle: string; reason: string },
   opts?: { silentError?: boolean },
 ) {
-  return request.post<ChangePaymentCycleResult>(
-    `/contracts/${id}/change-payment-cycle`,
-    payload,
-    opts,
-  )
+  return request
+    .post<ChangePaymentCycleResult>(`/contracts/${id}/change-payment-cycle`, payload, opts)
+    .then((res) => {
+      invalidateAgreementPdfCache(id)
+      return res
+    })
 }
 
 export function fetchContractRenewalPreviewApi(
@@ -418,11 +426,17 @@ export function renewContractApi(
   payload: RenewContractPayload,
   opts?: { silentError?: boolean },
 ) {
-  return request.post<RenewContractResult>(`/contracts/${id}/renew`, payload, opts)
+  return request.post<RenewContractResult>(`/contracts/${id}/renew`, payload, opts).then((res) => {
+    invalidateAgreementPdfCache(id)
+    return res
+  })
 }
 
-export function fetchContractDepositTransfersApi(id: string) {
-  return request.get<ContractDepositTransferRecord[]>(`/contracts/${id}/deposit-transfers`)
+export function fetchContractDepositTransfersApi(
+  id: string,
+  opts?: { silentError?: boolean },
+) {
+  return request.get<ContractDepositTransferRecord[]>(`/contracts/${id}/deposit-transfers`, opts)
 }
 
 /** 签约中取消合约：定金结算方式 */
@@ -532,11 +546,12 @@ export function conductCancelContractApi(
   payload: ConductCancelContractPayload,
   opts?: { silentError?: boolean },
 ) {
-  return request.post<ConductCancelContractResult>(
-    `/contracts/${contractId}/cancel`,
-    payload,
-    opts,
-  )
+  return request
+    .post<ConductCancelContractResult>(`/contracts/${contractId}/cancel`, payload, opts)
+    .then((res) => {
+      invalidateAgreementPdfCache(contractId)
+      return res
+    })
 }
 
 /** 已取消合约：暂不退后续办理预览 */
@@ -620,14 +635,22 @@ export function conductCancelRefundApi(
 }
 
 export function deleteContractApi(id: string) {
-  return request.delete<{ success: boolean }>(`/contracts/${id}`)
+  return request.delete<{ success: boolean }>(`/contracts/${id}`).then((res) => {
+    invalidateAgreementPdfCache(id)
+    return res
+  })
 }
 
 export function batchDeleteContractsApi(ids: string[]) {
-  return request.post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
-    '/contracts/batch-delete',
-    { ids },
-  )
+  return request
+    .post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
+      '/contracts/batch-delete',
+      { ids },
+    )
+    .then((res) => {
+      invalidateAgreementPdfCache()
+      return res
+    })
 }
 
 /** 批量修改合约字段（仅 SuperAdmin；仅提交的字段会更新） */
@@ -654,7 +677,12 @@ export type ContractBatchUpdatePayload = {
 }
 
 export function batchUpdateContractsApi(payload: ContractBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/contracts/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/contracts/batch-update', payload)
+    .then((res) => {
+      for (const id of payload.ids) invalidateAgreementPdfCache(id)
+      return res
+    })
 }
 
 export type ContractImportItem = {
@@ -686,5 +714,8 @@ export type ContractImportItem = {
 }
 
 export function importContractsApi(items: ContractImportItem[]) {
-  return request.post<ImportBatchResult>('/contracts/import', { items })
+  return request.post<ImportBatchResult>('/contracts/import', { items }).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }

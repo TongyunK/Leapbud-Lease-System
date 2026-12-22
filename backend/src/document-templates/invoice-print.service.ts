@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { fillDocxTemplate } from './docx-fill.util';
 import { convertDocxToPdf } from './pdf-convert.util';
 import type { InvoicePreviewDraftDto } from './dto/document-template.dto';
+import { normalizeAutoRemark } from '../common/auto-remark';
 
 function s(v?: string | null) {
   return (v ?? '').trim();
@@ -233,7 +234,7 @@ export class InvoicePrintService {
       items,
       itemCount: items.length,
       notes: s(input.notes),
-      remark: s(input.remark),
+      remark: normalizeAutoRemark(input.remark),
       whatsappNumber: s(input.whatsappNumber),
     };
   }

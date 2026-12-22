@@ -216,3 +216,85 @@ export function forgotPasswordUiMessage(
       return en ? 'Request failed' : '操作失敗'
   }
 }
+
+export function apiKeyViewMailContent(
+  locale: MailLocale,
+  params: { code: string; accountLabel: string; keyPrefix: string },
+): { subject: string; text: string } {
+  const { code, accountLabel, keyPrefix } = params
+  if (locale === 'en') {
+    return {
+      subject: 'Leapbud Lease — API Key view code',
+      text: [
+        'Hello,',
+        '',
+        `A request was made to view the full MCP API Key (${keyPrefix}…) for account "${accountLabel}".`,
+        `Verification code: ${code}`,
+        '',
+        'This code is valid for 15 minutes. Do not share it with others.',
+        'If you did not request this, please ignore this email and revoke the key if needed.',
+        '',
+        '— Leapbud Lease System',
+      ].join('\n'),
+    }
+  }
+  return {
+    subject: 'Leapbud 租賃系統 — 查看 API Key 驗證碼',
+    text: [
+      '您好，',
+      '',
+      `帳號「${accountLabel}」正在查看 MCP API Key（${keyPrefix}…）的完整明文。`,
+      `驗證碼：${code}`,
+      '',
+      '驗證碼 15 分鐘內有效，請勿轉發他人。',
+      '如非本人操作，請忽略本郵件，必要時請作廢該 Key。',
+      '',
+      '— Leapbud 租賃系統',
+    ].join('\n'),
+  }
+}
+
+export function apiKeyViewUiMessage(
+  locale: MailLocale,
+  key:
+    | 'accountMissing'
+    | 'emailNotBound'
+    | 'sendTooFrequent'
+    | 'codeSent'
+    | 'codeInvalid'
+    | 'codeWrong'
+    | 'keyMissing'
+    | 'notViewable'
+    | 'decryptFailed',
+  vars?: { emailMasked?: string },
+): string {
+  const en = locale === 'en'
+  switch (key) {
+    case 'accountMissing':
+      return en ? 'Account not found or disabled' : '帳號不存在或已停用'
+    case 'emailNotBound':
+      return en
+        ? 'This account has no bound email. Bind an email in account settings before viewing the key.'
+        : '該帳號未綁定郵箱，請先在個人設置綁定郵箱後再查看 Key'
+    case 'sendTooFrequent':
+      return en ? 'Too many requests. Please try again later.' : '發送過於頻繁，請稍後再試'
+    case 'codeSent':
+      return en
+        ? `Verification code sent to ${vars?.emailMasked || 'your email'}. Please check your inbox.`
+        : `驗證碼已發送至 ${vars?.emailMasked || '您的郵箱'}，請查收郵件。`
+    case 'codeInvalid':
+      return en ? 'Invalid or expired verification code' : '驗證碼無效或已過期'
+    case 'codeWrong':
+      return en ? 'Incorrect verification code' : '驗證碼不正確'
+    case 'keyMissing':
+      return en ? 'API key not found' : 'API Key 不存在'
+    case 'notViewable':
+      return en
+        ? 'This key was created before encrypted storage. Generate a new key to enable viewing.'
+        : '此 Key 建立於加密存儲上線前，無法查看明文，請重新產生'
+    case 'decryptFailed':
+      return en ? 'Failed to decrypt the key. Please contact an administrator.' : '無法解密 Key，請聯繫管理員'
+    default:
+      return en ? 'Request failed' : '操作失敗'
+  }
+}

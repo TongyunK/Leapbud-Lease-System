@@ -1,6 +1,7 @@
 import request from './request'
 import type { CustomerRecord } from '@/types/customer'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateAllPrintPdfCaches } from './document-templates'
 
 export type CustomerOccupantPayload = {
   name: string
@@ -79,8 +80,10 @@ export function fetchCustomers(params?: CustomerListQuery) {
   })
 }
 
-export function fetchCustomer(id: string) {
-  return request.get<CustomerRecord>(`/customers/${id}`)
+export function fetchCustomer(id: string, opts?: { silentError?: boolean }) {
+  return request.get<CustomerRecord>(`/customers/${id}`, {
+    silentError: opts?.silentError,
+  })
 }
 
 export type CustomerPastOccupant = {
@@ -108,7 +111,10 @@ export function createCustomerApi(payload: CustomerWritePayload) {
 }
 
 export function updateCustomerApi(id: string, payload: Partial<CustomerWritePayload>) {
-  return request.patch<CustomerRecord>(`/customers/${id}`, payload)
+  return request.patch<CustomerRecord>(`/customers/${id}`, payload).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function deleteCustomerApi(id: string) {
@@ -139,7 +145,12 @@ export type CustomerBatchUpdatePayload = {
 }
 
 export function batchUpdateCustomersApi(payload: CustomerBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/customers/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/customers/batch-update', payload)
+    .then((res) => {
+      invalidateAllPrintPdfCaches()
+      return res
+    })
 }
 
 export type ImportBatchResult = {
@@ -156,5 +167,8 @@ export type ImportBatchResult = {
 }
 
 export function importCustomersApi(items: CustomerWritePayload[]) {
-  return request.post<ImportBatchResult>('/customers/import', { items })
+  return request.post<ImportBatchResult>('/customers/import', { items }).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }

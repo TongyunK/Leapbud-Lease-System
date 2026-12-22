@@ -9,6 +9,8 @@ export interface LoginPayload {
 
 export interface LoginOptions {
   captchaEnabled: boolean
+  idleLogoutEnabled?: boolean
+  idleLogoutMinutes?: number
 }
 
 export interface LoginCaptchaResult {
@@ -92,6 +94,68 @@ export function changeEmailApi(payload: { email: string; currentPassword: string
   return request.post<{ success: boolean; user: AuthMeResult }>(
     '/auth/change-email',
     payload,
+    { silentError: true },
+  )
+}
+
+export interface UserApiKeyItem {
+  id: string
+  name: string
+  keyPrefix: string
+  lastUsedAt: string | null
+  createdAt: string
+  revokedAt: string | null
+  /** 是否可经邮箱验证查看明文 */
+  viewable: boolean
+}
+
+export interface UserApiKeyListResult {
+  items: UserApiKeyItem[]
+  mcpUrl: string
+  /** 配置 JSON 的 mcpServers 键名；缺省 leapbud */
+  mcpName: string
+  maxActive: number
+}
+
+export interface UserApiKeyCreatedResult extends UserApiKeyItem {
+  apiKey: string
+}
+
+export interface ApiKeyViewSendCodeResult {
+  success: boolean
+  sent: boolean
+  emailMasked: string
+  message: string
+}
+
+export function fetchMyApiKeysApi() {
+  return request.get<UserApiKeyListResult>('/auth/api-keys', { silentError: true })
+}
+
+export function createMyApiKeyApi(payload?: { name?: string }) {
+  return request.post<UserApiKeyCreatedResult>('/auth/api-keys', payload || {}, {
+    silentError: true,
+  })
+}
+
+export function revokeMyApiKeyApi(id: string) {
+  return request.delete<{ success: boolean }>(`/auth/api-keys/${id}`, { silentError: true })
+}
+
+/** 查看明文：发送邮箱验证码 */
+export function sendApiKeyViewCodeApi(id: string, locale?: string) {
+  return request.post<ApiKeyViewSendCodeResult>(
+    `/auth/api-keys/${id}/view/send-code`,
+    { locale },
+    { silentError: true },
+  )
+}
+
+/** 查看明文：校验验证码并返回完整 Key */
+export function revealApiKeyApi(id: string, code: string, locale?: string) {
+  return request.post<{ apiKey: string }>(
+    `/auth/api-keys/${id}/view/reveal`,
+    { code, locale },
     { silentError: true },
   )
 }

@@ -13,6 +13,7 @@ import SelectWithViewAction from '@/components/SelectWithViewAction.vue'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { formatMoney } from '@/utils/format'
 import { isImageAttachment, isPdfAttachment } from '@/utils/attachmentUrl'
+import { receivableValidityKey } from '@/constants/statusBadges'
 
 type SendWhatsappChoice = 'send' | 'skip'
 
@@ -61,7 +62,11 @@ const outstanding = computed(() => {
   return Number.isFinite(n) ? Math.max(0, n) : 0
 })
 
-const canCollect = computed(() => outstanding.value > 0.009)
+const invoiceCancelled = computed(
+  () => receivableValidityKey(props.receivable?.invoiceStatus) === 'invalid',
+)
+
+const canCollect = computed(() => !invoiceCancelled.value && outstanding.value > 0.009)
 
 function todayYmd() {
   const d = new Date()
@@ -204,6 +209,10 @@ async function submit() {
   if (!row) return
   if (!receiptPerms.create) {
     await alertMsg(t('receivable.receivePaymentNoPerm'))
+    return
+  }
+  if (invoiceCancelled.value) {
+    await alertMsg(t('receivable.receivePaymentInvoiceCancelled'))
     return
   }
   if (!canCollect.value) {

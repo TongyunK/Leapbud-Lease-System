@@ -11,6 +11,7 @@ import RefundOrderAttachmentList from '@/components/RefundOrderAttachmentList.vu
 import StatusBadge from '@/components/StatusBadge.vue'
 import { refundOrderStatusTone } from '@/constants/statusBadges'
 import { formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import {
   buildRefundOrderItemAlloc,
   type RefundAllocRow,
@@ -218,7 +219,7 @@ function onOpenAlloc(row: RefundAllocRow) {
           </div>
           <div class="full">
             <dt>{{ t('common.remark') }}</dt>
-            <dd class="remark-text">{{ dash(record.remark) }}</dd>
+            <dd class="remark-text">{{ dash(formatAutoRemarkMultiline(record.remark)) }}</dd>
           </div>
         </dl>
       </section>

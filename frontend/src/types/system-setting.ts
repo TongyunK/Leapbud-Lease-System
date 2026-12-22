@@ -72,6 +72,8 @@ export type SystemSettings = {
   loginMaxFailedAttempts: number
   loginLockoutMinutes: number
   loginCaptchaEnabled: boolean
+  loginIdleLogoutEnabled: boolean
+  loginIdleLogoutMinutes: number
   contractExpiringSoon: ContractExpiringSoonConfig
   mailSmtp: MailSmtpConfig
   branding: BrandingConfig
@@ -79,8 +81,17 @@ export type SystemSettings = {
   whatsappAutoNotify: WhatsappAutoNotifyConfig
   /** 系统层已开放的通知发送方式 */
   openNotifyChannels: Array<'email' | 'sms' | 'whatsapp'>
+  /** MCP 公网服务地址（无尾斜杠）；仅 SuperAdmin 可改 */
+  mcpPublicUrl: string
+  /** MCP 名称（配置 JSON 键名）；空则 leapbud */
+  mcpServerName: string
   updatedAt: string | null
   updatedBy: string | null
+}
+
+export type UpdateMcpPayload = {
+  mcpPublicUrl: string
+  mcpServerName: string
 }
 
 export type UpdateSystemSettingsPayload = {
@@ -88,6 +99,8 @@ export type UpdateSystemSettingsPayload = {
   loginMaxFailedAttempts: number
   loginLockoutMinutes: number
   loginCaptchaEnabled: boolean
+  loginIdleLogoutEnabled: boolean
+  loginIdleLogoutMinutes: number
   mailSmtp?: UpdateMailSmtpPayload
   branding?: UpdateBrandingPayload
   whatsappApi?: UpdateWhatsappApiPayload

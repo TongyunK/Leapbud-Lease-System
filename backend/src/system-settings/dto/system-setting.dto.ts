@@ -229,6 +229,17 @@ export class UpdateSystemSettingsDto {
   @IsBoolean()
   loginCaptchaEnabled!: boolean
 
+  /** 登录：是否开启无操作自动登出 */
+  @IsBoolean()
+  loginIdleLogoutEnabled!: boolean
+
+  /** 登录：无操作自动登出分钟数（1–1440） */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  loginIdleLogoutMinutes!: number
+
   /** 可选：一并保存邮件 SMTP */
   @IsOptional()
   @ValidateNested()
@@ -270,6 +281,26 @@ export class UpdateContractExpiringSoonDto {
 }
 
 const OPEN_NOTIFY_CHANNEL_VALUES = ['email', 'sms', 'whatsapp'] as const
+
+/** MCP 公网服务地址与名称（仅 SuperAdmin） */
+export class UpdateMcpDto {
+  @ApiPropertyOptional({
+    description: 'MCP Streamable HTTP 公网 URL（无尾斜杠），如 https://erp.example.com/mcp',
+    example: 'https://erp.example.com/mcp',
+  })
+  @IsString()
+  @MaxLength(500)
+  mcpPublicUrl!: string
+
+  @ApiPropertyOptional({
+    description: 'MCP 名称（配置 JSON 的 mcpServers 键名）。空则回默认 leapbud',
+    example: 'leapbud',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  mcpServerName?: string
+}
 
 /** 系统层开放的通知发送方式 */
 export class UpdateOpenNotifyChannelsDto {

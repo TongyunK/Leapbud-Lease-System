@@ -64,6 +64,29 @@ export function dateRangeFilter(
   return filter;
 }
 
+/**
+ * YYYY-MM-DD 按 Asia/Hong_Kong 日历日筛选时间戳列（含起止当天全天）。
+ * 香港无夏令时，固定 +08:00。
+ */
+export function hkDateTimeDayRangeFilter(
+  from?: string,
+  to?: string,
+): Prisma.DateTimeFilter | undefined {
+  const fromRaw = (from ?? '').trim();
+  const toRaw = (to ?? '').trim();
+  if (!fromRaw && !toRaw) return undefined;
+  const filter: Prisma.DateTimeFilter = {};
+  if (fromRaw) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromRaw)) return undefined;
+    filter.gte = new Date(`${fromRaw}T00:00:00+08:00`);
+  }
+  if (toRaw) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) return undefined;
+    filter.lte = new Date(`${toRaw}T23:59:59.999+08:00`);
+  }
+  return filter;
+}
+
 export function paginateArgs(page: number, pageSize: number | null): { skip?: number; take?: number } {
   if (pageSize == null) return {};
   return { skip: (page - 1) * pageSize, take: pageSize };

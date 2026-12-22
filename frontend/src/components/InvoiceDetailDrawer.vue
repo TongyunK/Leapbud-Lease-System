@@ -17,6 +17,7 @@ import {
 import { formatMoney } from '@/utils/format'
 import { formatInvoiceChangeLog } from '@/utils/invoiceChangeLog'
 import { formatInvoiceRemark } from '@/utils/invoiceRemark'
+import { splitAutoRemarkLines } from '@/utils/autoRemark'
 import { previewInvoicePdfApi, prefetchInvoicePdfApi } from '@/api/document-templates'
 
 const visible = defineModel<boolean>({ default: false })
@@ -65,19 +66,13 @@ const formattedChangeLog = computed(() =>
   formatInvoiceChangeLog(props.record?.changeLog, t),
 )
 
-/** 备注按 ｜ / | 拆成多条，详情里序号 + 换行；倒序（新→旧） */
-const remarkLines = computed(() => {
-  const text = formatInvoiceRemark(
-    props.record?.remark || props.record?.notes,
-    t,
-  ).trim()
-  if (!text) return [] as string[]
-  return text
-    .split(/\s*[｜|]\s*/)
-    .map((s) => s.trim())
+/** 备注按换行／竖线拆成多条，详情里序号 + 换行；倒序（新→旧） */
+const remarkLines = computed(() =>
+  splitAutoRemarkLines(props.record?.remark || props.record?.notes)
+    .map((line) => formatInvoiceRemark(line, t))
     .filter(Boolean)
-    .reverse()
-})
+    .reverse(),
+)
 
 /** 变更记录已按行合并（新→旧）；详情里加序号换行 */
 const changeLogLines = computed(() => {

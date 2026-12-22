@@ -37,6 +37,7 @@ import {
 import { runBatchRemove } from '../common/batch-delete'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import { actorLabelsOrEmpty } from '../common/audit'
+import { normalizeAutoRemark } from '../common/auto-remark'
 import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
 import { cashFlowCountsForReceipts } from '../common/cash-flow-entity-counts'
 import { repairReceivableRefundItemReceiptLinks } from './receivable-received.sync'
@@ -748,6 +749,47 @@ export class ReceiptsService {
     await syncReceivableReceivedAmount(this.prisma, (receivableId || '').trim())
   }
 
+  /** 所属发票已取消 → 失效应收，禁止继续收款 */
+  private cancelledInvoiceCollectionMessage() {
+    return '所属发票已取消，失效应收不可再收款'
+  }
+
+  private async isInvoiceCancelled(opts: {
+    receivableId?: string | null
+    invoiceId?: string | null
+  }) {
+    const receivableId = s(opts.receivableId)
+    if (receivableId) {
+      const recv = await this.prisma.receivable.findUnique({
+        where: { id: receivableId },
+        select: { invoice: { select: { status: true } } },
+      })
+      if (!recv) throw new BadRequestException('Invalid receivableId')
+      return s(recv.invoice?.status) === '已取消'
+    }
+    const invoiceId = s(opts.invoiceId)
+    if (!invoiceId) return false
+    const inv = await this.prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      select: { status: true },
+    })
+    return s(inv?.status) === '已取消'
+  }
+
+  private async assertInvoiceOpenForCollection(opts: {
+    receivableId?: string | null
+    invoiceId?: string | null
+  }) {
+    if (await this.isInvoiceCancelled(opts)) {
+      throw new BadRequestException(this.cancelledInvoiceCollectionMessage())
+    }
+  }
+
+  /** 收款金额超过该应收可收上限时的提示文案 */
+  private receiptAmountExceedMessage(receivableCode: string, due: number, amt: number) {
+    return `收款金額不可超過該應收的可收上限。應收「${receivableCode}」目前最多可收 ${due.toFixed(2)}，本次填寫 ${amt.toFixed(2)}。`
+  }
+
   /** 关联应收时校验：金额 > 0 且不超过当前未收 */
   private async assertReceivablePaymentAmount(
     receivableId: string | null | undefined,
@@ -768,7 +810,7 @@ export class ReceiptsService {
     const due = Number.isFinite(outstanding) ? outstanding : 0
     if (amt > due + 0.009) {
       throw new BadRequestException(
-        `收款金额不可超过未收金额（应收 ${recv.receivableCode || id} 未收 ${due.toFixed(2)}）`,
+        this.receiptAmountExceedMessage(recv.receivableCode || id, due, amt),
       )
     }
   }
@@ -808,6 +850,12 @@ export class ReceiptsService {
         ? ReceiptKind.booking_deposit
         : ReceiptKind.invoice
     const amount = decimalField(dto.amount, 'amount')
+    if (kind === ReceiptKind.invoice) {
+      await this.assertInvoiceOpenForCollection({
+        receivableId: links.receivableId,
+        invoiceId: links.invoiceId,
+      })
+    }
     await this.assertReceivablePaymentAmount(links.receivableId, amount)
 
     try {
@@ -823,7 +871,7 @@ export class ReceiptsService {
             paymentDate: parseDateOnly(dto.paymentDate, 'paymentDate'),
             paymentMethod: s(dto.paymentMethod),
             amount,
-            remark: s(dto.remark),
+            remark: normalizeAutoRemark(dto.remark),
             changeLog: s(dto.changeLog),
             createdById: actorId || null,
             updatedById: actorId || null,
@@ -1036,11 +1084,16 @@ export class ReceiptsService {
       ...prevAllocations.map((a) => a.receivableId),
       existing.receivableId,
     ]
-    const nextAmount =
-      dto.amount !== undefined ? decimalField(dto.amount, 'amount') : existing.amount
+    if (dto.amount !== undefined) {
+      const incoming = Number(decimalField(dto.amount, 'amount').toString())
+      const prevAmt = Number(existing.amount.toString())
+      if (Math.abs(incoming - prevAmt) > 0.009) {
+        throw new BadRequestException('收據金額開出後不可修改。若需調整請刪除後重新收款。')
+      }
+    }
+    const nextAmount = existing.amount
     const nextKind = kind ?? existing.kind
     const touchesMoneyOrLink =
-      dto.amount !== undefined ||
       touchReceivable ||
       touchInvoice ||
       dto.paymentMethod !== undefined
@@ -1049,6 +1102,23 @@ export class ReceiptsService {
       throw new BadRequestException(
         '该收据已分摊到多张应收，请删除后重新收款；编辑仅支持改备注等非金额字段',
       )
+    }
+
+    if (nextKind === ReceiptKind.invoice && (receivableId || invoiceId) && touchesMoneyOrLink) {
+      const cancelled = await this.isInvoiceCancelled({
+        receivableId,
+        invoiceId,
+      })
+      if (cancelled) {
+        const sameLink =
+          s(receivableId) === s(existing.receivableId) &&
+          s(invoiceId) === s(existing.invoiceId)
+        const nextAmt = Number(nextAmount.toString())
+        const prevAmt = Number(existing.amount.toString())
+        if (!sameLink || nextAmt > prevAmt + 0.009) {
+          throw new BadRequestException(this.cancelledInvoiceCollectionMessage())
+        }
+      }
     }
 
     if (receivableId && nextKind === ReceiptKind.invoice) {
@@ -1069,7 +1139,7 @@ export class ReceiptsService {
         (Number.isFinite(creditBack) ? creditBack : 0)
       if (amt > due + 0.009) {
         throw new BadRequestException(
-          `收款金额不可超过未收金额（应收 ${recv.receivableCode || receivableId} 未收 ${due.toFixed(2)}）`,
+          this.receiptAmountExceedMessage(recv.receivableCode || receivableId, due, amt),
         )
       }
     }
@@ -1090,8 +1160,7 @@ export class ReceiptsService {
                 ? parseDateOnly(dto.paymentDate, 'paymentDate')
                 : undefined,
             paymentMethod: dto.paymentMethod !== undefined ? s(dto.paymentMethod) : undefined,
-            amount: dto.amount !== undefined ? nextAmount : undefined,
-            remark: dto.remark !== undefined ? s(dto.remark) : undefined,
+            remark: dto.remark !== undefined ? normalizeAutoRemark(dto.remark) : undefined,
             changeLog: dto.changeLog !== undefined ? s(dto.changeLog) : undefined,
             updatedById: actorId || null,
           },
@@ -1316,7 +1385,7 @@ export class ReceiptsService {
       data.paymentDate = parseDateOnly(dto.paymentDate, 'paymentDate')
     }
     if (dto.paymentMethod !== undefined) data.paymentMethod = s(dto.paymentMethod)
-    if (dto.remark !== undefined) data.remark = s(dto.remark)
+    if (dto.remark !== undefined) data.remark = normalizeAutoRemark(dto.remark)
 
     const businessKeys = Object.keys(data)
     if (!businessKeys.length) {

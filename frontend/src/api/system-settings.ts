@@ -5,6 +5,7 @@ import type {
   UpdateBrandingPayload,
   UpdateContractExpiringSoonPayload,
   UpdateMailSmtpPayload,
+  UpdateMcpPayload,
   UpdateSystemSettingsPayload,
   UpdateWhatsappApiPayload,
 } from '@/types/system-setting'
@@ -25,6 +26,11 @@ export function updateSystemSettingsApi(payload: UpdateSystemSettingsPayload) {
 /** SuperAdmin：更新合約「即將到期」篩選條件 */
 export function updateContractExpiringSoonApi(payload: UpdateContractExpiringSoonPayload) {
   return request.put<SystemSettings>('/system-settings/contract-expiring-soon', payload)
+}
+
+/** SuperAdmin：更新 MCP 公网服务地址与名称 */
+export function updateMcpPublicUrlApi(payload: UpdateMcpPayload) {
+  return request.put<SystemSettings>('/system-settings/mcp', payload, { silentError: true })
 }
 
 export function updateMailSmtpApi(payload: UpdateMailSmtpPayload) {
@@ -51,6 +57,14 @@ export function updateWhatsappAutoNotifyApi(payload: import('@/types/system-sett
 export function fetchOpenNotifyChannelsApi() {
   return request.get<{ channels: Array<'email' | 'sms' | 'whatsapp'> }>(
     '/system-settings/open-notify-channels',
+    { silentError: true },
+  )
+}
+
+/** 轻量：发票收款期限偏移天数（登录即可；勿拉完整系统设置） */
+export function fetchBillingDefaultsApi() {
+  return request.get<{ rentPaymentDueOffsetDays: number }>(
+    '/system-settings/billing-defaults',
     { silentError: true },
   )
 }

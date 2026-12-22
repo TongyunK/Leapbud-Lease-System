@@ -18,6 +18,7 @@ import {
 } from '../system-settings/system-settings.constants'
 import { MailTemplatesService } from '../mail-templates/mail-templates.service'
 import { MAIL_TEMPLATE_PASSWORD_RESET } from './mail-template.codes'
+import { apiKeyViewMailContent, normalizeMailLocale } from './mail.i18n'
 import { pickMailFromName } from './mail-language'
 
 /** 附件名含中文时做 RFC2047 编码，避免 Outlook／网易等显示乱码 */
@@ -172,5 +173,22 @@ export class MailService implements OnModuleDestroy {
       { locale: localeRaw },
     )
     await this.sendMail({ to, subject, text, locale: languageCode })
+  }
+
+  /** 查看个人 API Key 明文：发送邮箱验证码（内置文案，不走邮件模板库） */
+  async sendApiKeyViewCode(
+    to: string,
+    code: string,
+    accountLabel: string,
+    keyPrefix: string,
+    localeRaw?: string | null,
+  ): Promise<void> {
+    const locale = normalizeMailLocale(localeRaw)
+    const { subject, text } = apiKeyViewMailContent(locale, {
+      code,
+      accountLabel,
+      keyPrefix,
+    })
+    await this.sendMail({ to, subject, text, locale })
   }
 }

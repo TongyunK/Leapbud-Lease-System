@@ -16,15 +16,23 @@ export const SETTING_LOGIN_MAX_FAILED_ATTEMPTS = 'login_max_failed_attempts'
 export const SETTING_LOGIN_LOCKOUT_MINUTES = 'login_lockout_minutes'
 /** 登录：是否开启图形验证码（防机器人） */
 export const SETTING_LOGIN_CAPTCHA_ENABLED = 'login_captcha_enabled'
+/** 登录：是否开启无操作自动登出 */
+export const SETTING_LOGIN_IDLE_LOGOUT_ENABLED = 'login_idle_logout_enabled'
+/** 登录：无操作自动登出分钟数 */
+export const SETTING_LOGIN_IDLE_LOGOUT_MINUTES = 'login_idle_logout_minutes'
 
 export const DEFAULT_LOGIN_MAX_FAILED_ATTEMPTS = 5
 export const DEFAULT_LOGIN_LOCKOUT_MINUTES = 15
 export const DEFAULT_LOGIN_CAPTCHA_ENABLED = false
+export const DEFAULT_LOGIN_IDLE_LOGOUT_ENABLED = false
+export const DEFAULT_LOGIN_IDLE_LOGOUT_MINUTES = 30
 
 export const LOGIN_SETTING_KEYS = [
   SETTING_LOGIN_MAX_FAILED_ATTEMPTS,
   SETTING_LOGIN_LOCKOUT_MINUTES,
   SETTING_LOGIN_CAPTCHA_ENABLED,
+  SETTING_LOGIN_IDLE_LOGOUT_ENABLED,
+  SETTING_LOGIN_IDLE_LOGOUT_MINUTES,
 ] as const
 
 export const LOGIN_SETTING_META: Record<
@@ -49,6 +57,18 @@ export const LOGIN_SETTING_META: Record<
     sortOrder: 52,
     defaultValue: DEFAULT_LOGIN_CAPTCHA_ENABLED ? 'true' : 'false',
   },
+  [SETTING_LOGIN_IDLE_LOGOUT_ENABLED]: {
+    label: '無操作自動登出',
+    remark: '開啟後，使用者連續無操作達到設定時長將自動登出。預設關閉。',
+    sortOrder: 53,
+    defaultValue: DEFAULT_LOGIN_IDLE_LOGOUT_ENABLED ? 'true' : 'false',
+  },
+  [SETTING_LOGIN_IDLE_LOGOUT_MINUTES]: {
+    label: '無操作自動登出分鐘數',
+    remark: '連續無鍵盤／滑鼠等操作達到此分鐘數後自動登出。範圍 1–1440，預設 30。',
+    sortOrder: 54,
+    defaultValue: String(DEFAULT_LOGIN_IDLE_LOGOUT_MINUTES),
+  },
 }
 
 export function parseLoginMaxFailedAttempts(raw: string | null | undefined): number {
@@ -67,6 +87,116 @@ export function parseLoginCaptchaEnabled(raw: string | null | undefined): boolea
   const s = String(raw ?? '').trim().toLowerCase()
   if (!s) return DEFAULT_LOGIN_CAPTCHA_ENABLED
   return s === 'true' || s === '1' || s === 'yes' || s === 'on'
+}
+
+export function parseLoginIdleLogoutEnabled(raw: string | null | undefined): boolean {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (!s) return DEFAULT_LOGIN_IDLE_LOGOUT_ENABLED
+  return s === 'true' || s === '1' || s === 'yes' || s === 'on'
+}
+
+export function parseLoginIdleLogoutMinutes(raw: string | null | undefined): number {
+  const n = Number.parseInt(String(raw ?? '').trim(), 10)
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_LOGIN_IDLE_LOGOUT_MINUTES
+  return Math.min(1440, n)
+}
+
+/**
+ * MCP 公网服务地址（Streamable HTTP，无尾斜杠）
+ * 个人设置「MCP API Key」页展示给 Agent 配置；仅 SuperAdmin 可改。
+ * 未填时回退：环境变量 → 公网文件根+/mcp → 本地默认 http://127.0.0.1:{PORT}/mcp
+ */
+export const SETTING_MCP_PUBLIC_URL = 'mcp_public_url'
+
+/** MCP 在 Agent 配置 JSON 与握手中的名称；默认 leapbud */
+export const SETTING_MCP_SERVER_NAME = 'mcp_server_name'
+
+/** 路径后缀：站点根 + /mcp（业界常见挂载点） */
+export const MCP_PATH_SUFFIX = '/mcp'
+
+/** 本地开发默认（与 .env.example PORT=3410 对齐；运行时按 PORT 拼） */
+export const DEFAULT_MCP_PUBLIC_URL = 'http://127.0.0.1:3410/mcp'
+
+/** 个人 API Key 页配置 JSON 的 mcpServers 键名默认值 */
+export const DEFAULT_MCP_SERVER_NAME = 'leapbud'
+
+/** MCP 名称：字母或数字开头，其后可为字母、数字、下划线、连字符，最长 64 */
+export const MCP_SERVER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+export const MCP_SETTING_KEYS = [SETTING_MCP_PUBLIC_URL, SETTING_MCP_SERVER_NAME] as const
+
+export const MCP_SETTING_META: Record<
+  (typeof MCP_SETTING_KEYS)[number],
+  { label: string; remark: string; sortOrder: number; defaultValue: string }
+> = {
+  [SETTING_MCP_PUBLIC_URL]: {
+    label: 'MCP 服务地址',
+    remark:
+      '对外 Agent（Manus／Cursor／豆包等）接入用的完整 MCP URL。生产一般为 https://你的域名/mcp（无尾斜杠）。未填时依次回退：环境变量 MCP_PUBLIC_URL → 公网文件根+/mcp → 本地 http://127.0.0.1:{PORT}/mcp',
+    sortOrder: 70,
+    defaultValue: DEFAULT_MCP_PUBLIC_URL,
+  },
+  [SETTING_MCP_SERVER_NAME]: {
+    label: 'MCP 名称',
+    remark:
+      '写入个人 API Key 页配置 JSON 的 mcpServers 键名，并作为 MCP 握手 server name。默认 leapbud。仅字母数字开头，可含下划线与连字符，最长 64。',
+    sortOrder: 71,
+    defaultValue: DEFAULT_MCP_SERVER_NAME,
+  },
+}
+
+/** 规范化 MCP URL：去空白与尾斜杠 */
+export function normalizeMcpPublicUrl(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+}
+
+/** 规范化 MCP 名称：去空白；空则回默认 leapbud */
+export function normalizeMcpServerName(raw: string | null | undefined): string {
+  const s = String(raw ?? '').trim()
+  return s || DEFAULT_MCP_SERVER_NAME
+}
+
+/** 校验 MCP 名称是否可作为配置 JSON 键名 */
+export function isValidMcpServerName(raw: string | null | undefined): boolean {
+  return MCP_SERVER_NAME_RE.test(String(raw ?? '').trim())
+}
+
+/** 由站点公网根拼出 MCP 地址 */
+export function mcpUrlFromSiteRoot(siteRoot: string | null | undefined): string {
+  const root = String(siteRoot ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+  if (!root) return ''
+  if (/\/mcp$/i.test(root)) return root
+  return `${root}${MCP_PATH_SUFFIX}`
+}
+
+/** 本地默认 MCP 地址（读 PORT，缺省 3410） */
+export function defaultLocalMcpPublicUrl(): string {
+  const port = Number.parseInt(String(process.env.PORT || '3410'), 10)
+  const p = Number.isFinite(port) && port > 0 ? port : 3410
+  return `http://127.0.0.1:${p}${MCP_PATH_SUFFIX}`
+}
+
+/**
+ * 解析最终对外 MCP URL（个人 Key 页／配置 JSON 用）
+ * 优先级：系统设置 → 环境变量 → 公网文件根+/mcp → 本地默认
+ */
+export function resolveMcpPublicUrlValue(opts: {
+  setting?: string | null
+  publicFileBase?: string | null
+}): string {
+  const fromSetting = normalizeMcpPublicUrl(opts.setting)
+  if (fromSetting) return fromSetting
+  const fromEnv = normalizeMcpPublicUrl(process.env.MCP_PUBLIC_URL || process.env.PUBLIC_MCP_URL)
+  if (fromEnv) return fromEnv
+  const fromSite = mcpUrlFromSiteRoot(
+    opts.publicFileBase || process.env.PUBLIC_FILE_BASE_URL || '',
+  )
+  if (fromSite) return fromSite
+  return defaultLocalMcpPublicUrl()
 }
 
 /** 合约列表「即将到期」快捷筛选条件（JSON） */
@@ -434,10 +564,13 @@ export type SystemSettingKey =
   | typeof SETTING_RENT_INVOICE_LEAD_DAYS
   | typeof SETTING_RENT_PAYMENT_DUE_OFFSET_DAYS
   | typeof SETTING_CONTRACT_EXPIRING_SOON
+  | typeof SETTING_MCP_PUBLIC_URL
+  | typeof SETTING_MCP_SERVER_NAME
   | (typeof MAIL_SETTING_KEYS)[number]
   | (typeof BRAND_SETTING_KEYS)[number]
   | (typeof LOGIN_SETTING_KEYS)[number]
   | (typeof WHATSAPP_SETTING_KEYS)[number]
+  | (typeof MCP_SETTING_KEYS)[number]
 
 /** 从 key→value 映射拼装邮件配置（password 为库内原值，可能是 enc:v1 密文） */
 export function mailSmtpFromValueMap(

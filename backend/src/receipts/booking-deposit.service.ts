@@ -897,11 +897,15 @@ export class BookingDepositService {
         contractId: true,
         invoiceId: true,
         receivableAmount: true,
-        invoice: { select: { invoiceCode: true } },
+        invoice: { select: { invoiceCode: true, status: true } },
       },
     })
     if (receivables.length !== ids.length) {
       throw new BadRequestException('部分应收不存在或不属于该合约')
+    }
+    const cancelled = receivables.find((r) => (r.invoice?.status || '').trim() === '已取消')
+    if (cancelled) {
+      throw new BadRequestException('所属发票已取消，失效应收不可再收款')
     }
     const byId = new Map(receivables.map((r) => [r.id, r]))
     const ordered = ids.map((id) => byId.get(id)!)

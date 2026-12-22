@@ -36,6 +36,7 @@ import { WhatsappSendModule } from './whatsapp-send/whatsapp-send.module';
 import { ScheduledJobsModule } from './scheduled-jobs/scheduled-jobs.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { UploadsModule } from './uploads/uploads.module';
+import { McpModule } from './mcp/mcp.module';
 
 @Module({
   imports: [
@@ -47,6 +48,7 @@ import { UploadsModule } from './uploads/uploads.module';
     PrismaModule,
     BuildingAccessModule,
     HealthModule,
+    McpModule,
     AuthModule,
     PermissionsModule,
     UploadsModule,

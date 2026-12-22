@@ -52,6 +52,10 @@ export interface InvoiceRecord {
   roomNameText: string | null
   notes: string | null
   whatsappNumber: string | null
+  /** 手动发送将使用的 WhatsApp（主使用者优先） */
+  sendWhatsappTo?: string | null
+  /** 手动发送将使用的电邮（客户主使用者） */
+  sendEmailTo?: string | null
   shortTermRentalCode: string | null
   rentalStartDate?: string
   rentalEndDate?: string

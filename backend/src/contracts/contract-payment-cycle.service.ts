@@ -24,6 +24,7 @@ import {
 import { syncReceivableReceivedAmounts } from '../receipts/receivable-received.sync'
 import { BOOKING_DEPOSIT_OFFSET_METHOD } from '../receipts/booking-deposit.constants'
 import { ChangePaymentCycleDto } from './dto/change-payment-cycle.dto'
+import { appendAutoRemark } from '../common/auto-remark'
 
 const ALLOWED_STATUS = '租賃中'
 const BILLING_KIND_AUTO = 'auto'
@@ -217,9 +218,7 @@ export class ContractPaymentCycleService {
           data: {
             receivableId: null,
             invoiceId: null,
-            remark: s(dep.remark)
-              ? `${dep.remark}｜周期变更暂挂`
-              : '周期变更暂挂',
+            remark: appendAutoRemark(dep.remark, '周期变更暂挂'),
             updatedById: actor,
           },
         })
@@ -229,7 +228,10 @@ export class ContractPaymentCycleService {
       }
 
       // 2) 取消旧票（缩短／拉长统一：金额变更不改原票）
-      const cycleRemark = `繳費周期變更：${prepared.fromCycle} → ${prepared.toCycle}｜${remark}`
+      const cycleRemark = appendAutoRemark(
+        `繳費周期變更：${prepared.fromCycle} → ${prepared.toCycle}`,
+        remark,
+      )
       const prevLog = (oldInv.changeLog || '').trim()
       const logLine = `#inv|payment_cycle_change|cancel|${hkStamp()}|${prepared.fromCycle}->${prepared.toCycle}|${remark}`
       const oldRemark = s(
@@ -244,7 +246,7 @@ export class ContractPaymentCycleService {
         where: { id: oldInv.id },
         data: {
           status: '已取消',
-          remark: oldRemark ? `${oldRemark}｜${cycleRemark}` : cycleRemark,
+          remark: appendAutoRemark(oldRemark, cycleRemark),
           changeLog: prevLog ? `${prevLog}\n${logLine}` : logLine,
           updatedById: actor,
         },
@@ -821,7 +823,7 @@ export class ContractPaymentCycleService {
     },
   ) {
     if (!input.oldReceivableId) return
-    const parkRemark = `${input.cycleRemark}｜已退部分留原票`
+    const parkRemark = appendAutoRemark(input.cycleRemark, '已退部分留原票')
     let sortCounter = 8000
     for (const chunk of input.residualCash) {
       if (chunk.amount <= 0.009 || !chunk.receiptId) continue
@@ -873,7 +875,7 @@ export class ContractPaymentCycleService {
             amount: dec(chunk.amount),
             receivableId: input.oldReceivableId,
             invoiceId: input.oldInvoiceId,
-            remark: s(chunk.remark) ? `${chunk.remark}｜${parkRemark}` : parkRemark,
+            remark: appendAutoRemark(chunk.remark, parkRemark),
             updatedById: input.actorId,
           },
         })
@@ -1014,9 +1016,7 @@ export class ContractPaymentCycleService {
               amount: dec(take),
               receivableId: target.receivableId,
               invoiceId: target.invoiceId,
-              remark: s(chunk.remark)
-                ? `${chunk.remark}｜${input.cycleRemark}`
-                : input.cycleRemark,
+              remark: appendAutoRemark(chunk.remark, input.cycleRemark),
               updatedById: input.actorId,
             },
           })
@@ -1101,9 +1101,7 @@ export class ContractPaymentCycleService {
               amount: dec(chunk.remaining),
               receivableId: last.receivableId,
               invoiceId: last.invoiceId,
-              remark: s(chunk.remark)
-                ? `${chunk.remark}｜${input.cycleRemark}`
-                : input.cycleRemark,
+              remark: appendAutoRemark(chunk.remark, input.cycleRemark),
               updatedById: input.actorId,
             },
           })
@@ -1145,9 +1143,7 @@ export class ContractPaymentCycleService {
           select: { remark: true, changeLog: true },
         })
         if (!row) continue
-        const nextRemark = s(row.remark)
-          ? `${s(row.remark)}｜${input.cycleRemark}`
-          : input.cycleRemark
+        const nextRemark = appendAutoRemark(row.remark, input.cycleRemark)
         const prevLog = (row.changeLog || '').trim()
         await tx.receipt.update({
           where: { id: receiptId },
@@ -1173,9 +1169,7 @@ export class ContractPaymentCycleService {
         select: { remark: true, changeLog: true },
       })
       if (!row) continue
-      const nextRemark = s(row.remark)
-        ? `${s(row.remark)}｜${input.cycleRemark}`
-        : input.cycleRemark
+      const nextRemark = appendAutoRemark(row.remark, input.cycleRemark)
       const prevLog = (row.changeLog || '').trim()
       await tx.receipt.update({
         where: { id: depositReceiptId },

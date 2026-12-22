@@ -21,6 +21,7 @@ import {
   depositRefundStatusTone,
 } from '@/constants/statusBadges'
 import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatAutoRemarkMultiline } from '@/utils/autoRemark'
 import { previewAgreementPdfApi, prefetchAgreementPdfApi } from '@/api/document-templates'
 import {
   fetchBookingDepositByContractApi,
@@ -424,7 +425,7 @@ function emitIfCount(
           </div>
           <div class="full">
             <dt>{{ t('contract.fields.remark') }}</dt>
-            <dd>{{ dash(contract.remark) }}</dd>
+            <dd>{{ dash(formatAutoRemarkMultiline(contract.remark)) }}</dd>
           </div>
         </dl>
       </section>

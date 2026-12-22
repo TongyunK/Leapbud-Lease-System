@@ -1,6 +1,7 @@
 import request from './request'
 import type { ImportBatchResult } from './customers'
 import type { ContractPeriodListRecord } from '@/types/contract-period'
+import { invalidateAgreementPdfCache } from './document-templates'
 
 export type ContractPeriodWritePayload = {
   contractId?: string
@@ -77,27 +78,46 @@ export function fetchContractPeriod(id: string) {
 }
 
 export function createContractPeriodApi(payload: ContractPeriodWritePayload) {
-  return request.post<ContractPeriodListRecord>('/contract-periods', payload)
+  return request.post<ContractPeriodListRecord>('/contract-periods', payload).then((res) => {
+    invalidateAgreementPdfCache(res.data?.contractId || payload.contractId)
+    return res
+  })
 }
 
 export function updateContractPeriodApi(
   id: string,
   payload: Partial<ContractPeriodWritePayload>,
 ) {
-  return request.patch<ContractPeriodListRecord>(`/contract-periods/${id}`, payload)
+  return request
+    .patch<ContractPeriodListRecord>(`/contract-periods/${id}`, payload)
+    .then((res) => {
+      invalidateAgreementPdfCache(res.data?.contractId || payload.contractId)
+      return res
+    })
 }
 
 export function deleteContractPeriodApi(id: string) {
-  return request.delete<{ success: boolean }>(`/contract-periods/${id}`)
+  return request.delete<{ success: boolean }>(`/contract-periods/${id}`).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }
 
 export function batchDeleteContractPeriodsApi(ids: string[]) {
-  return request.post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
-    '/contract-periods/batch-delete',
-    { ids },
-  )
+  return request
+    .post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
+      '/contract-periods/batch-delete',
+      { ids },
+    )
+    .then((res) => {
+      invalidateAgreementPdfCache()
+      return res
+    })
 }
 
 export function importContractPeriodsApi(items: ContractPeriodWritePayload[]) {
-  return request.post<ImportBatchResult>('/contract-periods/import', { items })
+  return request.post<ImportBatchResult>('/contract-periods/import', { items }).then((res) => {
+    invalidateAgreementPdfCache()
+    return res
+  })
 }

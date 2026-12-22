@@ -2,6 +2,7 @@ import request from './request'
 import type { BuildingRecord } from '@/types/building'
 import type { ImportBatchResult } from './customers'
 import type { PaginatedResult } from '@/types/pagination'
+import { invalidateAllPrintPdfCaches } from './document-templates'
 
 export type BuildingWritePayload = {
   name: string
@@ -90,7 +91,10 @@ export function createBuildingApi(payload: BuildingWritePayload) {
 }
 
 export function updateBuildingApi(id: string, payload: Partial<BuildingWritePayload>) {
-  return request.patch<BuildingRecord>(`/buildings/${id}`, payload)
+  return request.patch<BuildingRecord>(`/buildings/${id}`, payload).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 /** 列印模板 + WhatsApp 发送配置（buildings:otherSettings） */
@@ -108,7 +112,10 @@ export type BuildingNotifyConfigPayload = {
 }
 
 export function updateBuildingNotifyConfigApi(id: string, payload: BuildingNotifyConfigPayload) {
-  return request.patch<BuildingRecord>(`/buildings/${id}/notify-config`, payload)
+  return request.patch<BuildingRecord>(`/buildings/${id}/notify-config`, payload).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }
 
 export function deleteBuildingApi(id: string) {
@@ -141,9 +148,17 @@ export type BuildingBatchUpdatePayload = {
 }
 
 export function batchUpdateBuildingsApi(payload: BuildingBatchUpdatePayload) {
-  return request.post<{ updated: number; requested: number }>('/buildings/batch-update', payload)
+  return request
+    .post<{ updated: number; requested: number }>('/buildings/batch-update', payload)
+    .then((res) => {
+      invalidateAllPrintPdfCaches()
+      return res
+    })
 }
 
 export function importBuildingsApi(items: BuildingWritePayload[]) {
-  return request.post<ImportBatchResult>('/buildings/import', { items })
+  return request.post<ImportBatchResult>('/buildings/import', { items }).then((res) => {
+    invalidateAllPrintPdfCaches()
+    return res
+  })
 }

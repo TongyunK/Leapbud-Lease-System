@@ -36,6 +36,7 @@ import { SystemSettingsService } from '../system-settings/system-settings.servic
 import { ContractChangeLogService } from '../contract-settlements/contract-change-log.service';
 import type { ContractExpiringSoonConfig } from '../system-settings/system-settings.constants';
 import { actorLabelsOrEmpty } from '../common/audit';
+import { normalizeAutoRemark } from '../common/auto-remark';
 import { REQUIREMENT_LINKABLE_STATUSES } from '../common/requirement-contract-status';
 import { recomputeCustomerStatusFromLatestContract } from '../common/customer-contract-status';
 import {
@@ -1764,7 +1765,7 @@ export class ContractsService {
             roomNameText,
             subleaseMark: occupancy.subleaseMark,
             attachment,
-            remark: s(dto.remark),
+            remark: normalizeAutoRemark(dto.remark),
             createdById: actorId,
             updatedById: actorId,
           },
@@ -2066,7 +2067,7 @@ export class ContractsService {
             subleaseMark: dto.subleaseMark !== undefined ? s(dto.subleaseMark) : undefined,
             attachment:
               dto.attachment !== undefined || issueNow ? attachmentResolved : undefined,
-            remark: dto.remark !== undefined ? s(dto.remark) : undefined,
+            remark: dto.remark !== undefined ? normalizeAutoRemark(dto.remark) : undefined,
             ...(actorId ? { updatedById: actorId } : {}),
           },
         });
@@ -2265,7 +2266,7 @@ export class ContractsService {
     }
     if (dto.roomNameText !== undefined) data.roomNameText = s(dto.roomNameText);
     if (dto.subleaseMark !== undefined) data.subleaseMark = s(dto.subleaseMark);
-    if (dto.remark !== undefined) data.remark = s(dto.remark);
+    if (dto.remark !== undefined) data.remark = normalizeAutoRemark(dto.remark);
 
     const businessKeys = Object.keys(data);
     if (!businessKeys.length) {

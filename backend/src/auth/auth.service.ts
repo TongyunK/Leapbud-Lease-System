@@ -27,9 +27,13 @@ import {
 import {
   LOGIN_SETTING_KEYS,
   SETTING_LOGIN_CAPTCHA_ENABLED,
+  SETTING_LOGIN_IDLE_LOGOUT_ENABLED,
+  SETTING_LOGIN_IDLE_LOGOUT_MINUTES,
   SETTING_LOGIN_LOCKOUT_MINUTES,
   SETTING_LOGIN_MAX_FAILED_ATTEMPTS,
   parseLoginCaptchaEnabled,
+  parseLoginIdleLogoutEnabled,
+  parseLoginIdleLogoutMinutes,
   parseLoginLockoutMinutes,
   parseLoginMaxFailedAttempts,
 } from '../system-settings/system-settings.constants';
@@ -50,9 +54,27 @@ export class AuthService {
     private readonly captcha: LoginCaptchaService,
   ) {}
 
-  /** 公开：登录页是否需要图形验证码 */
+  /** 公开：登录页验证码开关，以及已登录会话的无操作自动登出配置 */
   async getLoginOptions() {
-    return { captchaEnabled: await this.isLoginCaptchaEnabled() };
+    const rows = await this.prisma.systemSetting.findMany({
+      where: {
+        key: {
+          in: [
+            SETTING_LOGIN_CAPTCHA_ENABLED,
+            SETTING_LOGIN_IDLE_LOGOUT_ENABLED,
+            SETTING_LOGIN_IDLE_LOGOUT_MINUTES,
+          ],
+        },
+      },
+      select: { key: true, value: true },
+    });
+    const map: Record<string, string> = {};
+    for (const r of rows) map[r.key] = r.value;
+    return {
+      captchaEnabled: parseLoginCaptchaEnabled(map[SETTING_LOGIN_CAPTCHA_ENABLED]),
+      idleLogoutEnabled: parseLoginIdleLogoutEnabled(map[SETTING_LOGIN_IDLE_LOGOUT_ENABLED]),
+      idleLogoutMinutes: parseLoginIdleLogoutMinutes(map[SETTING_LOGIN_IDLE_LOGOUT_MINUTES]),
+    };
   }
 
   /** 公开：签发图形验证码（仅开关开启时可用） */
@@ -159,10 +181,11 @@ export class AuthService {
     });
 
     // 成功登录：清零失败计数／锁定，并更新最后登录时间（避免触发 @updatedAt）
+    // timestamp without time zone 按 Prisma 惯例存 UTC 墙钟；勿直接写入 Date，否则会按会话时区落成本地时间
     const lastLoginAt = new Date();
     await this.prisma.$executeRaw`
       UPDATE "users"
-      SET "last_login_at" = ${lastLoginAt},
+      SET "last_login_at" = (NOW() AT TIME ZONE 'UTC'),
           "failed_login_count" = 0,
           "login_locked_until" = NULL
       WHERE "id" = ${user.id}
