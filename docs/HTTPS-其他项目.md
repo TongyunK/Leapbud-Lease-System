@@ -68,3 +68,5 @@ docker inspect <nginx容器名> --format '{{range .Mounts}}{{.Source}} -> {{.Des
 挂载源应为：`/home/proj_deploy/Documents/acme-edge/ssl`。
 
 更完整的从零签发说明见同目录 `README.md`。
+
+Muse 等 MCP 客户端要求 **域名 + 公网 443**。多系统共用 443、Cloudflare 回源或本机边缘反代，见 [域名与443入口.md](./域名与443入口.md)。域名证书不要覆盖本文的共用 IP 证书目录。

@@ -866,6 +866,10 @@ const roomSelectLoadingMore = ref(false)
 const customerSelectOptions = ref<CustomerRecord[]>([])
 const customerSelectLoading = ref(false)
 const customerSelectLoadingMore = ref(false)
+let customerSelectReloadQueued = false
+/** 已选客户快照：下拉重载后仍能按客户所属大厦收窄房间 */
+const pinnedCustomer = ref<CustomerRecord | null>(null)
+let roomSelectReloadQueued = false
 const users = ref<UserRecord[]>([])
 const customerRequirements = ref<CustomerRequirementRecord[]>([])
 const periodTypeOptions = ref<ContractConfigOption[]>([])
@@ -880,8 +884,26 @@ const roomSelectKeyword = ref('')
 const customerSelectPage = ref(1)
 const customerSelectHasMore = ref(true)
 const customerSelectKeyword = ref('')
-const roomSelectRef = ref<{ blur: () => void } | null>(null)
-const customerSelectRef = ref<{ blur: () => void } | null>(null)
+/** 新增合约客户下拉：大厦筛选（空=全部；顶栏已锁具体大厦时不用） */
+const customerSelectBuildingId = ref('')
+const roomSelectRef = ref<{
+  blur: () => void
+  focus: () => void
+  toggleMenu: (event?: Event) => void
+} | null>(null)
+const customerSelectRef = ref<{
+  blur: () => void
+  focus: () => void
+  toggleMenu: (event?: Event) => void
+} | null>(null)
+/** 内层大厦筛选交互中：父下拉若被 click-outside 关掉则立刻重开 */
+let customerSelectSuppressClose = false
+let customerSelectSuppressCloseTimer: ReturnType<typeof setTimeout> | null = null
+/** 最近一次指针是否落在大厦筛选或其外层浮层上 */
+let customerSelectFilterPointer = false
+let customerSelectFilterPointerBound = false
+let roomSelectFilterPointer = false
+let roomSelectFilterPointerBound = false
 const quickCreateRoomVisible = ref(false)
 const quickCreateCustomerVisible = ref(false)
 const quickCreateDialogZ = ref<number | undefined>(undefined)
@@ -2169,17 +2191,61 @@ const selectedRoom = computed(() =>
   roomSelectOptions.value.find((r) => r.id === form.roomId.trim()) || null,
 )
 
-const selectedCustomer = computed(() =>
-  customerSelectOptions.value.find((c) => c.id === form.customerId.trim()) || null,
+const selectedCustomer = computed(() => {
+  const id = form.customerId.trim()
+  if (!id) return null
+  return (
+    customerSelectOptions.value.find((c) => c.id === id) ||
+    (pinnedCustomer.value?.id === id ? pinnedCustomer.value : null)
+  )
+})
+
+/** 顶栏未锁单一大厦、且用户可访问多栋时，客户下拉内再提供大厦筛选 */
+const customerShowBuildingFilter = computed(
+  () => !buildingScope.selectedId && buildingScope.options.length > 1,
 )
 
-/** 表单收窄用大厦：优先已选房间，其次已选客户，再次顶栏选中大厦 */
+/** 已选房间所属大厦：客户列表须跟随该大厦 */
+const customerSelectRoomBuildingId = computed(() =>
+  String(selectedRoom.value?.buildingId || '').trim(),
+)
+
+/** 已选客户所属大厦：房间列表须跟随该大厦 */
+const roomSelectCustomerBuildingId = computed(() =>
+  String(selectedCustomer.value?.buildingId || '').trim(),
+)
+
+/** 顶栏未锁单一大厦、且用户可访问多栋时，房间下拉内再提供大厦筛选 */
+const roomShowBuildingFilter = computed(
+  () => !buildingScope.selectedId && buildingScope.options.length > 1,
+)
+
+/** 房间下拉大厦筛选当前值：已选客户时跟随客户所属大厦 */
+const roomSelectBuildingModel = computed(
+  () => roomSelectCustomerBuildingId.value || customerSelectBuildingId.value || '',
+)
+
+/** 客户下拉内大厦筛选项须盖过客户下拉面板 */
+const customerFilterPopperStyle = computed(() => ({
+  zIndex:
+    Math.max(
+      Number(formFieldPopperStyle.value?.zIndex) || 0,
+      OVERLAY_ABOVE_FEATURE_MENU_Z,
+    ) + 20,
+}))
+
+/** 表单收窄用大厦：优先已选房间，其次已选客户，再次顶栏／客户下拉筛选大厦 */
 function contractFormScopeBuildingId(): string {
   const fromRoom = String(selectedRoom.value?.buildingId || '').trim()
   if (fromRoom) return fromRoom
   const fromCustomer = String(selectedCustomer.value?.buildingId || '').trim()
   if (fromCustomer) return fromCustomer
-  return String(buildingScope.selectedId || '').trim()
+  const headerBid = String(buildingScope.selectedId || '').trim()
+  if (headerBid) return headerBid
+  if (customerShowBuildingFilter.value || roomShowBuildingFilter.value) {
+    return String(customerSelectBuildingId.value || '').trim()
+  }
+  return ''
 }
 
 /** 双方都有所属大厦且不一致 → 跨大厦冲突；任一方未设大厦不视为冲突（兼容旧客户） */
@@ -2306,10 +2372,14 @@ function roomPickBadge(r: RoomRecord): { tone: StatusTone; label: string } {
 
 function buildRoomSelectQuery(page: number) {
   const mode = roomPickMode.value
-  // 顶栏已选大厦时拦截器会注入；全部大厦且已选客户时按客户所属大厦收窄
+  // 顶栏、已选客户或下拉筛了具体大厦时按该大厦收窄
+  const filterBid = roomShowBuildingFilter.value
+    ? String(customerSelectBuildingId.value || '').trim()
+    : ''
   const scopeBid =
     String(buildingScope.selectedId || '').trim() ||
-    String(selectedCustomer.value?.buildingId || '').trim() ||
+    roomSelectCustomerBuildingId.value ||
+    filterBid ||
     undefined
   const base = {
     keyword: roomSelectKeyword.value || undefined,
@@ -2422,7 +2492,10 @@ async function restoreSelectScroll(el: HTMLElement | null, top: number) {
 
 async function loadRoomsPage(reset: boolean) {
   if (reset) {
-    if (roomSelectLoading.value) return
+    if (roomSelectLoading.value) {
+      roomSelectReloadQueued = true
+      return
+    }
     roomSelectLoading.value = true
   } else {
     if (roomSelectLoading.value || roomSelectLoadingMore.value || !roomSelectHasMore.value) return
@@ -2431,20 +2504,33 @@ async function loadRoomsPage(reset: boolean) {
   const page = reset ? 1 : roomSelectPage.value
   const scrollEl = roomSelectScrollEl
   const prevTop = scrollEl?.scrollTop ?? 0
+  const scopeBid =
+    String(buildingScope.selectedId || '').trim() ||
+    roomSelectCustomerBuildingId.value ||
+    (roomShowBuildingFilter.value ? String(customerSelectBuildingId.value || '').trim() : '')
   try {
     const { data } = await fetchRooms(buildRoomSelectQuery(page))
+    const pageItems = scopeBid
+      ? data.items.filter((r) => String(r.buildingId || '').trim() === scopeBid)
+      : data.items
     if (reset) {
       roomSelectOptions.value = keepSelectedInOptions(
-        data.items,
+        pageItems,
         form.roomId.trim(),
         roomSelectOptions.value,
-      )
+      ).filter((r) => !scopeBid || String(r.buildingId || '').trim() === scopeBid)
     } else {
-      appendUniqueById(roomSelectOptions.value, data.items)
+      appendUniqueById(roomSelectOptions.value, pageItems)
       await restoreSelectScroll(scrollEl, prevTop)
     }
     roomSelectPage.value = page + 1
     roomSelectHasMore.value = data.items.length >= SELECT_PAGE_SIZE
+    if (scopeBid && roomSelectHasMore.value && pageItems.length === 0) {
+      if (reset) roomSelectLoading.value = false
+      roomSelectLoadingMore.value = false
+      await loadRoomsPage(false)
+      return
+    }
   } catch {
     if (reset) {
       roomSelectOptions.value = keepSelectedInOptions(
@@ -2457,12 +2543,38 @@ async function loadRoomsPage(reset: boolean) {
   } finally {
     if (reset) roomSelectLoading.value = false
     else roomSelectLoadingMore.value = false
+    if (reset && roomSelectReloadQueued) {
+      roomSelectReloadQueued = false
+      void loadRoomsPage(true)
+    }
   }
+}
+
+function pinSelectedCustomer(customer: CustomerRecord | null | undefined) {
+  const id = form.customerId.trim()
+  if (!id) {
+    pinnedCustomer.value = null
+    return
+  }
+  if (customer?.id === id) {
+    pinnedCustomer.value = customer
+    return
+  }
+  const hit = customerSelectOptions.value.find((c) => c.id === id)
+  if (hit) pinnedCustomer.value = hit
+}
+
+function reloadRoomsForCustomerScope() {
+  roomSelectHasMore.value = true
+  void loadRoomsPage(true)
 }
 
 async function loadCustomersPage(reset: boolean) {
   if (reset) {
-    if (customerSelectLoading.value) return
+    if (customerSelectLoading.value) {
+      customerSelectReloadQueued = true
+      return
+    }
     customerSelectLoading.value = true
   } else {
     if (
@@ -2477,27 +2589,32 @@ async function loadCustomersPage(reset: boolean) {
   const page = reset ? 1 : customerSelectPage.value
   const scrollEl = customerSelectScrollEl
   const prevTop = scrollEl?.scrollTop ?? 0
-  // 顶栏选中大厦，或全部大厦下已选房间：把 buildingId 交给后端大厦上下文收窄
+  // 顶栏、已选房间或下拉筛了具体大厦时交给后端排除未设大厦客户；全部大厦且未再筛选时仍可选
+  const headerBid = String(buildingScope.selectedId || '').trim()
+  const roomBid = customerSelectRoomBuildingId.value
+  const filterBid = customerShowBuildingFilter.value
+    ? String(customerSelectBuildingId.value || '').trim()
+    : ''
+  const apiBid = headerBid || roomBid || filterBid
   const bid = contractFormScopeBuildingId()
   try {
     const { data } = await fetchCustomers({
       keyword: customerSelectKeyword.value || undefined,
       page,
       pageSize: SELECT_PAGE_SIZE,
-      ...(bid ? { buildingId: bid } : {}),
+      ...(apiBid ? { buildingId: apiBid } : {}),
     })
-    // 仅排除「已明确属于其他大厦」的客户；无所属大厦的旧客户保留可选
     const pageItems = bid
-      ? data.items.filter((c) => {
-          const cb = String(c.buildingId || '').trim()
-          return !cb || cb === bid
-        })
+      ? data.items.filter((c) => String(c.buildingId || '').trim() === bid)
       : data.items
     if (reset) {
       customerSelectOptions.value = keepSelectedInOptions(
         pageItems,
         form.customerId.trim(),
         customerSelectOptions.value,
+      ).filter((c) => !bid || String(c.buildingId || '').trim() === bid)
+      pinSelectedCustomer(
+        customerSelectOptions.value.find((c) => c.id === form.customerId.trim()) || null,
       )
     } else {
       appendUniqueById(customerSelectOptions.value, pageItems)
@@ -2523,6 +2640,10 @@ async function loadCustomersPage(reset: boolean) {
   } finally {
     if (reset) customerSelectLoading.value = false
     else customerSelectLoadingMore.value = false
+    if (reset && customerSelectReloadQueued) {
+      customerSelectReloadQueued = false
+      void loadCustomersPage(true)
+    }
   }
 }
 
@@ -2549,11 +2670,57 @@ async function attachSelectScroll(popperClass: string, onReachEnd: () => void) {
   return bound
 }
 
+function isRoomBuildingFilterTarget(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    !!target.closest('.contract-room-select-header, .contract-room-building-filter-popper')
+  )
+}
+
+function onRoomSelectFilterPointerDown(event: PointerEvent) {
+  roomSelectFilterPointer = isRoomBuildingFilterTarget(event.target)
+}
+
+function bindRoomSelectFilterPointer() {
+  if (roomSelectFilterPointerBound) return
+  document.addEventListener('pointerdown', onRoomSelectFilterPointerDown, true)
+  roomSelectFilterPointerBound = true
+}
+
+function unbindRoomSelectFilterPointer() {
+  if (!roomSelectFilterPointerBound) return
+  document.removeEventListener('pointerdown', onRoomSelectFilterPointerDown, true)
+  roomSelectFilterPointerBound = false
+  roomSelectFilterPointer = false
+}
+
+function reopenRoomSelect() {
+  const sel = roomSelectRef.value
+  if (!sel) return
+  sel.blur()
+  void nextTick(() => {
+    sel.focus()
+    sel.toggleMenu()
+  })
+}
+
 async function onRoomSelectVisible(open: boolean) {
   unbindSelectScroll(roomSelectScrollEl, roomSelectScrollHandler)
   roomSelectScrollEl = null
   roomSelectScrollHandler = null
-  if (!open) return
+  if (!open) {
+    const keepOpen = roomSelectFilterPointer
+    roomSelectFilterPointer = false
+    if (keepOpen) {
+      await nextTick()
+      reopenRoomSelect()
+      return
+    }
+    unbindRoomSelectFilterPointer()
+    return
+  }
+  bindRoomSelectFilterPointer()
+  syncBuildingFilterToSelectedCustomer()
   roomSelectKeyword.value = ''
   roomSelectHasMore.value = true
   await loadRoomsPage(true)
@@ -2564,11 +2731,135 @@ async function onRoomSelectVisible(open: boolean) {
   roomSelectScrollHandler = bound.handler
 }
 
+function armCustomerSelectSuppressClose() {
+  customerSelectSuppressClose = true
+  if (customerSelectSuppressCloseTimer) clearTimeout(customerSelectSuppressCloseTimer)
+  customerSelectSuppressCloseTimer = setTimeout(() => {
+    customerSelectSuppressClose = false
+    customerSelectSuppressCloseTimer = null
+  }, 500)
+}
+
+function isCustomerBuildingFilterTarget(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    !!target.closest('.invoice-short-room-filters, .contract-customer-building-filter-popper')
+  )
+}
+
+function onCustomerSelectFilterPointerDown(event: PointerEvent) {
+  customerSelectFilterPointer = isCustomerBuildingFilterTarget(event.target)
+  if (customerSelectFilterPointer) armCustomerSelectSuppressClose()
+}
+
+function bindCustomerSelectFilterPointer() {
+  if (customerSelectFilterPointerBound) return
+  document.addEventListener('pointerdown', onCustomerSelectFilterPointerDown, true)
+  customerSelectFilterPointerBound = true
+}
+
+function unbindCustomerSelectFilterPointer() {
+  if (!customerSelectFilterPointerBound) return
+  document.removeEventListener('pointerdown', onCustomerSelectFilterPointerDown, true)
+  customerSelectFilterPointerBound = false
+  customerSelectFilterPointer = false
+}
+
+function onCustomerFilterVisible(open: boolean) {
+  if (open) armCustomerSelectSuppressClose()
+}
+
+function onRoomFilterVisible(open: boolean) {
+  if (open) roomSelectFilterPointer = true
+}
+
+function setCustomerSelectBuilding(id: string) {
+  const next = String(id ?? '').trim()
+  if (customerSelectBuildingId.value === next) return
+  customerSelectBuildingId.value = next
+  customerSelectHasMore.value = true
+  void loadCustomersPage(true)
+}
+
+function syncCustomerFilterToSelectedRoom() {
+  const roomBid = customerSelectRoomBuildingId.value
+  if (!roomBid) return
+  setCustomerSelectBuilding(roomBid)
+}
+
+function syncBuildingFilterToSelectedCustomer() {
+  const custBid = roomSelectCustomerBuildingId.value
+  if (!custBid) return
+  customerSelectBuildingId.value = custBid
+}
+
+function clearCustomerIfOutsideBuilding(buildingId: string) {
+  if (!buildingId || !form.customerId.trim()) return
+  const custBid = String(selectedCustomer.value?.buildingId || '').trim()
+  if (custBid === buildingId) return
+  form.customerId = ''
+  form.requirementId = ''
+  pinnedCustomer.value = null
+}
+
+function clearRoomIfOutsideBuilding(buildingId: string) {
+  if (!buildingId || !form.roomId.trim()) return
+  const roomBid = String(selectedRoom.value?.buildingId || '').trim()
+  if (roomBid === buildingId) return
+  form.roomId = ''
+  onRoomSelectChange('')
+}
+
+function applyContractBuildingFilter(id: string | null | undefined) {
+  const next = String(id ?? '').trim()
+  // 切到具体大厦后，已选客户／房间若不属于该大厦则清空
+  clearRoomIfOutsideBuilding(next)
+  clearCustomerIfOutsideBuilding(next)
+  setCustomerSelectBuilding(next)
+  reloadRoomsForCustomerScope()
+}
+
+function onCustomerBuildingFilterChange(id: string | null | undefined) {
+  armCustomerSelectSuppressClose()
+  applyContractBuildingFilter(id)
+}
+
+function onRoomBuildingFilterChange(id: string | null | undefined) {
+  applyContractBuildingFilter(id)
+}
+
+function reopenCustomerSelect() {
+  const sel = customerSelectRef.value
+  if (!sel) return
+  sel.blur()
+  void nextTick(() => {
+    sel.focus()
+    sel.toggleMenu()
+  })
+}
+
 async function onCustomerSelectVisible(open: boolean) {
   unbindSelectScroll(customerSelectScrollEl, customerSelectScrollHandler)
   customerSelectScrollEl = null
   customerSelectScrollHandler = null
-  if (!open) return
+  if (!open) {
+    const keepOpen = customerSelectFilterPointer
+    customerSelectFilterPointer = false
+    if (keepOpen) {
+      customerSelectSuppressClose = false
+      if (customerSelectSuppressCloseTimer) {
+        clearTimeout(customerSelectSuppressCloseTimer)
+        customerSelectSuppressCloseTimer = null
+      }
+      await nextTick()
+      reopenCustomerSelect()
+      return
+    }
+    unbindCustomerSelectFilterPointer()
+    return
+  }
+  bindCustomerSelectFilterPointer()
+  syncCustomerFilterToSelectedRoom()
   customerSelectKeyword.value = ''
   customerSelectHasMore.value = true
   await loadCustomersPage(true)
@@ -2612,6 +2903,7 @@ function onQuickCustomerCreated(customer: CustomerRecord) {
     customerSelectOptions.value = [customer, ...customerSelectOptions.value]
   }
   form.customerId = customer.id
+  pinSelectedCustomer(customer)
   onCustomerSelectChange(customer.id)
 }
 
@@ -2774,6 +3066,7 @@ function onRoomSelectChange(roomId: string) {
   form.roomNameText = room.name || ''
   if (form.monthlyRent == null) form.monthlyRent = room.monthlyRent ?? null
   syncRoomDepositFromRent()
+  syncCustomerFilterToSelectedRoom()
   // 换房间后若客户已设所属大厦且与房间不一致：清空，避免跨大厦签约
   const cust = selectedCustomer.value
   if (cust && buildingConflict(room.buildingId, cust.buildingId)) {
@@ -2822,18 +3115,30 @@ function onRoomSelectChange(roomId: string) {
 
 function onCustomerSelectChange(customerId: string) {
   const cid = String(customerId || '').trim()
-  if (!cid) return
-  const cust = customerSelectOptions.value.find((c) => c.id === cid)
+  if (!cid) {
+    pinnedCustomer.value = null
+    reloadRoomsForCustomerScope()
+    return
+  }
+  const cust =
+    customerSelectOptions.value.find((c) => c.id === cid) ||
+    (pinnedCustomer.value?.id === cid ? pinnedCustomer.value : null)
+  pinSelectedCustomer(cust)
+  syncBuildingFilterToSelectedCustomer()
   const room = selectedRoom.value
   if (cust && room && buildingConflict(room.buildingId, cust.buildingId)) {
     form.customerId = ''
     form.requirementId = ''
+    pinnedCustomer.value = null
+    reloadRoomsForCustomerScope()
     void ElMessageBox.alert(
       t('contract.customerBuildingMismatch'),
       t('contract.create'),
       messageBoxOpts({ type: 'warning', confirmButtonText: t('common.confirm') }),
     )
+    return
   }
+  reloadRoomsForCustomerScope()
 }
 
 watch(
@@ -3065,12 +3370,19 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onContractMoreDocPointer, true)
   window.removeEventListener('scroll', onContractMoreScrollOrResize, true)
   window.removeEventListener('resize', onContractMoreScrollOrResize)
+  unbindCustomerSelectFilterPointer()
+  unbindRoomSelectFilterPointer()
+  if (customerSelectSuppressCloseTimer) {
+    clearTimeout(customerSelectSuppressCloseTimer)
+    customerSelectSuppressCloseTimer = null
+  }
 })
 
 watch(
   () => buildingScope.viewKey,
   () => {
     closeContractMoreMenu()
+    customerSelectBuildingId.value = ''
     void loadHeadChipCounts()
     void loadIssueBlockedAlerts()
   },
@@ -3117,6 +3429,8 @@ function openCreate(prefill?: ContractCreatePrefill | null) {
   customerSelectPage.value = 1
   customerSelectHasMore.value = true
   customerSelectKeyword.value = ''
+  customerSelectBuildingId.value = ''
+  pinnedCustomer.value = null
 
   const p = prefill || null
   const prefillRequirementId = p?.requirementId?.trim() || ''
@@ -3132,6 +3446,7 @@ function openCreate(prefill?: ContractCreatePrefill | null) {
         buildingId: p.buildingId || '',
       } as CustomerRecord,
     ]
+    pinSelectedCustomer(customerSelectOptions.value[0])
   }
   if (p?.roomId?.trim()) {
     form.roomId = p.roomId.trim()
@@ -3638,6 +3953,7 @@ async function openEdit(row: ContractRecord) {
   const seededCustomer = seedCustomerOption(row)
   roomSelectOptions.value = seededRoom ? [seededRoom] : []
   customerSelectOptions.value = seededCustomer ? [seededCustomer] : []
+  pinnedCustomer.value = seededCustomer
   roomPickMode.value = 'all'
   roomSelectPage.value = 1
   roomSelectHasMore.value = true
@@ -3645,6 +3961,7 @@ async function openEdit(row: ContractRecord) {
   customerSelectPage.value = 1
   customerSelectHasMore.value = true
   customerSelectKeyword.value = ''
+  customerSelectBuildingId.value = ''
   if (row.roomId) {
     try {
       const { data } = await fetchRoom(row.roomId)
@@ -3747,6 +4064,8 @@ async function openCopy(row: ContractRecord) {
   customerSelectPage.value = 1
   customerSelectHasMore.value = true
   customerSelectKeyword.value = ''
+  customerSelectBuildingId.value = ''
+  pinnedCustomer.value = null
   formVisible.value = true
   suppressRequirementReset.value = false
 }
@@ -5858,23 +6177,61 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                 >
                   <template #header>
                     <div
-                      class="contract-room-pick-modes"
-                      role="tablist"
-                      :aria-label="t('contract.roomPickModeAria')"
-                      @mousedown.stop.prevent
+                      class="contract-room-select-header"
+                      @mousedown.stop
+                      @click.stop
                     >
-                      <button
-                        v-for="chip in roomPickModeChips"
-                        :key="chip.key"
-                        type="button"
-                        class="contract-room-pick-mode"
-                        role="tab"
-                        :class="{ 'is-active': roomPickMode === chip.key }"
-                        :aria-selected="roomPickMode === chip.key"
-                        @click="setRoomPickMode(chip.key)"
+                      <div
+                        class="contract-room-pick-modes"
+                        role="tablist"
+                        :aria-label="t('contract.roomPickModeAria')"
+                        @mousedown.stop.prevent
                       >
-                        {{ chip.label }}
-                      </button>
+                        <button
+                          v-for="chip in roomPickModeChips"
+                          :key="chip.key"
+                          type="button"
+                          class="contract-room-pick-mode"
+                          role="tab"
+                          :class="{ 'is-active': roomPickMode === chip.key }"
+                          :aria-selected="roomPickMode === chip.key"
+                          @click="setRoomPickMode(chip.key)"
+                        >
+                          {{ chip.label }}
+                        </button>
+                      </div>
+                      <div
+                        v-if="roomShowBuildingFilter"
+                        class="invoice-short-room-filters"
+                        role="group"
+                        :aria-label="t('contract.roomFilterAria')"
+                      >
+                        <el-select
+                          :model-value="roomSelectBuildingModel || undefined"
+                          size="small"
+                          clearable
+                          value-on-clear=""
+                          filterable
+                          class="invoice-short-room-filter-select"
+                          popper-class="invoice-short-room-filter-popper contract-room-building-filter-popper"
+                          :popper-style="customerFilterPopperStyle"
+                          :placeholder="t('layout.allBuildings')"
+                          :aria-label="t('contract.roomFilterAria')"
+                          @mousedown.stop
+                          @visible-change="onRoomFilterVisible"
+                          @change="onRoomBuildingFilterChange"
+                        >
+                          <el-option
+                            v-for="b in buildingScope.options"
+                            :key="b.id"
+                            :label="b.name"
+                            :value="b.id"
+                            :title="b.name"
+                          >
+                            <span class="select-option-ellipsis" :title="b.name">{{ b.name }}</span>
+                          </el-option>
+                        </el-select>
+                      </div>
                     </div>
                   </template>
                   <el-option
@@ -5942,6 +6299,40 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                   @visible-change="onCustomerSelectVisible"
                   @change="onCustomerSelectChange"
                 >
+                  <template v-if="customerShowBuildingFilter" #header>
+                    <div
+                      class="invoice-short-room-filters"
+                      role="group"
+                      :aria-label="t('contract.customerFilterAria')"
+                      @mousedown.stop="armCustomerSelectSuppressClose"
+                      @click.stop
+                    >
+                      <el-select
+                        :model-value="customerSelectBuildingId || undefined"
+                        size="small"
+                        clearable
+                        value-on-clear=""
+                        filterable
+                        class="invoice-short-room-filter-select"
+                        popper-class="invoice-short-room-filter-popper contract-customer-building-filter-popper"
+                        :popper-style="customerFilterPopperStyle"
+                        :placeholder="t('layout.allBuildings')"
+                        @mousedown.stop="armCustomerSelectSuppressClose"
+                        @visible-change="onCustomerFilterVisible"
+                        @change="onCustomerBuildingFilterChange"
+                      >
+                        <el-option
+                          v-for="b in buildingScope.options"
+                          :key="b.id"
+                          :label="b.name"
+                          :value="b.id"
+                          :title="b.name"
+                        >
+                          <span class="select-option-ellipsis" :title="b.name">{{ b.name }}</span>
+                        </el-option>
+                      </el-select>
+                    </div>
+                  </template>
                   <el-option
                     v-for="c in customerSelectOptions"
                     :key="c.id"

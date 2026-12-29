@@ -176,9 +176,11 @@ button {
 }
 
 /**
- * 全站 Tooltip：长说明自动换行（仅 role=tooltip，不影响 select／日期等 popper）
+ * 全站 Tooltip：长说明自动换行。
+ * Element Plus 的 select／日期／级联浮层也带 role=tooltip，必须排除；
+ * 否则会被 360px 上限卡住，选项列表窄于输入框。
  */
-.el-popper[role='tooltip'] {
+.el-popper[role='tooltip']:not(.el-select__popper):not(.el-picker__popper):not(.el-cascader__dropdown):not(.el-autocomplete__popper) {
   max-width: min(360px, calc(100vw - 24px));
   white-space: normal;
   overflow-wrap: break-word;
@@ -2841,9 +2843,46 @@ button {
   background: var(--el-bg-color-overlay, #fff);
 }
 
+.contract-room-select-popper.el-popper,
+.contract-room-select-popper.el-select__popper {
+  overflow: visible !important;
+}
+.contract-room-select-popper .el-select-dropdown {
+  overflow: visible;
+}
 .contract-room-select-popper .el-select-dropdown__header {
   padding: 8px 10px 6px;
   border-bottom: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e6e6e6);
+  overflow: visible;
+  position: relative;
+  z-index: 2;
+}
+
+.contract-room-building-filter-popper.el-select__popper,
+.contract-room-building-filter-popper.el-popper {
+  overflow: visible;
+}
+
+/* 新增合约：客户下拉顶部大厦筛选（交互对齐短租房间下拉） */
+.contract-customer-select-popper.el-popper,
+.contract-customer-select-popper.el-select__popper {
+  overflow: visible !important;
+}
+.contract-customer-select-popper .el-select-dropdown {
+  overflow: visible;
+}
+.contract-customer-select-popper .el-select-dropdown__header {
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--lb-brand, #0f4a32) 14%, #e6e6e6);
+  overflow: visible;
+  position: relative;
+  z-index: 2;
+}
+
+/* 大厦筛选 teleport 到外层，客户很少时也不被矮面板裁切 */
+.contract-customer-building-filter-popper.el-select__popper,
+.contract-customer-building-filter-popper.el-popper {
+  overflow: visible;
 }
 
 .contract-room-select-popper .el-select-dropdown__footer,
@@ -2875,6 +2914,23 @@ button {
 
 .contract-select-create:hover {
   background: color-mix(in srgb, var(--lb-brand, #0f4a32) 12%, #fff);
+}
+
+.contract-room-select-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.contract-room-select-header .invoice-short-room-filter-select {
+  width: 100%;
+  font-size: 14px;
+}
+
+.contract-room-select-header .invoice-short-room-filter-select .el-select__wrapper {
+  font-size: 14px;
+  min-height: 28px;
+  line-height: 22px;
 }
 
 .contract-room-pick-modes {

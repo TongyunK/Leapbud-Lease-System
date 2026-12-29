@@ -1774,6 +1774,7 @@ onUnmounted(() => {
             filterable
             clearable
             value-on-clear=""
+            fit-input-width
             class="wa-full-select"
             :placeholder="t('common.pleaseSelect')"
           >
@@ -1798,6 +1799,7 @@ onUnmounted(() => {
             filterable
             allow-create
             default-first-option
+            fit-input-width
             class="wa-full-select"
             :placeholder="t('common.pleaseSelect')"
           >

@@ -2105,19 +2105,19 @@ async function loadShortCustomersPage(reset: boolean) {
   }
   const page = reset ? 1 : shortCustomerPage.value
   const prevTop = shortCustomerScrollEl?.scrollTop ?? 0
+  const headerBid = String(buildingScope.selectedId || '').trim()
   const bid = shortTermFormScopeBuildingId()
   try {
     const { data } = await fetchCustomers({
       keyword: shortCustomerKeyword.value || undefined,
       page,
       pageSize: SELECT_PAGE_SIZE,
-      ...(bid ? { buildingId: bid } : {}),
+      ...(headerBid ? { buildingId: headerBid } : {}),
     })
-    // 仅排除「已明确属于其他大厦」的客户；无所属大厦的旧客户保留可选
     const pageItems = bid
       ? (data.items || []).filter((c) => {
           const cb = String(c.buildingId || '').trim()
-          return !cb || cb === bid
+          return headerBid ? cb === bid : !cb || cb === bid
         })
       : data.items || []
     if (reset) {

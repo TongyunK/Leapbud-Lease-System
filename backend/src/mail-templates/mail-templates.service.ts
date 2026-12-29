@@ -58,7 +58,7 @@ function requireMailLanguageCode(raw?: string | null): MailLanguageCode {
   const strict = parseMailLanguageCodeStrict(raw)
   if (strict) return strict
   if (!s(raw)) return MAIL_LANGUAGE_ZH_HK
-  throw new BadRequestException('模板語言僅支援 zh_HK／en_US')
+  throw new BadRequestException('模板語言僅支持 zh_HK／en_US')
 }
 
 @Injectable()

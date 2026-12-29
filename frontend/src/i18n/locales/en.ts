@@ -2038,7 +2038,10 @@ export default {
       'Customer building must match the room; cross-building contracts are not allowed',
     customerMissingBuilding:
       'This customer has no building; set the building on the customer before signing',
-    customerSelectEmpty: 'No matching customers (select a room first to narrow by building)',
+    customerSelectEmpty: 'No matching customers',
+    customerFilterAria: 'Contract customer filters',
+    roomCustomerBuildingAria: 'Rooms filtered by the customer building',
+    roomFilterAria: 'Contract room filters',
     roomSelectEmpty: 'No matching rooms',
     quickCreateRoom: '+ Add room',
     quickCreateCustomer: '+ Add customer',
@@ -3235,7 +3238,7 @@ export default {
     shortRoomFilterBuildingAll: 'All buildings',
     shortRoomFilterSizeAll: 'All sizes',
     shortRoomEmpty: 'No available rooms for this filter',
-    shortCustomerEmpty: 'No matching customers (select a room first to narrow by building)',
+    shortCustomerEmpty: 'No matching customers',
     quickCreateCustomer: '+ Add customer',
     quickCreateRoom: '+ Add room',
     quickCreateRoomNeedShortTerm:

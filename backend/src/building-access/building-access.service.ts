@@ -53,7 +53,7 @@ export class BuildingAccessService {
   ): Promise<void> {
     const ids = await this.viewIds();
     if (ids == null) return;
-    const clause = this.clause(kind, ids);
+    const clause = this.clause(kind, ids, this.includeUnassignedCustomers());
     const prev = where.AND;
     const list = Array.isArray(prev) ? prev : prev ? [prev] : [];
     where.AND = [...list, clause];
@@ -83,7 +83,7 @@ export class BuildingAccessService {
     if (allowed == null) return;
     if (!customerId) throw new NotFoundException();
     const count = await this.prisma.customer.count({
-      where: { id: customerId, ...this.customerMatch(allowed) },
+      where: { id: customerId, ...this.customerMatch(allowed, true) },
     });
     if (!count) throw new NotFoundException();
   }
@@ -108,21 +108,33 @@ export class BuildingAccessService {
     if (!count) throw new NotFoundException();
   }
 
-  private customerMatch(ids: string[]): Prisma.CustomerWhereInput {
+  /**
+   * 顶栏选了具体大厦时，列表／下拉不展示未设大厦的客户。
+   * 「全部大厦」（请求未带 buildingId）才纳入这批客户。
+   */
+  private includeUnassignedCustomers(): boolean {
+    return !buildingContext.getStore()?.buildingId;
+  }
+
+  private customerMatch(ids: string[], includeUnassigned: boolean): Prisma.CustomerWhereInput {
+    if (!includeUnassigned) {
+      // 单栋视图：只按客户所属大厦；在该大厦有合约但所属大厦是别处的客户不展示
+      return { buildingId: { in: ids } };
+    }
+    // 「全部大厦」：所属大厦在范围内，或在可访问大厦有合约；未设大厦的旧客户也展示
     return {
       OR: [
         { buildingId: { in: ids } },
-        // 旧数据大量客户未设所属大厦：在大厦视图／签约下拉中仍可选，签约时再按房间补全
+        { contracts: { some: { room: { buildingId: { in: ids } } } } },
         { buildingId: null },
         { buildingId: '' },
-        { contracts: { some: { room: { buildingId: { in: ids } } } } },
       ],
     };
   }
 
-  private clause(kind: BuildingScopeKind, ids: string[]) {
+  private clause(kind: BuildingScopeKind, ids: string[], includeUnassigned: boolean) {
     const room = { buildingId: { in: ids } };
-    const customer = this.customerMatch(ids);
+    const customer = this.customerMatch(ids, includeUnassigned);
     switch (kind) {
       case 'building':
         return { id: { in: ids } };

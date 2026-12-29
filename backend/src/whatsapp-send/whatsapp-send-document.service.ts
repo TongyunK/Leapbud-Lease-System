@@ -19,8 +19,8 @@ function safeFilePart(v: string) {
 }
 
 /**
- * WhatsApp 发送附件归档：每次发送落一份不可变 PDF（唯一文件名，不覆盖），
- * 返回渠道可拉取的公网 HTTPS URL，写入发送记录 attachment。
+ * 发送附件归档：每次发送落一份不可变 PDF（唯一文件名，不覆盖）。
+ * WhatsApp 写入公网 URL 供渠道拉取；Email 写入相对键供发送记录预览。
  */
 @Injectable()
 export class WhatsappSendDocumentService {
@@ -71,6 +71,8 @@ export class WhatsappSendDocumentService {
       bizCode: biz,
       buffer: printed.buffer,
       displayName: printed.fileName || `${biz}.pdf`,
+      folder: 'whatsapp-send',
+      requirePublicUrl: true,
     })
   }
 
@@ -92,6 +94,33 @@ export class WhatsappSendDocumentService {
       bizCode: biz,
       buffer: printed.buffer,
       displayName: printed.fileName || `${biz}.pdf`,
+      folder: 'whatsapp-send',
+      requirePublicUrl: true,
+    })
+  }
+
+  /**
+   * Email 发送附件按次归档。不依赖公网文件根：发送记录存相对键，
+   * 详情页经当前站点 /files/email-send/... 预览。
+   */
+  async archiveEmailPrintedPdf(params: {
+    kind: 'invoice' | 'receipt'
+    bizCode: string
+    buffer: Buffer
+    displayName: string
+  }): Promise<{
+    publicUrl: string
+    storageKey: string
+    fileName: string
+  }> {
+    const biz = safeFilePart(s(params.bizCode) || params.kind)
+    return this.persistImmutablePdf({
+      kind: params.kind,
+      bizCode: biz,
+      buffer: params.buffer,
+      displayName: params.displayName,
+      folder: 'email-send',
+      requirePublicUrl: false,
     })
   }
 
@@ -100,13 +129,17 @@ export class WhatsappSendDocumentService {
     bizCode: string
     buffer: Buffer
     displayName: string
+    folder: 'whatsapp-send' | 'email-send'
+    requirePublicUrl: boolean
   }) {
-    const base = await this.publicFileBaseUrl()
-    if (!base) {
-      throw new BadRequestException(
-        '未配置公網文件根（系統設置 → WhatsApp → 公網文件根，或環境變量 PUBLIC_FILE_BASE_URL），' +
-          '無法歸檔 WhatsApp 附件供渠道拉取。本地測發可臨時設 WHATSAPP_TEST_DOCUMENT_URL。',
-      )
+    if (params.requirePublicUrl) {
+      const base = await this.publicFileBaseUrl()
+      if (!base) {
+        throw new BadRequestException(
+          '未配置公網文件根（系統設置 → WhatsApp → 公網文件根，或環境變量 PUBLIC_FILE_BASE_URL），' +
+            '無法歸檔 WhatsApp 附件供渠道拉取。本地測發可臨時設 WHATSAPP_TEST_DOCUMENT_URL。',
+        )
+      }
     }
 
     const now = new Date()
@@ -115,8 +148,8 @@ export class WhatsappSendDocumentService {
     const stamp = now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)
     const rand = randomBytes(4).toString('hex')
     const fileName = `${params.kind}_${params.bizCode}_${stamp}_${rand}.pdf`
-    const relDir = path.join('whatsapp-send', yyyy, mm)
-    const storageKey = path.posix.join('whatsapp-send', yyyy, mm, fileName)
+    const relDir = path.join(params.folder, yyyy, mm)
+    const storageKey = path.posix.join(params.folder, yyyy, mm, fileName)
     const absDir = path.join(uploadsRoot(), relDir)
     const absPath = path.join(absDir, fileName)
 
@@ -134,7 +167,7 @@ export class WhatsappSendDocumentService {
 
     const publicUrl = await this.toPublicUrl(storageKey)
     this.logger.log(
-      `WhatsApp PDF archived kind=${params.kind} key=${storageKey} display=${params.displayName}`,
+      `${params.folder} PDF archived kind=${params.kind} key=${storageKey} display=${params.displayName}`,
     )
     return { publicUrl, storageKey, fileName: params.displayName.endsWith('.pdf') ? params.displayName : fileName }
   }

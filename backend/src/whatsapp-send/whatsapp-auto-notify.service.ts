@@ -521,7 +521,7 @@ export class WhatsappAutoNotifyService {
     const forced = String(opts?.categoryCode || '').trim()
     if (forced && !allowedCats.has(forced)) {
       throw new BadRequestException(
-        `不支援的模板分類：${forced}（可選 ${[...allowedCats].join('／')}）`,
+        `不支持的模板分類：${forced}（可選 ${[...allowedCats].join('／')}）`,
       )
     }
     const categoryCode =
@@ -733,6 +733,12 @@ export class WhatsappAutoNotifyService {
       { locale: input.locale },
     )
     const fileName = printed.fileName || `${input.invoiceCode || input.invoiceId}.pdf`
+    const archived = await this.sendDocuments.archiveEmailPrintedPdf({
+      kind: 'invoice',
+      bizCode: input.invoiceCode || input.invoiceId,
+      buffer: printed.buffer,
+      displayName: fileName,
+    })
 
     await this.mail.sendMail({
       to: input.to,
@@ -765,7 +771,7 @@ export class WhatsappAutoNotifyService {
           sendType: 'Email',
           toNumber: input.to,
           content: text,
-          attachment: fileName,
+          attachment: archived.storageKey,
           customerName: input.customerName,
           customerId: input.customerId || null,
           contractId: input.contractId,
@@ -922,6 +928,12 @@ export class WhatsappAutoNotifyService {
       { locale: input.locale },
     )
     const fileName = printed.fileName || `${input.invoiceCode || input.invoiceId}.pdf`
+    const archived = await this.sendDocuments.archiveEmailPrintedPdf({
+      kind: 'invoice',
+      bizCode: input.invoiceCode || input.invoiceId,
+      buffer: printed.buffer,
+      displayName: fileName,
+    })
 
     await this.mail.sendMail({
       to: input.to,
@@ -954,7 +966,7 @@ export class WhatsappAutoNotifyService {
           sendType: 'Email',
           toNumber: input.to,
           content: text,
-          attachment: fileName,
+          attachment: archived.storageKey,
           customerName: input.customerName,
           customerId: input.customerId || null,
           contractId: input.contractId,
@@ -1129,6 +1141,12 @@ export class WhatsappAutoNotifyService {
       { locale: input.locale },
     )
     const fileName = printed.fileName || `${input.invoiceCode || input.invoiceId}.pdf`
+    const archived = await this.sendDocuments.archiveEmailPrintedPdf({
+      kind: 'invoice',
+      bizCode: input.invoiceCode || input.invoiceId,
+      buffer: printed.buffer,
+      displayName: fileName,
+    })
 
     await this.mail.sendMail({
       to: input.to,
@@ -1161,7 +1179,7 @@ export class WhatsappAutoNotifyService {
           sendType: 'Email',
           toNumber: input.to,
           content: text,
-          attachment: fileName,
+          attachment: archived.storageKey,
           customerName: input.customerName,
           customerId: input.customerId || null,
           contractId: input.contractId,
@@ -1730,6 +1748,12 @@ export class WhatsappAutoNotifyService {
       { locale: input.locale },
     )
     const fileName = printed.fileName || `${receiptCode}.pdf`
+    const archived = await this.sendDocuments.archiveEmailPrintedPdf({
+      kind: 'receipt',
+      bizCode: receiptCode,
+      buffer: printed.buffer,
+      displayName: fileName,
+    })
 
     await this.mail.sendMail({
       to: input.to,
@@ -1763,7 +1787,7 @@ export class WhatsappAutoNotifyService {
           sendType: 'Email',
           toNumber: input.to,
           content: text,
-          attachment: fileName,
+          attachment: archived.storageKey,
           customerName: input.customerName,
           customerId: input.customerId || null,
           contractId: input.contractId,
