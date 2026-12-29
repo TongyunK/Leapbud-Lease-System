@@ -3,6 +3,15 @@ import { computed, reactive } from 'vue'
 export type BatchPhase = 'idle' | 'progress' | 'result'
 export type BatchResultTone = 'success' | 'warning' | 'error'
 
+export type BatchFailureItem = {
+  /** 业务实体 ID（重发时用） */
+  id?: string
+  /** 业务编号／名称等，如发票编号 */
+  label: string
+  /** 失败原因 */
+  message: string
+}
+
 export function useBatchProgress() {
   const state = reactive({
     visible: false,
@@ -12,6 +21,7 @@ export function useBatchProgress() {
     ok: 0,
     fail: 0,
     resultTone: 'success' as BatchResultTone,
+    failures: [] as BatchFailureItem[],
   })
 
   const percentage = computed(() => {
@@ -27,6 +37,7 @@ export function useBatchProgress() {
     state.ok = 0
     state.fail = 0
     state.resultTone = 'success'
+    state.failures = []
     state.phase = 'progress'
     state.visible = true
   }
@@ -37,9 +48,10 @@ export function useBatchProgress() {
     state.fail = p.fail
   }
 
-  function finish(ok: number, fail: number) {
+  function finish(ok: number, fail: number, failures: BatchFailureItem[] = []) {
     state.ok = ok
     state.fail = fail
+    state.failures = failures
     state.current = state.total
     state.resultTone = fail === 0 ? 'success' : ok === 0 ? 'error' : 'warning'
     state.phase = 'result'
@@ -50,6 +62,7 @@ export function useBatchProgress() {
     if (state.phase === 'progress') return
     state.visible = false
     state.phase = 'idle'
+    state.failures = []
   }
 
   return {

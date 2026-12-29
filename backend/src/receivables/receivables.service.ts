@@ -29,6 +29,11 @@ import {
   type PaginatedResult,
 } from '../common/pagination'
 import { runBatchRemove } from '../common/batch-delete'
+import {
+  blockedDeleteMessage,
+  countDeleteBlockParts,
+  rethrowDeleteConstraint,
+} from '../common/delete-blocked'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import {
   COLLECTION_STATUS_SORT_RANK,
@@ -955,23 +960,37 @@ export class ReceivablesService {
   async remove(id: string) {
     const existing = await this.prisma.receivable.findUnique({
       where: { id },
-      select: { id: true, customerId: true },
+      select: {
+        id: true,
+        customerId: true,
+        receivableCode: true,
+        _count: {
+          select: { receiptAllocations: true, writeoffs: true },
+        },
+      },
     })
     if (!existing) throw new NotFoundException('Receivable not found')
     await this.access.assertCustomerId(existing.customerId)
+    const blocked = blockedDeleteMessage(
+      '應收',
+      existing.receivableCode,
+      countDeleteBlockParts([
+        { count: existing._count.receiptAllocations, label: '收款分攤' },
+        { count: existing._count.writeoffs, label: '核銷記錄' },
+      ]),
+    )
+    if (blocked) throw new ConflictException(blocked)
 
     try {
       // 下属收据 receivableId 为 SetNull，可直接删应收
       await this.prisma.receivable.delete({ where: { id } })
       return { success: true }
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError) {
-        if (e.code === 'P2025') throw new NotFoundException('Receivable not found')
-        if (e.code === 'P2003') {
-          throw new ConflictException('无法删除：应收帐仍有关联数据，请先处理关联记录')
-        }
-      }
-      throw e
+      rethrowDeleteConstraint(
+        e,
+        `應收「${existing.receivableCode}」仍有關聯資料，無法刪除`,
+        'Receivable not found',
+      )
     }
   }
 

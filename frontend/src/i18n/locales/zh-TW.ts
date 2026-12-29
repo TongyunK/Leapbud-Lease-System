@@ -46,6 +46,7 @@ export default {
     batchDeleteConfirm: '確定刪除已選的 {n} 項？此操作不可復原。',
     batchDeleteDone: '已刪除 {ok} 項',
     batchDeletePartial: '已刪除 {ok} 項，失敗 {fail} 項',
+    batchDeleteFailed: '刪除失敗',
     batchDeleteUi: {
       progressTitle: '正在批量刪除',
       resultTitle: '刪除結果',

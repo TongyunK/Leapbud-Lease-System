@@ -14,6 +14,7 @@ import {
   toContractConfigDto,
 } from './contract-config.mapper';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 
 const PROTECTED_KEY_CODES = new Set<string>([
   KEY_DEPOSIT_CODES.door,
@@ -131,9 +132,16 @@ export class ContractConfigsService {
       existing.type === ContractConfigType.keyDeposit &&
       PROTECTED_KEY_CODES.has(existing.code)
     ) {
-      throw new BadRequestException('System key deposit items cannot be deleted');
+      throw new BadRequestException('系統按金項目無法刪除');
     }
-    await this.prisma.contractConfigOption.delete({ where: { id } });
+    try {
+      await this.prisma.contractConfigOption.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `合約配置「${existing.label}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

@@ -46,6 +46,7 @@ export default {
     batchDeleteConfirm: 'Delete {n} selected item(s)? This cannot be undone.',
     batchDeleteDone: 'Deleted {ok} item(s)',
     batchDeletePartial: 'Deleted {ok}, failed {fail}',
+    batchDeleteFailed: 'Delete failed',
     batchDeleteUi: {
       progressTitle: 'Batch deleting',
       resultTitle: 'Delete result',

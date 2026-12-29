@@ -31,6 +31,11 @@ import {
 } from '../common/pagination';
 import { stringFieldInOrEmpty } from '../common/column-filter';
 import { runBatchRemove } from '../common/batch-delete';
+import {
+  blockedDeleteMessage,
+  countDeleteBlockParts,
+  rethrowDeleteConstraint,
+} from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import {
   ensureOpenAffiliation,
@@ -791,14 +796,54 @@ export class CustomersService {
   }
 
   async remove(id: string) {
-    const existing = await this.prisma.customer.findUnique({ where: { id } });
+    const existing = await this.prisma.customer.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        customerCode: true,
+        _count: {
+          select: {
+            contracts: true,
+            invoices: true,
+            receivables: true,
+            receipts: true,
+            depositRefunds: true,
+            contractSettlements: true,
+            refundOrders: true,
+            cashFlows: true,
+          },
+        },
+      },
+    });
     if (!existing) throw new NotFoundException(`Customer ${id} not found`);
+    const blocked = blockedDeleteMessage(
+      '客戶',
+      existing.customerCode,
+      countDeleteBlockParts([
+        { count: existing._count.contracts, label: '合約' },
+        { count: existing._count.invoices, label: '發票' },
+        { count: existing._count.receivables, label: '應收' },
+        { count: existing._count.receipts, label: '收據' },
+        { count: existing._count.depositRefunds, label: '按金退還' },
+        { count: existing._count.contractSettlements, label: '結算單' },
+        { count: existing._count.refundOrders, label: '退款單' },
+        { count: existing._count.cashFlows, label: '資金流水' },
+      ]),
+    );
+    if (blocked) throw new ConflictException(blocked);
     // 先清空主要使用者，避免删客户时自引用阻碍
     await this.prisma.customer.update({
       where: { id },
       data: { primaryOccupantId: null },
     });
-    await this.prisma.customer.delete({ where: { id } });
+    try {
+      await this.prisma.customer.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `客戶「${existing.customerCode}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

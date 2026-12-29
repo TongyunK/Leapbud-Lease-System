@@ -40,6 +40,11 @@ import {
   type PaginatedResult,
 } from '../common/pagination'
 import { runBatchRemove } from '../common/batch-delete'
+import {
+  blockedDeleteMessage,
+  countDeleteBlockParts,
+  rethrowDeleteConstraint,
+} from '../common/delete-blocked'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import {
   dateRangesOverlap,
@@ -1246,10 +1251,40 @@ export class InvoicesService {
   async remove(id: string) {
     const existing = await this.prisma.invoice.findUnique({
       where: { id },
-      select: { id: true, roomId: true },
+      select: {
+        id: true,
+        roomId: true,
+        invoiceCode: true,
+        _count: { select: { lateFeeInvoices: true } },
+        receivables: {
+          select: {
+            _count: { select: { receiptAllocations: true, writeoffs: true } },
+          },
+        },
+      },
     })
     if (!existing) throw new NotFoundException('Invoice not found')
     await this.access.assertRoomId(existing.roomId)
+
+    const code = String(existing.invoiceCode || '').trim() || existing.id
+    const allocationCount = existing.receivables.reduce(
+      (n, row) => n + row._count.receiptAllocations,
+      0,
+    )
+    const writeoffCount = existing.receivables.reduce(
+      (n, row) => n + row._count.writeoffs,
+      0,
+    )
+    const blocked = blockedDeleteMessage(
+      '發票',
+      code,
+      countDeleteBlockParts([
+        { count: existing._count.lateFeeInvoices, label: '逾期手續費發票' },
+        { count: allocationCount, label: '收款分攤' },
+        { count: writeoffCount, label: '核銷記錄' },
+      ]),
+    )
+    if (blocked) throw new ConflictException(blocked)
 
     try {
       // Receivable.invoiceId 为 Restrict：须先删下属应收；服务细节 Cascade；收据 invoiceId SetNull
@@ -1259,13 +1294,11 @@ export class InvoicesService {
       })
       return { success: true }
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError) {
-        if (e.code === 'P2025') throw new NotFoundException('Invoice not found')
-        if (e.code === 'P2003') {
-          throw new ConflictException('无法删除：发票仍有关联数据，请先处理关联记录')
-        }
-      }
-      throw e
+      rethrowDeleteConstraint(
+        e,
+        `發票「${code}」仍有關聯資料，無法刪除`,
+        'Invoice not found',
+      )
     }
   }
 

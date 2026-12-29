@@ -116,7 +116,7 @@ import CountListPill from '@/components/CountListPill.vue'
 import ExportIcon from '@/components/icons/ExportIcon.vue'
 import RefreshListButton from '@/components/RefreshListButton.vue'
 import ImportProgressDialog from '@/components/ImportProgressDialog.vue'
-import BatchProgressDialog from '@/components/BatchProgressDialog.vue'
+import BatchProgressDialog, { type BatchFailureItem } from '@/components/BatchProgressDialog.vue'
 import {
   contractOccupancyTone,
   contractStatusTone,
@@ -152,7 +152,7 @@ import {
 } from '@/utils/contractExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
-import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
+import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
 import { previewAgreementPdfApi, prefetchAgreementPdfApi, previewAgreementDraftPdfApi } from '@/api/document-templates'
 import SuperAdminInlineCell from '@/components/SuperAdminInlineCell.vue'
@@ -1745,6 +1745,7 @@ const {
   finish: finishBatch,
   close: closeBatch,
 } = useBatchProgress()
+const batchFailures = ref<BatchFailureItem[]>([])
 
 watch([keyword, filters, sortKey, sortOrder, dateRanges], () => {
   clearSelection()
@@ -1773,19 +1774,40 @@ async function onBatchDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
+  batchFailures.value = []
   batchDeleting.value = true
   beginBatch(ids.length)
   try {
-    const { ok, fail } = await runServerBatchDelete(ids, (chunk) => batchDeleteContractsApi(chunk), setBatchProgress)
+    const { ok, fail, failures } = await runServerBatchDelete(
+      ids,
+      (chunk) => batchDeleteContractsApi(chunk),
+      setBatchProgress,
+    )
+    batchFailures.value = mapBatchDeleteFailures(
+      failures,
+      deleteRows,
+      t('common.batchDeleteFailed'),
+    )
     finishBatch(ok, fail)
     clearSelection()
     await loadHeadChipCounts()
     await loadList()
   } catch {
+    batchFailures.value = mapBatchDeleteFailures(
+      ids.map((id) => ({ id, message: t('common.batchDeleteFailed') })),
+      deleteRows,
+      t('common.batchDeleteFailed'),
+    )
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false
   }
+}
+
+function onCloseBatch() {
+  closeBatch()
+  if (!batchState.visible) batchFailures.value = []
 }
 
 function resetBatchEditForm() {
@@ -7664,7 +7686,8 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
       :ok="batchState.ok"
       :fail="batchState.fail"
       :result-tone="batchState.resultTone"
-      @close="closeBatch"
+      :failures="batchFailures"
+      @close="onCloseBatch"
     />
   </div>
 </template>

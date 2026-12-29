@@ -10,6 +10,7 @@ import { AssignRoleMenusDto, CreateRoleDto, SaveRoleMenuMatrixDto, UpdateRoleDto
 import { roleAuditInclude, toRoleDto } from './role.mapper';
 import { buildMenuTree, menuAuditInclude } from '../menus/menu.mapper';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { permissionModuleForMenuRoute } from '../permissions/permission.catalog';
 import { PermissionsService } from '../permissions/permissions.service';
 
@@ -109,13 +110,20 @@ export class RolesService {
     const existing = await this.prisma.role.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Role ${id} not found`);
     if (existing.isSystem) {
-      throw new BadRequestException('System role cannot be deleted');
+      throw new BadRequestException('系統角色無法刪除');
     }
     const userCount = await this.prisma.user.count({ where: { role: existing.code } });
     if (userCount > 0) {
-      throw new BadRequestException(`角色仍有 ${userCount} 个用户使用，无法删除`);
+      throw new BadRequestException(`角色「${existing.name || existing.code}」仍有 ${userCount} 個用戶使用，無法刪除`);
     }
-    await this.prisma.role.delete({ where: { id } });
+    try {
+      await this.prisma.role.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `角色「${existing.name || existing.code}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

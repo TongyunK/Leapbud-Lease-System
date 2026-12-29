@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateRoomConfigDto, UpdateRoomConfigDto } from './dto/room-config.dto';
 import { buildSizeLabel, roomConfigAuditInclude, toRoomConfigDto } from './room-config.mapper';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 
 @Injectable()
 export class RoomConfigsService {
@@ -92,7 +93,14 @@ export class RoomConfigsService {
   async remove(id: string) {
     const existing = await this.prisma.roomConfigOption.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Config ${id} not found`);
-    await this.prisma.roomConfigOption.delete({ where: { id } });
+    try {
+      await this.prisma.roomConfigOption.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `房間配置「${existing.label}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

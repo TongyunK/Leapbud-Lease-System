@@ -18,7 +18,9 @@ import {
   useTableSelection,
   runBatchDelete,
   runServerBatchDelete,
+  mapBatchDeleteFailures,
 } from '@/composables/useTableSelection'
+import { alertBatchDeleteOutcome } from '@/utils/batchDeleteAlert'
 import TablePagination from '@/components/TablePagination.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { invoiceStatusTone } from '@/constants/statusBadges'
@@ -224,7 +226,7 @@ async function onToolbarPrint() {
 async function onToolbarDelete() {
   if (!canDelete.value) return
   if (!selectedIds.value.length) {
-    ElMessage.warning(t('common.selectFirst'))
+    await ElMessageBox.alert(t('common.selectFirst'), t('common.deleteTitle'))
     return
   }
   try {
@@ -237,13 +239,18 @@ async function onToolbarDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
   batchDeleting.value = true
   try {
-    const { ok, fail } = perms.batchDelete
+    const { ok, fail, failures } = perms.batchDelete
       ? await runServerBatchDelete(ids, (chunk) => batchDeleteInvoicesApi(chunk))
       : await runBatchDelete(ids, (id) => deleteInvoiceApi(id))
-    if (fail === 0) ElMessage.success(t('common.batchDeleteDone', { ok }))
-    else ElMessage.warning(t('common.batchDeletePartial', { ok, fail }))
+    await alertBatchDeleteOutcome(
+      t,
+      ok,
+      fail,
+      mapBatchDeleteFailures(failures, deleteRows, t('common.batchDeleteFailed')),
+    )
     clearSelection()
     await loadInvoices()
     emit('changed')

@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateCustomerSourceDto, UpdateCustomerSourceDto } from './dto/customer-source.dto';
 import { customerSourceAuditInclude, toCustomerSourceDto } from './customer-source.mapper';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 
 @Injectable()
 export class CustomerSourcesService {
@@ -87,7 +88,14 @@ export class CustomerSourcesService {
   async remove(id: string) {
     const existing = await this.prisma.customerSourceOption.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Customer source ${id} not found`);
-    await this.prisma.customerSourceOption.delete({ where: { id } });
+    try {
+      await this.prisma.customerSourceOption.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `客戶來源「${existing.label}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

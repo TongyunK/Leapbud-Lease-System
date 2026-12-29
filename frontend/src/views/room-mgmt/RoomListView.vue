@@ -80,7 +80,7 @@ const ContractListView = defineAsyncComponent(
 )
 import { useBuildingScopeStore } from '@/stores/buildingScope'
 import { useImportProgress } from '@/composables/useImportProgress'
-import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
+import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
@@ -432,6 +432,7 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
@@ -506,17 +507,30 @@ async function onBatchDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
   batchDeleting.value = true
   beginBatch(ids.length)
   try {
-    const { ok, fail } = await runServerBatchDelete(ids, (chunk) => batchDeleteRoomsApi(chunk), setBatchProgress)
-    finishBatch(ok, fail)
+    const { ok, fail, failures } = await runServerBatchDelete(ids, (chunk) => batchDeleteRoomsApi(chunk), setBatchProgress)
+    finishBatch(
+      ok,
+      fail,
+      mapBatchDeleteFailures(failures, deleteRows, t('common.batchDeleteFailed')),
+    )
     clearSelection()
     await loadOptions()
     await loadLeaseCapabilityCounts()
     await loadList()
   } catch {
-    finishBatch(0, ids.length)
+    finishBatch(
+      0,
+      ids.length,
+      mapBatchDeleteFailures(
+        ids.map((id) => ({ id, message: t('common.batchDeleteFailed') })),
+        deleteRows,
+        t('common.batchDeleteFailed'),
+      ),
+    )
   } finally {
     batchDeleting.value = false
   }
@@ -2315,6 +2329,7 @@ async function saveForm() {
       :ok="batchState.ok"
       :fail="batchState.fail"
       :result-tone="batchState.resultTone"
+      :failures="batchState.failures"
       @close="closeBatch"
     />
 

@@ -24,6 +24,7 @@ import {
   type PaginatedResult,
 } from '../common/pagination';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import { actorLabelsOrEmpty } from '../common/audit';
 import {
@@ -502,7 +503,15 @@ export class ContractLoanItemsService {
   async remove(id: string) {
     const existing = await this.prisma.contractLoanItem.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Contract loan item ${id} not found`);
-    await this.prisma.contractLoanItem.delete({ where: { id } });
+    const label = String(existing.description || '').trim() || existing.id;
+    try {
+      await this.prisma.contractLoanItem.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `借出物品「${label}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

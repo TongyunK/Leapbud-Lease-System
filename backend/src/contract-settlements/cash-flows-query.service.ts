@@ -16,6 +16,7 @@ import {
 } from '../common/pagination'
 import { actorLabelsOrEmpty, auditActorLabel, auditUserInclude } from '../common/audit'
 import { runBatchRemove } from '../common/batch-delete'
+import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import {
   numberFieldInOrEmpty,
   splitEmptyFilter,
@@ -708,7 +709,14 @@ export class CashFlowsQueryService {
     const row = await this.prisma.cashFlow.findUnique({ where: { id } })
     if (!row) throw new NotFoundException(`Cash flow ${id} not found`)
     const refundOrderId = row.refundOrderId
-    await this.prisma.cashFlow.delete({ where: { id } })
+    try {
+      await this.prisma.cashFlow.delete({ where: { id } })
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `資金流水「${row.flowCode}」仍有關聯資料，無法刪除`,
+      )
+    }
     const actorId = actor || null
     if (refundOrderId) {
       await this.refundOrders.syncPaidFromCashFlows(refundOrderId, actorId)

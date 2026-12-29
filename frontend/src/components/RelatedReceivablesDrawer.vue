@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Search } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
 import type { ContractRecord } from '@/types/contract'
 import type { ReceivableRecord } from '@/types/receivable'
 import {
@@ -19,7 +19,9 @@ import {
   useTableSelection,
   runBatchDelete,
   runServerBatchDelete,
+  mapBatchDeleteFailures,
 } from '@/composables/useTableSelection'
+import { alertBatchDeleteOutcome } from '@/utils/batchDeleteAlert'
 import TablePagination from '@/components/TablePagination.vue'
 import TableColumnHeader from '@/components/TableColumnHeader.vue'
 import ClearTableFiltersButton from '@/components/ClearTableFiltersButton.vue'
@@ -105,6 +107,7 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
@@ -247,7 +250,7 @@ async function onSelectAll() {
 async function onToolbarDelete() {
   if (!canDelete.value) return
   if (!selectedIds.value.length) {
-    ElMessage.warning(t('common.selectFirst'))
+    await ElMessageBox.alert(t('common.selectFirst'), t('common.deleteTitle'))
     return
   }
   try {
@@ -260,13 +263,18 @@ async function onToolbarDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
   batchDeleting.value = true
   try {
-    const { ok, fail } = perms.batchDelete
+    const { ok, fail, failures } = perms.batchDelete
       ? await runServerBatchDelete(ids, (chunk) => batchDeleteReceivablesApi(chunk))
       : await runBatchDelete(ids, (id) => deleteReceivableApi(id))
-    if (fail === 0) ElMessage.success(t('common.batchDeleteDone', { ok }))
-    else ElMessage.warning(t('common.batchDeletePartial', { ok, fail }))
+    await alertBatchDeleteOutcome(
+      t,
+      ok,
+      fail,
+      mapBatchDeleteFailures(failures, deleteRows, t('common.batchDeleteFailed')),
+    )
     clearSelection()
     await loadReceivables()
     emit('changed')

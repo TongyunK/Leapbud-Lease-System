@@ -62,7 +62,7 @@ import AttachmentField from '@/components/AttachmentField.vue'
 import ExportIcon from '@/components/icons/ExportIcon.vue'
 import ImportProgressDialog from '@/components/ImportProgressDialog.vue'
 import BatchProgressDialog from '@/components/BatchProgressDialog.vue'
-import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
+import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
 import { fetchRefundOrder } from '@/api/refund-orders'
 import { fetchCashFlow } from '@/api/cash-flows'
@@ -690,6 +690,7 @@ const {
   tableRef,
   selectedCount,
   selectedIds,
+  selectedRows,
   onSelectionChange,
   clearSelection,
   selectRows,
@@ -732,19 +733,32 @@ async function onBatchDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
   batchDeleting.value = true
   beginBatch(ids.length)
   try {
-    const { ok, fail } = await runServerBatchDelete(
+    const { ok, fail, failures } = await runServerBatchDelete(
       ids,
       (chunk) => batchDeleteContractSettlementsApi(chunk),
       setBatchProgress,
     )
-    finishBatch(ok, fail)
+    finishBatch(
+      ok,
+      fail,
+      mapBatchDeleteFailures(failures, deleteRows, t('common.batchDeleteFailed')),
+    )
     clearSelection()
     await loadList()
   } catch {
-    finishBatch(0, ids.length)
+    finishBatch(
+      0,
+      ids.length,
+      mapBatchDeleteFailures(
+        ids.map((id) => ({ id, message: t('common.batchDeleteFailed') })),
+        deleteRows,
+        t('common.batchDeleteFailed'),
+      ),
+    )
   } finally {
     batchDeleting.value = false
   }
@@ -2715,6 +2729,7 @@ onMounted(() => {
       :ok="batchState.ok"
       :fail="batchState.fail"
       :result-tone="batchState.resultTone"
+      :failures="batchState.failures"
       @close="closeBatch"
     />
   </div>

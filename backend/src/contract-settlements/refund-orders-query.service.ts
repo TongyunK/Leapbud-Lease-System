@@ -20,6 +20,7 @@ import {
 } from '../common/pagination'
 import { actorLabelsOrEmpty, auditActorLabel, auditUserInclude } from '../common/audit'
 import { runBatchRemove } from '../common/batch-delete'
+import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import {
   numberFieldInOrEmpty,
   splitEmptyFilter,
@@ -544,10 +545,17 @@ export class RefundOrdersQueryService {
     const settlementId = existing.settlementId
     const attachmentKeys = (existing.attachments || []).map((a) => a.storageKey)
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.cashFlow.deleteMany({ where: { refundOrderId: id } })
-      await tx.refundOrder.delete({ where: { id } })
-    })
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.cashFlow.deleteMany({ where: { refundOrderId: id } })
+        await tx.refundOrder.delete({ where: { id } })
+      })
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `退款單「${existing.refundCode}」仍有關聯資料，無法刪除`,
+      )
+    }
 
     for (const key of attachmentKeys) {
       await this.removeStoredAttachmentFile(key)

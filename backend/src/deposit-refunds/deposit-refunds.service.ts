@@ -43,6 +43,7 @@ import {
   type PaginatedResult,
 } from '../common/pagination'
 import { runBatchRemove } from '../common/batch-delete'
+import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import { actorLabelsOrEmpty } from '../common/audit'
 import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
@@ -734,13 +735,15 @@ export class DepositRefundsService {
     })
     if (!existing) throw new NotFoundException('Deposit refund not found')
     await this.access.assertRoomId(existing.roomId)
+    const code = String(existing.refundCode || '').trim() || existing.id
     try {
       await this.prisma.depositRefund.delete({ where: { id } })
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
-        throw new NotFoundException('Deposit refund not found')
-      }
-      throw e
+      rethrowDeleteConstraint(
+        e,
+        `按金退還「${code}」仍有關聯資料，無法刪除`,
+        'Deposit refund not found',
+      )
     }
     for (const att of existing.attachments) {
       await this.removeStoredAttachmentFile(att.storageKey)

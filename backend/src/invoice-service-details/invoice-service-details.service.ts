@@ -24,6 +24,7 @@ import {
   type PaginatedResult,
 } from '../common/pagination';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import { actorLabelsOrEmpty } from '../common/audit';
 import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter';
@@ -428,7 +429,15 @@ export class InvoiceServiceDetailsService {
     if (!existing) throw new NotFoundException(`Invoice service detail ${id} not found`);
     const invoice = await this.assertInvoice(existing.invoiceId);
     this.assertInvoiceOpenForDetails(invoice.status);
-    await this.prisma.invoiceServiceDetail.delete({ where: { id } });
+    const label = String(existing.description || '').trim() || existing.id;
+    try {
+      await this.prisma.invoiceServiceDetail.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `服務細節「${label}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

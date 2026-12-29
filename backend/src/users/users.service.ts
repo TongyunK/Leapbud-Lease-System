@@ -158,9 +158,18 @@ export class UsersService {
     const existing = await this.prisma.user.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`User ${id} not found`);
     if (existing.account === 'admin') {
-      throw new BadRequestException('Cannot delete the default admin account');
+      throw new BadRequestException('無法刪除預設管理員帳號');
     }
-    await this.prisma.user.delete({ where: { id } });
+    try {
+      await this.prisma.user.delete({ where: { id } });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2003') {
+        throw new ConflictException(
+          `帳號「${existing.account}」仍有關聯資料，無法刪除`,
+        );
+      }
+      throw e;
+    }
     return { success: true };
   }
 

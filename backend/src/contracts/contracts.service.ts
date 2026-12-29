@@ -2204,17 +2204,47 @@ export class ContractsService {
   }
 
   async remove(id: string) {
-    const existing = await this.prisma.contract.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException(`Contract ${id} not found`);
-    await this.prisma.$transaction(async (tx) => {
-      await tx.contract.delete({ where: { id } });
-      await this.customerRequirements.recomputeStatusFromContracts(
-        existing.requirementId,
-        null,
-        tx,
-      );
-      await recomputeCustomerStatusFromLatestContract(tx, existing.customerId, null);
+    const existing = await this.prisma.contract.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        contractCode: true,
+        requirementId: true,
+        customerId: true,
+        renewedTo: { select: { contractCode: true } },
+        _count: {
+          select: {
+            invoices: true,
+            receivables: true,
+            depositRefunds: true,
+            settlements: true,
+            depositTransfersOut: true,
+            depositTransfersIn: true,
+          },
+        },
+      },
     });
+    if (!existing) throw new NotFoundException(`Contract ${id} not found`);
+    const blocked = contractDeleteBlockReason(existing);
+    if (blocked) throw new ConflictException(blocked);
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.contract.delete({ where: { id } });
+        await this.customerRequirements.recomputeStatusFromContracts(
+          existing.requirementId,
+          null,
+          tx,
+        );
+        await recomputeCustomerStatusFromLatestContract(tx, existing.customerId, null);
+      });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2003') {
+        throw new ConflictException(
+          contractDeleteFkReason(existing.contractCode, e),
+        );
+      }
+      throw e;
+    }
     return { success: true };
   }
 
@@ -2487,4 +2517,57 @@ export class ContractsService {
 
     return { created, updated: 0, skipped, failed, unlinked, issues };
   }
+}
+
+type ContractDeleteBlockSnapshot = {
+  contractCode: string;
+  renewedTo: { contractCode: string } | null;
+  _count: {
+    invoices: number;
+    receivables: number;
+    depositRefunds: number;
+    settlements: number;
+    depositTransfersOut: number;
+    depositTransfersIn: number;
+  };
+};
+
+/** 硬删除前汇总 Restrict 关联，给出可读原因 */
+function contractDeleteBlockReason(row: ContractDeleteBlockSnapshot): string | null {
+  const parts: string[] = [];
+  if (row._count.invoices > 0) parts.push(`發票 ${row._count.invoices} 張`);
+  if (row._count.receivables > 0) parts.push(`應收 ${row._count.receivables} 筆`);
+  if (row._count.depositRefunds > 0) {
+    parts.push(`按金退還 ${row._count.depositRefunds} 筆`);
+  }
+  if (row._count.settlements > 0) parts.push(`結算單 ${row._count.settlements} 筆`);
+  const transfers = row._count.depositTransfersOut + row._count.depositTransfersIn;
+  if (transfers > 0) parts.push(`按金遷移 ${transfers} 筆`);
+  const renewedCode = String(row.renewedTo?.contractCode || '').trim();
+  if (!parts.length && !renewedCode) return null;
+  const related = parts.length ? `仍有${parts.join('、')}` : '';
+  const renewal = renewedCode ? `已產生續約合約「${renewedCode}」` : '';
+  const detail = [related, renewal].filter(Boolean).join('，且');
+  return `合約「${row.contractCode}」${detail}，無法刪除`;
+}
+
+function contractDeleteFkReason(
+  contractCode: string,
+  e: Prisma.PrismaClientKnownRequestError,
+): string {
+  const raw = String(
+    (e.meta as { field_name?: string; constraint?: string } | undefined)?.field_name ||
+      (e.meta as { constraint?: string } | undefined)?.constraint ||
+      e.message ||
+      '',
+  ).toLowerCase();
+  let related = '關聯資料';
+  if (raw.includes('invoice')) related = '發票';
+  else if (raw.includes('receivable')) related = '應收';
+  else if (raw.includes('deposit_refund')) related = '按金退還';
+  else if (raw.includes('settlement')) related = '結算單';
+  else if (raw.includes('deposit_transfer') || raw.includes('from_contract') || raw.includes('to_contract')) {
+    related = '按金遷移';
+  } else if (raw.includes('renewed_from')) related = '續約合約';
+  return `合約「${contractCode}」仍有${related}，無法刪除`;
 }

@@ -8,6 +8,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import {
   documentTemplateInclude,
   toDocumentTemplateDto,
@@ -282,7 +283,14 @@ export class DocumentTemplatesService {
       );
     }
 
-    await this.prisma.documentTemplate.delete({ where: { id } });
+    try {
+      await this.prisma.documentTemplate.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `模板「${existing.name}」仍有關聯資料，無法刪除`,
+      );
+    }
     await this.removeStoredFile(existing.storageKey);
     invalidatePdfCache(`tpl:${id}:`);
     return { ok: true };

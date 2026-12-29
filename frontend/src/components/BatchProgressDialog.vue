@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { BatchPhase, BatchResultTone } from '@/composables/useBatchProgress'
+import type {
+  BatchFailureItem,
+  BatchPhase,
+  BatchResultTone,
+} from '@/composables/useBatchProgress'
 
-export type BatchFailureItem = {
-  /** 业务实体 ID（重发时用） */
-  id?: string
-  /** 业务编号／名称等，如发票编号 */
-  label: string
-  /** 失败原因 */
-  message: string
-}
+export type { BatchFailureItem }
 
 const visible = defineModel<boolean>({ default: false })
 

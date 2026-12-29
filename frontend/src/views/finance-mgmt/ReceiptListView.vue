@@ -100,7 +100,7 @@ import {
 import type { ReceiptImportPayload } from '@/utils/receiptExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
-import { useTableSelection, runServerBatchDelete } from '@/composables/useTableSelection'
+import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
 
 const { t, locale } = useI18n()
@@ -750,20 +750,31 @@ async function onBatchDelete() {
     return
   }
   const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
   batchUiKey.value = 'common.batchDeleteUi'
   batchFailures.value = []
   batchDeleting.value = true
   beginBatch(ids.length)
   try {
-    const { ok, fail } = await runServerBatchDelete(
+    const { ok, fail, failures } = await runServerBatchDelete(
       ids,
       (chunk) => batchDeleteReceiptsApi(chunk),
       setBatchProgress,
+    )
+    batchFailures.value = mapBatchDeleteFailures(
+      failures,
+      deleteRows,
+      t('common.batchDeleteFailed'),
     )
     finishBatch(ok, fail)
     clearSelection()
     await Promise.all([loadList(), loadKindChipCounts()])
   } catch {
+    batchFailures.value = mapBatchDeleteFailures(
+      ids.map((id) => ({ id, message: t('common.batchDeleteFailed') })),
+      deleteRows,
+      t('common.batchDeleteFailed'),
+    )
     finishBatch(0, ids.length)
   } finally {
     batchDeleting.value = false

@@ -19,6 +19,7 @@ import {
 import { stringFieldInOrEmpty } from '../common/column-filter';
 import { actorLabelsOrEmpty } from '../common/audit';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import {
   BatchUpdateBuildingsDto,
@@ -520,7 +521,14 @@ export class BuildingsService {
     if (existing._count.rooms > 0) {
       throw new ConflictException(`大廈「${existing.name}」下仍有房間，無法刪除`);
     }
-    await this.prisma.building.delete({ where: { id } });
+    try {
+      await this.prisma.building.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `大廈「${existing.name}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

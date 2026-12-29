@@ -28,6 +28,7 @@ import {
 } from '../common/column-filter'
 import { actorLabelsOrEmpty } from '../common/audit'
 import { runBatchRemove } from '../common/batch-delete'
+import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import {
   contractByRoomSelect,
@@ -573,6 +574,7 @@ export class ContractSettlementsService {
       where: { id },
       select: {
         id: true,
+        settlementCode: true,
         refundOrders: { select: { id: true } },
       },
     })
@@ -580,14 +582,21 @@ export class ContractSettlementsService {
 
     const refundIds = existing.refundOrders.map((r) => r.id)
 
-    await this.prisma.$transaction(async (tx) => {
-      if (refundIds.length) {
-        await tx.cashFlow.deleteMany({ where: { refundOrderId: { in: refundIds } } })
-        await tx.refundOrder.deleteMany({ where: { id: { in: refundIds } } })
-      }
-      await tx.receivableWriteoff.deleteMany({ where: { settlementId: id } })
-      await tx.contractSettlement.delete({ where: { id } })
-    })
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        if (refundIds.length) {
+          await tx.cashFlow.deleteMany({ where: { refundOrderId: { in: refundIds } } })
+          await tx.refundOrder.deleteMany({ where: { id: { in: refundIds } } })
+        }
+        await tx.receivableWriteoff.deleteMany({ where: { settlementId: id } })
+        await tx.contractSettlement.delete({ where: { id } })
+      })
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `結算單「${existing.settlementCode}」仍有關聯資料，無法刪除`,
+      )
+    }
 
     return { success: true }
   }

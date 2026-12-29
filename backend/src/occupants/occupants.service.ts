@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -428,7 +429,16 @@ export class OccupantsService {
   async remove(id: string) {
     const existing = await this.prisma.occupant.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Occupant ${id} not found`);
-    await this.prisma.occupant.delete({ where: { id } });
+    try {
+      await this.prisma.occupant.delete({ where: { id } });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2003') {
+        throw new ConflictException(
+          `使用者「${existing.name || existing.id}」仍有關聯資料，無法刪除`,
+        );
+      }
+      throw e;
+    }
     return { success: true };
   }
 

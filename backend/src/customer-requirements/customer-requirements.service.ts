@@ -33,6 +33,7 @@ import {
   stringFieldInOrEmpty,
 } from '../common/column-filter';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 
 const ALLOWED_STATUSES = new Set(['未跟進', '跟進中', '已簽約', '已取消']);
@@ -664,7 +665,15 @@ export class CustomerRequirementsService {
   async purge(id: string, _actor = '') {
     const existing = await this.prisma.customerRequirement.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Customer requirement ${id} not found`);
-    await this.prisma.customerRequirement.delete({ where: { id } });
+    const code = String(existing.requirementCode || '').trim() || existing.id;
+    try {
+      await this.prisma.customerRequirement.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `需求「${code}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

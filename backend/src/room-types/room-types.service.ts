@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateRoomTypeDto, UpdateRoomTypeDto } from './dto/room-type.dto';
 import { roomTypeAuditInclude, toRoomTypeDto } from './room-type.mapper';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 
 @Injectable()
 export class RoomTypesService {
@@ -91,7 +92,14 @@ export class RoomTypesService {
   async remove(id: string) {
     const existing = await this.prisma.roomTypeOption.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Room type ${id} not found`);
-    await this.prisma.roomTypeOption.delete({ where: { id } });
+    try {
+      await this.prisma.roomTypeOption.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `房間類型「${existing.label}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 

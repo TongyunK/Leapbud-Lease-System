@@ -35,6 +35,7 @@ import {
   type PaginatedResult,
 } from '../common/pagination'
 import { runBatchRemove } from '../common/batch-delete'
+import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import { actorLabelsOrEmpty } from '../common/audit'
 import { normalizeAutoRemark } from '../common/auto-remark'
@@ -1349,17 +1350,16 @@ export class ReceiptsService {
       ...existing.allocations.map((a) => a.receivableId),
       existing.receivableId,
     ]
+    const code = String(existing.receiptCode || '').trim() || existing.id
     try {
       // 附件／分摊 Cascade；合约定金指针 SetNull
       await this.prisma.receipt.delete({ where: { id } })
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError) {
-        if (e.code === 'P2025') throw new NotFoundException('Receipt not found')
-        if (e.code === 'P2003') {
-          throw new ConflictException('无法删除：收据仍有关联数据，请先处理关联记录')
-        }
-      }
-      throw e
+      rethrowDeleteConstraint(
+        e,
+        `收據「${code}」仍有關聯資料，無法刪除`,
+        'Receipt not found',
+      )
     }
     for (const att of existing.attachments) {
       await this.removeStoredAttachmentFile(att.storageKey)

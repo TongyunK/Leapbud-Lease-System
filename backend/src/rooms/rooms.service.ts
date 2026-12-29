@@ -7,7 +7,6 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import {
-  ContractSettlementType,
   Prisma,
   RoomLeaseCapability,
   RoomStatus,
@@ -44,6 +43,11 @@ import {
   UpdateRoomDto,
 } from './dto/room.dto';
 import { runBatchRemove } from '../common/batch-delete';
+import {
+  blockedDeleteMessage,
+  countDeleteBlockParts,
+  rethrowDeleteConstraint,
+} from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import {
   applyShortTermOccupancy,
@@ -933,7 +937,9 @@ export class RoomsService {
         _count: {
           select: {
             contracts: true,
-            contractSettlements: { where: { type: ContractSettlementType.VACATE } },
+            invoices: true,
+            depositRefunds: true,
+            contractSettlements: true,
           },
         },
         images: true,
@@ -941,12 +947,25 @@ export class RoomsService {
     });
     if (!existing) throw new NotFoundException(`Room ${id} not found`);
     await this.access.assertBuildingId(existing.buildingId);
-    if (existing._count.contracts > 0 || existing._count.contractSettlements > 0) {
-      throw new ConflictException(
-        `Room「${existing.roomCode}」仍有關聯合約或退租記錄，無法刪除`,
+    const blocked = blockedDeleteMessage(
+      '房間',
+      existing.roomCode,
+      countDeleteBlockParts([
+        { count: existing._count.contracts, label: '合約' },
+        { count: existing._count.invoices, label: '發票' },
+        { count: existing._count.depositRefunds, label: '按金退還' },
+        { count: existing._count.contractSettlements, label: '結算單' },
+      ]),
+    );
+    if (blocked) throw new ConflictException(blocked);
+    try {
+      await this.prisma.room.delete({ where: { id } });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `房間「${existing.roomCode}」仍有關聯資料，無法刪除`,
       );
     }
-    await this.prisma.room.delete({ where: { id } });
     for (const img of existing.images) {
       await this.removeStoredImageFile(img.storageKey);
     }

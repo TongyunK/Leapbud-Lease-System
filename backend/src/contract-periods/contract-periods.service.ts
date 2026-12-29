@@ -21,6 +21,7 @@ import {
   pickContractFromRoomCandidates,
 } from '../common/resolve-contract-by-room';
 import { runBatchRemove } from '../common/batch-delete';
+import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import { splitEmptyFilter, stringFieldInOrEmpty } from '../common/column-filter';
 
@@ -353,11 +354,18 @@ export class ContractPeriodsService {
   async remove(id: string) {
     const existing = await this.prisma.contractPeriod.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Contract period ${id} not found`);
-    await this.prisma.$transaction(async (tx) => {
-      await tx.contractPeriod.delete({ where: { id } });
-      await this.assertContractNotOnlyRentFree(tx, existing.contractId);
-      await this.resyncContractDates(tx, existing.contractId);
-    });
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.contractPeriod.delete({ where: { id } });
+        await this.assertContractNotOnlyRentFree(tx, existing.contractId);
+        await this.resyncContractDates(tx, existing.contractId);
+      });
+    } catch (e) {
+      rethrowDeleteConstraint(
+        e,
+        `合約期「${existing.dateType}」仍有關聯資料，無法刪除`,
+      );
+    }
     return { success: true };
   }
 
