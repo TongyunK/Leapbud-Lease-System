@@ -389,7 +389,9 @@ export class InvoicesService {
       }
     }
 
-    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes)
+    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes, {
+      nullable: true,
+    })
     if (invoiceCodeClause) pushAndClause(where, invoiceCodeClause as Prisma.InvoiceWhereInput)
 
     const { values: contractCodes, includeEmpty: includeEmptyContract } = splitEmptyFilter(

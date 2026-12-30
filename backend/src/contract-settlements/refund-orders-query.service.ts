@@ -24,6 +24,7 @@ import { runBatchRemove } from '../common/batch-delete'
 import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import {
   numberFieldInOrEmpty,
+  relatedStringInOrEmpty,
   splitEmptyFilter,
   stringFieldInOrEmpty,
 } from '../common/column-filter'
@@ -447,9 +448,14 @@ export class RefundOrdersQueryService {
     const refundCodeClause = stringFieldInOrEmpty('refundCode', params.refundCodes)
     if (refundCodeClause) and.push(refundCodeClause as Prisma.RefundOrderWhereInput)
 
-    const contractCodeClause = stringFieldInOrEmpty('contractCode', params.contractCodes)
+    const contractCodeClause = relatedStringInOrEmpty(
+      'contract',
+      'contractCode',
+      'contractId',
+      params.contractCodes,
+    )
     if (contractCodeClause) {
-      and.push({ contract: contractCodeClause as Prisma.ContractWhereInput })
+      and.push(contractCodeClause as Prisma.RefundOrderWhereInput)
     }
     const customerNameClause = stringFieldInOrEmpty('name', params.customerNames)
     if (customerNameClause) {

@@ -243,6 +243,11 @@ const form = reactive({
   buildingIds: [] as string[],
 })
 
+const assignableBuildingOptions = computed(() => {
+  const selected = new Set(form.buildingIds)
+  return buildingOptions.value.filter((b) => b.active || selected.has(b.id))
+})
+
 const formRoleOptions = computed(() => {
   const active = roleCatalog.value.filter((r) => r.active)
   if (!editing.value) return active
@@ -964,7 +969,13 @@ async function onUnlockLogin(row: UserRecord) {
               :max-collapse-tags="buildingTagLimit"
               style="width: 100%"
             >
-              <el-option v-for="b in buildingOptions" :key="b.id" :label="b.name" :value="b.id">
+              <el-option
+                v-for="b in assignableBuildingOptions"
+                :key="b.id"
+                :label="b.name"
+                :value="b.id"
+                :disabled="!b.active && !form.buildingIds.includes(b.id)"
+              >
                 <span class="user-building-option">
                   <el-icon><OfficeBuilding /></el-icon>
                   <span>{{ b.name }}</span>

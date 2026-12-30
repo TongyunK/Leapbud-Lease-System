@@ -35,6 +35,32 @@ export function stringFieldInOrEmpty(
 }
 
 /**
+ * 可选关联上的字符串字段：普通值按关联对象匹配；
+ * 「空」同时匹配没有关联（外键为空），以及关联对象上该字段为空。
+ */
+export function relatedStringInOrEmpty(
+  relation: string,
+  field: string,
+  fkField: string,
+  raw?: string[] | null,
+  opts?: { fieldNullable?: boolean },
+): Record<string, unknown> | null {
+  const { values, includeEmpty } = splitEmptyFilter(raw)
+  if (!values.length && !includeEmpty) return null
+  const or: Record<string, unknown>[] = []
+  if (values.length === 1) or.push({ [relation]: { [field]: values[0] } })
+  else if (values.length > 1) or.push({ [relation]: { [field]: { in: values } } })
+  if (includeEmpty) {
+    or.push({ [fkField]: null })
+    const emptyField = opts?.fieldNullable
+      ? { OR: [{ [field]: '' }, { [field]: null }] }
+      : { [field]: '' }
+    or.push({ [relation]: emptyField })
+  }
+  return or.length === 1 ? or[0]! : { OR: or }
+}
+
+/**
  * 数值字段：in 数字。
  * 默认空值按 0（必填 Decimal/Int @default(0) 不能写 null）；
  * 可选字段传 `{ nullable: true }` 匹配 null。

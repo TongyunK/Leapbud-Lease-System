@@ -289,7 +289,7 @@ const roomTypeFilterOptions = computed(() =>
   roomTypeOptions.value.map((o) => ({ value: o.label, label: o.label })),
 )
 const buildingFilterOptions = computed(() =>
-  buildings.value.map((b) => ({ value: b.id, label: b.name })),
+  buildings.value.filter((b) => b.active).map((b) => ({ value: b.id, label: b.name })),
 )
 const statusFilterOptions = computed(() =>
   fillStatusOptions.map((s) => ({ value: s, label: t(`room.fillStatus.${s}`) })),

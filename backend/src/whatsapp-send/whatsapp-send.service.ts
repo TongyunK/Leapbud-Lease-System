@@ -15,7 +15,7 @@ import {
   parseSortDir,
   type PaginatedResult,
 } from '../common/pagination'
-import { stringFieldInOrEmpty } from '../common/column-filter'
+import { relatedStringInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
 import { auditActorLabel, auditUserSelect } from '../common/audit'
 import {
   pushImportIssue,
@@ -397,17 +397,33 @@ export class WhatsappSendService {
     const templateCodeClause = stringFieldInOrEmpty('templateCode', params.templateCodes)
     if (templateCodeClause) and.push(templateCodeClause as Prisma.WhatsappSendLogWhereInput)
 
-    const contractCodeClause = stringFieldInOrEmpty('contractCode', params.contractCodes)
+    const contractCodeClause = relatedStringInOrEmpty(
+      'contract',
+      'contractCode',
+      'contractId',
+      params.contractCodes,
+    )
     if (contractCodeClause) {
-      and.push({ contract: contractCodeClause } as Prisma.WhatsappSendLogWhereInput)
+      and.push(contractCodeClause as Prisma.WhatsappSendLogWhereInput)
     }
-    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes)
+    const invoiceCodeClause = relatedStringInOrEmpty(
+      'invoice',
+      'invoiceCode',
+      'invoiceId',
+      params.invoiceCodes,
+      { fieldNullable: true },
+    )
     if (invoiceCodeClause) {
-      and.push({ invoice: invoiceCodeClause } as Prisma.WhatsappSendLogWhereInput)
+      and.push(invoiceCodeClause as Prisma.WhatsappSendLogWhereInput)
     }
-    const receiptCodeClause = stringFieldInOrEmpty('receiptCode', params.receiptCodes)
+    const receiptCodeClause = relatedStringInOrEmpty(
+      'receipt',
+      'receiptCode',
+      'receiptId',
+      params.receiptCodes,
+    )
     if (receiptCodeClause) {
-      and.push({ receipt: receiptCodeClause } as Prisma.WhatsappSendLogWhereInput)
+      and.push(receiptCodeClause as Prisma.WhatsappSendLogWhereInput)
     }
 
     const createdRange = dateRangeFilter(params.createdAtFrom, params.createdAtTo, true)

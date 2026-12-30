@@ -159,7 +159,7 @@ function applyOccupantToForm(
 
 async function loadOptions() {
   const [buildingsRes, usersRes, sourcesRes] = await Promise.all([
-    fetchBuildings({ activeOnly: false }),
+    fetchBuildings({ activeOnly: true }),
     fetchUsers(),
     fetchCustomerSources({ activeOnly: true }),
   ])

@@ -39,7 +39,12 @@ import { rethrowDeleteConstraint } from '../common/delete-blocked'
 import { pushImportIssue, type ImportIssue } from '../common/import-result'
 import { actorLabelsOrEmpty } from '../common/audit'
 import { normalizeAutoRemark } from '../common/auto-remark'
-import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
+import {
+  numberFieldInOrEmpty,
+  relatedStringInOrEmpty,
+  splitEmptyFilter,
+  stringFieldInOrEmpty,
+} from '../common/column-filter'
 import { cashFlowCountsForReceipts } from '../common/cash-flow-entity-counts'
 import { repairReceivableRefundItemReceiptLinks } from './receivable-received.sync'
 import {
@@ -47,6 +52,63 @@ import {
   syncReceivableReceivedAmounts,
 } from './receivable-received.sync'
 import { WhatsappAutoNotifyService } from '../whatsapp-send/whatsapp-auto-notify.service'
+
+/** 收据列表展示的所属发票：分摊明细编号优先，否则表头发票编号 */
+function receiptInvoiceCodeWhere(raw?: string[] | null): Prisma.ReceiptWhereInput | null {
+  const { values, includeEmpty } = splitEmptyFilter(raw)
+  if (!values.length && !includeEmpty) return null
+  const or: Prisma.ReceiptWhereInput[] = []
+  if (values.length) {
+    const invoiceCodeClause =
+      values.length === 1 ? { invoiceCode: values[0] } : { invoiceCode: { in: values } }
+    or.push({ invoice: invoiceCodeClause })
+    or.push({ allocations: { some: { receivable: { invoice: invoiceCodeClause } } } })
+  }
+  if (includeEmpty) {
+    const nonemptyInvoice: Prisma.InvoiceWhereInput = {
+      AND: [{ invoiceCode: { not: null } }, { invoiceCode: { not: '' } }],
+    }
+    or.push({
+      AND: [
+        {
+          OR: [
+            { invoiceId: null },
+            { invoice: { invoiceCode: null } },
+            { invoice: { invoiceCode: '' } },
+          ],
+        },
+        { allocations: { none: { receivable: { invoice: nonemptyInvoice } } } },
+      ],
+    })
+  }
+  return or.length === 1 ? or[0]! : { OR: or }
+}
+
+/** 收据列表展示的所属应收：分摊明细编号优先，否则表头应收编号 */
+function receiptReceivableCodeWhere(raw?: string[] | null): Prisma.ReceiptWhereInput | null {
+  const { values, includeEmpty } = splitEmptyFilter(raw)
+  if (!values.length && !includeEmpty) return null
+  const or: Prisma.ReceiptWhereInput[] = []
+  if (values.length) {
+    const receivableCodeClause =
+      values.length === 1
+        ? { receivableCode: values[0] }
+        : { receivableCode: { in: values } }
+    or.push({ receivable: receivableCodeClause })
+    or.push({ allocations: { some: { receivable: receivableCodeClause } } })
+  }
+  if (includeEmpty) {
+    or.push({
+      AND: [
+        {
+          OR: [{ receivableId: null }, { receivable: { receivableCode: '' } }],
+        },
+        { allocations: { none: { receivable: { receivableCode: { not: '' } } } } },
+      ],
+    })
+  }
+  return or.length === 1 ? or[0]! : { OR: or }
+}
 
 /** 开单生成定金收据时所需的合约字段 */
 export type BookingDepositContractSource = {
@@ -382,30 +444,21 @@ export class ReceiptsService {
     const receiptCodeClause = stringFieldInOrEmpty('receiptCode', params.receiptCodes)
     if (receiptCodeClause) and.push(receiptCodeClause as Prisma.ReceiptWhereInput)
 
-    const contractCodeClause = stringFieldInOrEmpty('contractCode', params.contractCodes)
+    const contractCodeClause = relatedStringInOrEmpty(
+      'contract',
+      'contractCode',
+      'contractId',
+      params.contractCodes,
+    )
     if (contractCodeClause) {
-      and.push({ contract: contractCodeClause } as Prisma.ReceiptWhereInput)
+      and.push(contractCodeClause as Prisma.ReceiptWhereInput)
     }
 
-    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes)
-    if (invoiceCodeClause) {
-      and.push({
-        OR: [
-          { invoice: invoiceCodeClause },
-          { allocations: { some: { receivable: { invoice: invoiceCodeClause } } } },
-        ],
-      } as Prisma.ReceiptWhereInput)
-    }
+    const invoiceCodeWhere = receiptInvoiceCodeWhere(params.invoiceCodes)
+    if (invoiceCodeWhere) and.push(invoiceCodeWhere)
 
-    const receivableCodeClause = stringFieldInOrEmpty('receivableCode', params.receivableCodes)
-    if (receivableCodeClause) {
-      and.push({
-        OR: [
-          { receivable: receivableCodeClause },
-          { allocations: { some: { receivable: receivableCodeClause } } },
-        ],
-      } as Prisma.ReceiptWhereInput)
-    }
+    const receivableCodeWhere = receiptReceivableCodeWhere(params.receivableCodes)
+    if (receivableCodeWhere) and.push(receivableCodeWhere)
 
     const amountClause = numberFieldInOrEmpty('amount', params.amounts)
     if (amountClause) and.push(amountClause as Prisma.ReceiptWhereInput)

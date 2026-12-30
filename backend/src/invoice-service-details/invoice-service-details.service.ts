@@ -119,7 +119,9 @@ export class InvoiceServiceDetailsService {
 
     const and: Prisma.InvoiceServiceDetailWhereInput[] = [];
 
-    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes);
+    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes, {
+      nullable: true,
+    });
     if (invoiceCodeClause) {
       and.push({ invoice: invoiceCodeClause } as Prisma.InvoiceServiceDetailWhereInput);
     }

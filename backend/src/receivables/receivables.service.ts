@@ -43,7 +43,11 @@ import {
   type CollectionStatus,
 } from '../common/collection-status'
 import { actorLabelsOrEmpty } from '../common/audit'
-import { numberFieldInOrEmpty, stringFieldInOrEmpty } from '../common/column-filter'
+import {
+  numberFieldInOrEmpty,
+  relatedStringInOrEmpty,
+  stringFieldInOrEmpty,
+} from '../common/column-filter'
 import { syncReceivableReceivedAmount } from '../receipts/receivable-received.sync'
 import { normalizeAutoRemark } from '../common/auto-remark'
 
@@ -434,14 +438,21 @@ export class ReceivablesService {
     const validityClause = validityWhereClause(validityNorm)
     if (validityClause) and.push(validityClause)
 
-    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes)
+    const invoiceCodeClause = stringFieldInOrEmpty('invoiceCode', params.invoiceCodes, {
+      nullable: true,
+    })
     if (invoiceCodeClause) {
       and.push({ invoice: invoiceCodeClause } as Prisma.ReceivableWhereInput)
     }
 
-    const contractCodeClause = stringFieldInOrEmpty('contractCode', params.contractCodes)
+    const contractCodeClause = relatedStringInOrEmpty(
+      'contract',
+      'contractCode',
+      'contractId',
+      params.contractCodes,
+    )
     if (contractCodeClause) {
-      and.push({ contract: contractCodeClause } as Prisma.ReceivableWhereInput)
+      and.push(contractCodeClause as Prisma.ReceivableWhereInput)
     }
 
     const customerNameClause = stringFieldInOrEmpty('name', params.customerNames)

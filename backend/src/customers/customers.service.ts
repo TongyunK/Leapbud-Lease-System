@@ -29,7 +29,11 @@ import {
   parsePageSize,
   parseSortDir,
 } from '../common/pagination';
-import { splitEmptyFilter, stringFieldInOrEmpty } from '../common/column-filter';
+import {
+  relatedStringInOrEmpty,
+  splitEmptyFilter,
+  stringFieldInOrEmpty,
+} from '../common/column-filter';
 import { runBatchRemove } from '../common/batch-delete';
 import {
   blockedDeleteMessage,
@@ -383,9 +387,14 @@ export class CustomersService {
     const nameClause = stringFieldInOrEmpty('name', params.names);
     if (nameClause) and.push(nameClause as Prisma.CustomerWhereInput);
 
-    const primaryContactClause = stringFieldInOrEmpty('name', params.primaryContacts);
+    const primaryContactClause = relatedStringInOrEmpty(
+      'primaryOccupant',
+      'name',
+      'primaryOccupantId',
+      params.primaryContacts,
+    );
     if (primaryContactClause) {
-      and.push({ primaryOccupant: primaryContactClause } as Prisma.CustomerWhereInput);
+      and.push(primaryContactClause as Prisma.CustomerWhereInput);
     }
 
     const keyword = params.keyword?.trim();

@@ -422,6 +422,7 @@ const buildingFilterOptions = computed(() => {
   const seen = new Set<string>()
   const opts: { value: string; label: string }[] = []
   for (const b of buildings.value) {
+    if (!b.active) continue
     const name = b.name?.trim()
     if (!name || seen.has(name)) continue
     seen.add(name)
@@ -491,6 +492,13 @@ const emptyOccupantForm = () => ({
 
 const form = reactive(emptyForm())
 const occupantForm = reactive(emptyOccupantForm())
+
+/** 表单只列启用大厦；编辑时若当前客户挂在未启用大厦，仍保留该项以便回填 */
+const formBuildingOptions = computed(() => {
+  const currentId = form.buildingId.trim()
+  return buildings.value.filter((b) => b.active || (currentId && b.id === currentId))
+})
+const batchBuildingOptions = computed(() => buildings.value.filter((b) => b.active))
 
 /** 启用选项 + 当前已选遗留值（停用或历史自由文本仍可回显） */
 const sourceSelectOptions = computed(() => {
@@ -1440,7 +1448,7 @@ async function onImportFile(ev: Event) {
           <el-table-column
             v-if="!buildingScope.selectedId"
             prop="buildingName"
-            :min-width="colW(t('customer.fields.buildingName'), { interactive: true, contentMin: 140 })"
+            :min-width="colW(t('customer.fields.buildingName'), { interactive: true, contentMin: 180 })"
             show-overflow-tooltip
           >
             <template #header>
@@ -1908,11 +1916,12 @@ async function onImportFile(ev: Event) {
                   :placeholder="t('customer.fields.buildingName')"
                 >
                   <el-option
-                    v-for="b in buildings"
+                    v-for="b in formBuildingOptions"
                     :key="b.id"
                     :label="b.name"
                     :value="b.id"
                     :title="b.name"
+                    :disabled="!b.active && b.id !== form.buildingId"
                   >
                     <span class="select-option-ellipsis" :title="b.name">{{ b.name }}</span>
                   </el-option>
@@ -2233,7 +2242,7 @@ async function onImportFile(ev: Event) {
             style="width: 100%"
             :disabled="!batchEditEnable.buildingId"
           >
-            <el-option v-for="b in buildings" :key="b.id" :label="b.name" :value="b.id" />
+            <el-option v-for="b in batchBuildingOptions" :key="b.id" :label="b.name" :value="b.id" />
           </el-select>
         </div>
         <div class="batch-edit-row">
