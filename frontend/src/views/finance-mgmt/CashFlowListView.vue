@@ -43,6 +43,7 @@ import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from 
 import { useBatchProgress } from '@/composables/useBatchProgress'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import {
   cashFlowIoTemplateExampleRow,
@@ -582,12 +583,13 @@ async function onImportFile(ev: Event) {
         if (data.skipped) bumpImport('skipped', data.skipped)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               來源單據: it.sourceRef || '',
               流水編號: it.flowCode || '',
@@ -599,8 +601,8 @@ async function onImportFile(ev: Event) {
 
     await reloadListAndCounts()
     finishImport()
-  } catch {
-    failImport(t('cashFlow.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('cashFlow.importFailed')))
   }
 }
 

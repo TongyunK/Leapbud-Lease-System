@@ -100,7 +100,7 @@ export function useImportProgress() {
     if (opts?.stats) resetStats(opts.stats)
     if (opts?.statKeys?.length) state.resultStatKeys = [...opts.statKeys]
     state.resultTone = opts?.tone ?? inferTone(state.stats)
-    state.resultMessage = opts?.message ?? ''
+    state.resultMessage = opts?.message ?? summarizeIssueReasons(state.issues)
     state.statusKey = 'finishing'
     if (state.total > 0) state.current = state.total
     state.phase = 'result'
@@ -134,6 +134,20 @@ export function useImportProgress() {
     fail,
     close,
   }
+}
+
+function summarizeIssueReasons(issues: ImportIssue[]): string {
+  const failed = issues.filter((it) => it.status === 'failed' && it.reason.trim())
+  if (!failed.length) return ''
+  const counts = new Map<string, number>()
+  for (const it of failed) {
+    const reason = it.reason.trim()
+    counts.set(reason, (counts.get(reason) || 0) + 1)
+  }
+  return [...counts.entries()]
+    .slice(0, 6)
+    .map(([reason, n]) => (n > 1 ? `${reason}（${n}）` : reason))
+    .join('\n')
 }
 
 function inferTone(stats: Record<ImportStatKey, number>): ImportResultTone {

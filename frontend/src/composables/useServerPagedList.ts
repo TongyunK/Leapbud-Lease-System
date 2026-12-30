@@ -33,7 +33,8 @@ export function useServerPagedList<T, Q extends { page?: number; pageSize?: numb
   fetchPage: FetchPage<T, Q>
   initialPageSize?: number
 }) {
-  const loading = ref(false)
+  /** 首屏先出加载态，避免空表 No Data 闪一下再出数据 */
+  const loading = ref(true)
   const exporting = ref(false)
   const list = ref<T[]>([]) as Ref<T[]>
   const total = ref(0)

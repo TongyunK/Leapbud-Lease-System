@@ -66,6 +66,7 @@ export default {
       },
     },
     loading: 'Loading…',
+    menuAccessDenied: 'You do not have permission to open this page',
     perPage: '{n}/page',
     prevPage: 'Previous page',
     nextPage: 'Next page',
@@ -140,6 +141,8 @@ export default {
       issueReason: 'Reason',
       parseSkipped: 'Unparseable or missing required fields',
       batchRequestFailed: 'Batch request failed',
+      issueListTitle: 'Unsuccessful reasons',
+      issueMore: '{n} more rows are in the downloadable detail file',
       stats: {
         created: 'Created',
         updated: 'Updated',
@@ -237,6 +240,7 @@ export default {
       send: 'Send',
       changePaymentCycle: 'Change payment cycle',
       copy: 'Copy',
+      cascadeDelete: 'Batch delete contracts',
     },
     /** Per-module action label overrides (codes stay update/delete/batchDelete; hard delete = purge) */
     actionsByModule: {
@@ -269,6 +273,7 @@ export default {
       contracts: {
         changePaymentCycle: 'Change payment cycle',
         copy: 'Copy',
+        cascadeDelete: 'Batch delete with related',
       },
       users: {
         unlock: 'Unlock login',
@@ -389,9 +394,9 @@ export default {
   login: {
     title: 'Sign in',
     subtitle: 'Rooms · Meeting rooms · Offices',
-    welcomeHint: 'Sign in with phone number or system account',
-    account: 'Phone / Account',
-    accountPlaceholder: 'Enter phone number or account',
+    welcomeHint: 'Sign in with your system account',
+    account: 'Account',
+    accountPlaceholder: 'Enter your login account',
     password: 'Password',
     passwordPlaceholder: 'Enter password',
     captcha: 'Captcha',
@@ -409,7 +414,7 @@ export default {
     forgotPassword: 'Forgot password?',
     register: 'Create account',
     emptyRequired: 'Please enter account / password',
-    invalidAccount: 'Invalid account (phone or letter-started account)',
+    invalidAccount: 'Invalid account (letter-started account)',
     loginFailed: 'Incorrect account or password',
     loginFailedWithCount: 'Incorrect account or password ({n}/{max} consecutive failures)',
     locked: 'Account locked. Try again in {n} minutes',
@@ -800,7 +805,7 @@ export default {
       openContractHint: 'Click to view contract details',
       shortHint: 'Active short-term invoice today',
     },
-    createContractOnlyIdle: 'Only idle rooms can start a new contract',
+    createContractOnlyIdle: 'Only idle rooms, or split rooms with a free part, can start a new contract',
     leaseCapabilityHint:
       'Whole-only has no parts. Flexible and split-only both need part count (A/B/C…). Split-only cannot be leased as a whole unit.',
     batchEdit: {
@@ -1705,6 +1710,10 @@ export default {
     importFailed: 'Failed to read the import file',
     importDone:
       'Import finished: {created} created, {updated} updated, {skipped} skipped, {failed} failed',
+    importAccountManagerMissing: 'Account manager is required',
+    importAccountManagerNotFound: 'Account manager "{name}" was not found',
+    importBuildingMissing: 'Building is required',
+    importBuildingNotFound: 'Building "{name}" was not found',
     codeRequired: 'Customer code is required',
     codeAutoHint: 'Loading preview…',
     codePreviewHint: 'Preview code (finalized on save)',
@@ -2018,6 +2027,12 @@ export default {
     relatedDepositRefundsWithContract: 'Related deposit refunds · {contract}',
     create: 'Add contract',
     copy: 'Copy contract',
+    cascadeDelete: 'Batch delete contracts',
+    cascadeDeleteHint:
+      'Select contracts to delete, including related invoices, receivables, receipts, settlements, refunds and cash flows',
+    cascadeDeleteNeedSelect: 'Please select the contracts to delete',
+    cascadeDeleteConfirm:
+      'Delete the {n} selected contracts? Related invoices, receivables, receipts, settlements, refunds and cash flows will also be removed. This cannot be undone.',
     copyTitle: 'Copy contract (create)',
     copyHint:
       'Select exactly one contract, then click Copy. Pick a new room and customer. Rent, periods, loaned items, signing attachment and deposit voucher are copied from the source.',

@@ -64,6 +64,7 @@ import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from 
 import { useBatchProgress } from '@/composables/useBatchProgress'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import {
   refundOrderIoTemplateExampleRow,
@@ -691,12 +692,13 @@ async function onImportFile(ev: Event) {
         if (data.skipped) bumpImport('skipped', data.skipped)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               結算編號: it.settlementCode || '',
               退款編號: it.refundCode || '',
@@ -708,8 +710,8 @@ async function onImportFile(ev: Event) {
 
     await loadList()
     finishImport()
-  } catch {
-    failImport(t('refundOrder.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('refundOrder.importFailed')))
   }
 }
 

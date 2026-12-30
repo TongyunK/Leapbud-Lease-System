@@ -63,6 +63,7 @@ import {
 } from '@/utils/depositRefundExport'
 import type { DepositRefundImportPayload } from '@/utils/depositRefundExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
@@ -862,12 +863,13 @@ async function onImportFile(ev: Event) {
         if (data.skipped) bumpImport('skipped', data.skipped)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               合約編號: it.contractCode || '',
               退還編號: it.refundCode || '',
@@ -879,8 +881,8 @@ async function onImportFile(ev: Event) {
 
     await loadList()
     finishImport()
-  } catch {
-    failImport(t('depositRefund.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('depositRefund.importFailed')))
   }
 }
 </script>

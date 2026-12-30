@@ -56,6 +56,7 @@ import {
   type RentCollectionStatus,
 } from '../common/rent-collection';
 import { runBatchRemove } from '../common/batch-delete';
+import { purgeContractRelatedData } from './contract-cascade-delete';
 import { pushImportIssue, type ImportIssue } from '../common/import-result';
 import {
   OCCUPYING_CONTRACT_STATUSES,
@@ -2250,6 +2251,63 @@ export class ContractsService {
 
   async removeMany(ids: string[]) {
     return runBatchRemove(ids, (id) => this.remove(id));
+  }
+
+  /**
+   * SuperAdmin 级联删除：合约及其发票、应收、收据、结算、退款、流水等一并清除。
+   * 普通删除仍走 remove()，有关联时阻断。
+   */
+  async cascadeRemove(id: string) {
+    const existing = await this.prisma.contract.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        contractCode: true,
+        requirementId: true,
+        customerId: true,
+        roomId: true,
+      },
+    });
+    if (!existing) throw new NotFoundException(`Contract ${id} not found`);
+    await this.access.assertContractId(existing.id);
+    try {
+      await this.prisma.$transaction(
+        async (tx) => {
+          await purgeContractRelatedData(tx, id);
+          await tx.contract.delete({ where: { id } });
+          await this.syncRoomFromContract(
+            tx,
+            existing.roomId,
+            existing.contractCode,
+            '',
+            null,
+          );
+          await this.customerRequirements.recomputeStatusFromContracts(
+            existing.requirementId,
+            null,
+            tx,
+          );
+          await recomputeCustomerStatusFromLatestContract(
+            tx,
+            existing.customerId,
+            null,
+          );
+        },
+        { timeout: 60_000, maxWait: 10_000 },
+      );
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2003') {
+        throw new ConflictException(
+          `合約「${existing.contractCode}」關聯資料未能全部清除，刪除失敗`,
+        );
+      }
+      throw e;
+    }
+    return { success: true };
+  }
+
+  async cascadeRemoveMany(ids: string[]) {
+    return runBatchRemove(ids, (id) => this.cascadeRemove(id));
   }
 
   /** 批量修改合约字段（仅 SuperAdmin 入口调用；仅提交字段会更新） */

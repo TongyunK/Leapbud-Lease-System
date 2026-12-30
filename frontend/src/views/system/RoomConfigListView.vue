@@ -36,6 +36,7 @@ const { actionColW } = useActionColWidth()
 const listActionColWidth = computed(() =>
   actionColW([perms.update && t('common.edit'), perms.delete && t('common.delete')]),
 )
+const showActionCol = computed(() => perms.canEditOrDelete)
 const { colW, datetimeColWidth, auditUserColWidth, tableLayoutKey } = useTableColWidth()
 
 const activeTab = ref<RoomConfigType>('size')
@@ -356,7 +357,7 @@ async function toggleActive(row: RoomConfigOption) {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${listActionColWidth}`"
+          :key="`${tableLayoutKey}-${listActionColWidth}-${showActionCol}`"
           :data="paged"
           row-key="id"
           height="100%"
@@ -556,6 +557,7 @@ async function toggleActive(row: RoomConfigOption) {
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="listActionColWidth"
             fixed="right"

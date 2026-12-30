@@ -1290,6 +1290,16 @@ button {
   background-color: rgba(247, 250, 248, 0.78);
   /* 对齐 EP 默认量级，避免被 sticky 操作列盖住 */
   z-index: 2000;
+  /* 首屏不要淡入，否则会先露出空表 No Data 再盖上遮罩 */
+  opacity: 1;
+  transition: none;
+}
+
+/* 加载中隐藏空表提示，避免「闪一下 No Data 再出数据」 */
+.table-card.el-loading-parent--relative .el-table__empty-block,
+.table-scroll.el-loading-parent--relative .el-table__empty-block,
+.data-cards.el-loading-parent--relative .el-table__empty-block {
+  visibility: hidden;
 }
 
 .table-card > .el-loading-mask .el-loading-spinner,

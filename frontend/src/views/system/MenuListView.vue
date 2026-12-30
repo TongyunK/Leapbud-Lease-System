@@ -23,6 +23,7 @@ const menuActionWidth = computed(() => {
   void locale.value
   return measureActionColWidth([t('common.edit')])
 })
+const showActionCol = computed(() => perms.update)
 
 const loading = ref(false)
 const saving = ref(false)
@@ -120,6 +121,10 @@ function findNode(nodes: MenuRecord[], id: string): MenuRecord | null {
 }
 
 function onMenuDragStart(row: MenuRecord, e: DragEvent) {
+  if (!perms.update) {
+    e.preventDefault()
+    return
+  }
   dragMenuId.value = row.id
   e.dataTransfer?.setData('text/plain', row.id)
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
@@ -146,7 +151,7 @@ async function onMenuDrop(target: MenuRecord, e: DragEvent) {
   const fromId = dragMenuId.value || e.dataTransfer?.getData('text/plain')
   dragMenuId.value = null
   dragOverMenuId.value = null
-  if (!fromId || fromId === target.id || reordering.value) return
+  if (!perms.update || !fromId || fromId === target.id || reordering.value) return
 
   const source = findNode(matrixMenus.value, fromId)
   if (!source) return
@@ -228,7 +233,7 @@ function isIndeterminate(roleId: string, row: MenuRecord) {
 }
 
 function toggleCell(roleId: string, row: MenuRecord, checked: boolean) {
-  if (!row.active) return
+  if (!perms.update || !row.active) return
   const set = new Set(matrixChecked.value[roleId] || [])
   for (const id of collectChildIds(row)) {
     if (checked) set.add(id)
@@ -300,6 +305,7 @@ async function saveForm() {
 }
 
 async function toggleActive(row: MenuRecord) {
+  if (!perms.update) return
   try {
     await updateMenuApi(row.id, { active: !row.active })
     await loadMatrix()
@@ -357,7 +363,8 @@ async function toggleActive(row: MenuRecord) {
                 <button
                   type="button"
                   class="menu-row__handle"
-                  draggable="true"
+                  :draggable="perms.update"
+                  :disabled="!perms.update"
                   :title="t('sysMenu.dragReorder')"
                   aria-label="drag"
                   @dragstart="onMenuDragStart(row, $event)"
@@ -389,7 +396,7 @@ async function toggleActive(row: MenuRecord) {
                 :class="{ 'menu-matrix-check--off': !row.active }"
                 :model-value="isChecked(role.id, row.id)"
                 :indeterminate="isIndeterminate(role.id, row)"
-                :disabled="!row.active"
+                :disabled="!row.active || !perms.update"
                 @change="(v: boolean | string | number) => toggleCell(role.id, row, Boolean(v))"
               />
             </template>
@@ -404,10 +411,15 @@ async function toggleActive(row: MenuRecord) {
             label-class-name="col-switch"
           >
             <template #default="{ row }">
-              <el-switch :model-value="row.active" @change="() => toggleActive(row)" />
+              <el-switch
+                :model-value="row.active"
+                :disabled="!perms.update"
+                @change="() => toggleActive(row)"
+              />
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="menuActionWidth"
             fixed="right"

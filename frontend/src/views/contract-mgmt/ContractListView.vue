@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx'
 import {
   createContractApi,
   batchDeleteContractsApi,
+  batchCascadeDeleteContractsApi,
   batchUpdateContractsApi,
   deleteContractApi,
   fetchContract,
@@ -151,6 +152,7 @@ import {
   rowToContractIoPayload,
 } from '@/utils/contractExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
@@ -219,6 +221,7 @@ const perms = useResourcePermissions('contracts')
 const roomPerms = useResourcePermissions('rooms')
 const customerPerms = useResourcePermissions('customers')
 const receiptPerms = useResourcePermissions('receipts')
+const settlementPerms = useResourcePermissions('contractSettlements')
 const refundOrderPerms = useResourcePermissions('refundOrders')
 const { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, tableLayoutKey } =
   useTableColWidth()
@@ -230,6 +233,13 @@ const receivePayZIndex = ref<number | undefined>(undefined)
 const endDetailRefreshKey = ref(0)
 
 function onReceivePayment(row: ContractRecord, opts?: { zIndex?: number }) {
+  if (!receiptPerms.create) {
+    void ElMessageBox.alert(t('receivable.receivePaymentNoPerm'), t('contract.receivePayment'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+    })
+    return
+  }
   receivePayContract.value = row
   if (opts?.zIndex != null) {
     raiseFloor(opts.zIndex)
@@ -266,6 +276,7 @@ const settlementRefundRecord = ref<ContractSettlementRecord | null>(null)
 const settlementRefundZIndex = ref<number | undefined>(undefined)
 
 function canTerminateContract(row: ContractRecord) {
+  if (!settlementPerms.create) return false
   const st = (row.status || '').trim()
   return st === '租賃中' || st === '退租中'
 }
@@ -340,7 +351,7 @@ function endActionDisabledHint(row: ContractRecord | null | undefined) {
 }
 
 function onTerminateLease(row: ContractRecord) {
-  if (!canTerminateContract(row)) return
+  if (!settlementPerms.create || !canTerminateContract(row)) return
   terminateContract.value = row
   terminateZIndex.value = allocZ(
     contractMoreVisible.value ? FEATURE_DIALOG_ABOVE_MORE_Z : undefined,
@@ -1648,15 +1659,10 @@ async function submitTopUpBookingDeposit() {
 const contractActionColWidth = computed(() => {
   void locale.value
   // 按实际主列按钮测宽，勿再 Math.max(three)：否则会多出右侧空白
-  const labels = perms.update
-    ? [
-        ACTION_COL_ICON,
-        t('common.edit'),
-        t('contract.receivePayment'),
-        t('contract.printAgreement'),
-        '…',
-      ]
-    : [ACTION_COL_ICON, t('contract.receivePayment'), t('contract.printAgreement'), '…']
+  const labels = [ACTION_COL_ICON]
+  if (perms.update) labels.push(t('common.edit'))
+  if (receiptPerms.create) labels.push(t('contract.receivePayment'))
+  labels.push(t('contract.printAgreement'), '…')
   return measureActionColWidth(labels)
 })
 
@@ -1759,6 +1765,55 @@ async function onSelectAll() {
     await selectRows(rows)
   } finally {
     selectAllLoading.value = false
+  }
+}
+
+async function onCascadeBatchDelete() {
+  if (!perms.cascadeDelete) return
+  if (!selectedIds.value.length) {
+    await ElMessageBox.alert(t('contract.cascadeDeleteNeedSelect'), t('common.tip'), {
+      type: 'warning',
+    })
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      t('contract.cascadeDeleteConfirm', { n: selectedIds.value.length }),
+      t('common.deleteTitle'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  const ids = [...selectedIds.value]
+  const deleteRows = [...selectedRows.value]
+  batchFailures.value = []
+  batchDeleting.value = true
+  beginBatch(ids.length)
+  try {
+    const { ok, fail, failures } = await runServerBatchDelete(
+      ids,
+      (chunk) => batchCascadeDeleteContractsApi(chunk),
+      setBatchProgress,
+    )
+    batchFailures.value = mapBatchDeleteFailures(
+      failures,
+      deleteRows,
+      t('common.batchDeleteFailed'),
+    )
+    finishBatch(ok, fail)
+    clearSelection()
+    await loadHeadChipCounts()
+    await loadList()
+  } catch {
+    batchFailures.value = mapBatchDeleteFailures(
+      ids.map((id) => ({ id, message: t('common.batchDeleteFailed') })),
+      deleteRows,
+      t('common.batchDeleteFailed'),
+    )
+    finishBatch(0, ids.length)
+  } finally {
+    batchDeleting.value = false
   }
 }
 
@@ -3309,12 +3364,13 @@ async function onImportFile(ev: Event) {
         if (data.unlinked) bumpImport('unlinked', data.unlinked)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               合約編號: it.contractCode || '',
               房間編號: it.roomCode || '',
@@ -3329,8 +3385,8 @@ async function onImportFile(ev: Event) {
     await loadHeadChipCounts()
     await loadList()
     finishImport()
-  } catch {
-    failImport(t('contract.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('contract.importFailed')))
   }
 }
 
@@ -3482,6 +3538,7 @@ function openCreate(prefill?: ContractCreatePrefill | null) {
         monthlyRent: p.monthlyRent ?? null,
         leaseCapability: p.leaseCapability || 'flexible',
         splitLabels: p.splitLabels || [],
+        occupancy: p.occupancy,
       } as RoomRecord,
     ]
   }
@@ -3506,6 +3563,15 @@ function openCreate(prefill?: ContractCreatePrefill | null) {
   if (form.roomId) onRoomSelectChange(form.roomId)
   void (async () => {
     try {
+      if (form.roomId) {
+        try {
+          const { data } = await fetchRoom(form.roomId)
+          roomSelectOptions.value = [data]
+          onRoomSelectChange(form.roomId)
+        } catch {
+          /* keep seed */
+        }
+      }
       if (form.customerId) await loadRequirementsForCustomer(form.customerId)
       // watch flush 可能仍晚于本段；再写回一次确保预填需求留在选中态
       if (prefillRequirementId) {
@@ -4920,6 +4986,19 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
         </div>
       </BuildingChipsRail>
       <button
+        v-if="perms.cascadeDelete"
+        v-admin-glow="perms.codes.cascadeDelete"
+        type="button"
+        class="action-pill action-pill--danger contract-head-cascade-delete"
+        :disabled="selectedCount < 1 || batchDeleting || selectAllLoading"
+        :title="
+          selectedCount < 1 ? t('contract.cascadeDeleteNeedSelect') : t('contract.cascadeDeleteHint')
+        "
+        @click="onCascadeBatchDelete"
+      >
+        {{ t('contract.cascadeDelete') }}
+      </button>
+      <button
         v-if="perms.copy"
         v-admin-glow="perms.codes.copy"
         type="button"
@@ -5618,6 +5697,8 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
                   {{ t('common.edit') }}
                 </button>
                 <button
+                  v-if="receiptPerms.create"
+                  v-admin-glow="receiptPerms.codes.create"
                   type="button"
                   class="action-pill action-pill--accent"
                   @click="onReceivePayment(row as ContractRecord)"
@@ -7739,11 +7820,13 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
   width: min(280px, 42vw);
 }
 
+.contract-head-cascade-delete,
 .contract-head-copy {
   flex: 0 0 auto;
   align-self: center;
 }
 
+.contract-head-cascade-delete:disabled,
 .contract-head-copy:disabled {
   opacity: 0.45;
   cursor: not-allowed;

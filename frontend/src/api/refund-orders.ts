@@ -118,7 +118,7 @@ export type RefundOrderImportBatchResult = {
 }
 
 export function importRefundOrdersApi(items: RefundOrderImportItem[]) {
-  return request.post<RefundOrderImportBatchResult>('/refund-orders/import', { items })
+  return request.post<RefundOrderImportBatchResult>('/refund-orders/import', { items }, { silentError: true })
 }
 
 /** 打款（全额或部分）：写一条资金流水 */

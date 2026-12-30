@@ -178,7 +178,7 @@ export function batchUpdateRoomsApi(payload: RoomBatchUpdatePayload) {
 }
 
 export function importRoomsApi(items: RoomWritePayload[]) {
-  return request.post<ImportBatchResult>('/rooms/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/rooms/import', { items }, { silentError: true }).then((res) => {
     invalidateAllPrintPdfCaches()
     return res
   })

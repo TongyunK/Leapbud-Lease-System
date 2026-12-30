@@ -116,7 +116,7 @@ export function batchDeleteContractPeriodsApi(ids: string[]) {
 }
 
 export function importContractPeriodsApi(items: ContractPeriodWritePayload[]) {
-  return request.post<ImportBatchResult>('/contract-periods/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/contract-periods/import', { items }, { silentError: true }).then((res) => {
     invalidateAgreementPdfCache()
     return res
   })

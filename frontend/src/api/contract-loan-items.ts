@@ -85,5 +85,5 @@ export function batchDeleteContractLoanItemsApi(ids: string[]) {
 }
 
 export function importContractLoanItemsApi(items: ContractLoanItemImportPayload[]) {
-  return request.post<ImportBatchResult>('/contract-loan-items/import', { items })
+  return request.post<ImportBatchResult>('/contract-loan-items/import', { items }, { silentError: true })
 }

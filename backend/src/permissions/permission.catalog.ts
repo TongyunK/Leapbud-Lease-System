@@ -20,7 +20,9 @@ export type PermissionAction =
   /** 合约「變更繳費周期」 */
   | 'changePaymentCycle'
   /** 合约「複製合約」 */
-  | 'copy';
+  | 'copy'
+  /** 合约「批量刪除合約」（级联删除关联财务资料） */
+  | 'cascadeDelete';
 
 export type PermissionModuleDef = {
   module: string;
@@ -87,6 +89,7 @@ const ACTION_LABEL: Record<PermissionAction, string> = {
   send: '發送',
   changePaymentCycle: '變更繳費周期',
   copy: '複製',
+  cascadeDelete: '批量刪除合約',
 };
 
 /** 个别模块动作文案（权限码不变；客户需求：跟进/取消；物理删除用 purge） */
@@ -120,6 +123,7 @@ const ACTION_LABEL_BY_MODULE: Partial<Record<string, Partial<Record<PermissionAc
   contracts: {
     changePaymentCycle: '變更繳費周期',
     copy: '複製',
+    cascadeDelete: '批量刪除（含關聯）',
   },
 };
 
@@ -138,7 +142,7 @@ const EXTRA_MODULE_ACTIONS: Partial<Record<string, PermissionAction[]>> = {
   users: ['unlock'],
   buildings: ['otherSettings'],
   invoices: ['whatsappTest', 'send'],
-  contracts: ['changePaymentCycle', 'copy'],
+  contracts: ['changePaymentCycle', 'copy', 'cascadeDelete'],
 };
 
 function actionLabel(module: string, action: PermissionAction): string {

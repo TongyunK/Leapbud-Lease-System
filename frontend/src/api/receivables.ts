@@ -159,5 +159,5 @@ export function batchUpdateReceivablesApi(payload: ReceivableBatchUpdatePayload)
 }
 
 export function importReceivablesApi(items: ReceivableImportPayload[]) {
-  return request.post<ImportBatchResult>('/receivables/import', { items })
+  return request.post<ImportBatchResult>('/receivables/import', { items }, { silentError: true })
 }

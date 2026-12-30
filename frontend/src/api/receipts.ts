@@ -187,7 +187,7 @@ export function batchUpdateReceiptsApi(payload: ReceiptBatchUpdatePayload) {
 }
 
 export function importReceiptsApi(items: ReceiptImportPayload[]) {
-  return request.post<ImportBatchResult>('/receipts/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/receipts/import', { items }, { silentError: true }).then((res) => {
     invalidateReceiptPdfCache()
     invalidateInvoicePdfCache()
     return res

@@ -115,7 +115,7 @@ export function batchUpdateOccupantsApi(payload: OccupantBatchUpdatePayload) {
 }
 
 export function importOccupantsApi(items: OccupantWritePayload[]) {
-  return request.post<ImportBatchResult>('/occupants/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/occupants/import', { items }, { silentError: true }).then((res) => {
     invalidateAgreementPdfCache()
     return res
   })

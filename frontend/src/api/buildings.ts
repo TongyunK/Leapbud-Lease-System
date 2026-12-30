@@ -157,7 +157,7 @@ export function batchUpdateBuildingsApi(payload: BuildingBatchUpdatePayload) {
 }
 
 export function importBuildingsApi(items: BuildingWritePayload[]) {
-  return request.post<ImportBatchResult>('/buildings/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/buildings/import', { items }, { silentError: true }).then((res) => {
     invalidateAllPrintPdfCaches()
     return res
   })

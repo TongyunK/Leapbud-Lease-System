@@ -124,5 +124,5 @@ export type CashFlowImportBatchResult = {
 }
 
 export function importCashFlowsApi(items: CashFlowImportItem[]) {
-  return request.post<CashFlowImportBatchResult>('/cash-flows/import', { items })
+  return request.post<CashFlowImportBatchResult>('/cash-flows/import', { items }, { silentError: true })
 }

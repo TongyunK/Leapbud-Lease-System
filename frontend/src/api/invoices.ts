@@ -291,7 +291,7 @@ export function batchUpdateInvoicesApi(payload: InvoiceBatchUpdatePayload) {
 }
 
 export function importInvoicesApi(items: InvoiceImportPayload[]) {
-  return request.post<ImportBatchResult>('/invoices/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/invoices/import', { items }, { silentError: true }).then((res) => {
     invalidateInvoicePdfCache()
     return res
   })

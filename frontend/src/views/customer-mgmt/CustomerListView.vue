@@ -83,6 +83,7 @@ import type { BuildingRecord } from '@/types/building'
 import type { UserRecord } from '@/types/user'
 import type { CustomerSourceOption } from '@/types/customer-source'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
@@ -1089,6 +1090,9 @@ async function onImportFile(ev: Event) {
   })
   try {
     setImportPreparing()
+    if (!users.value.length || !buildings.value.length) {
+      await loadOptions()
+    }
     const buf = await file.arrayBuffer()
     const wb = XLSX.read(buf, { type: 'array' })
     const sheet = wb.Sheets[wb.SheetNames[0]]
@@ -1120,11 +1124,47 @@ async function onImportFile(ev: Event) {
         ])
         continue
       }
+      const accountManagerId = resolveAccountManagerId(parsed.accountManagerLabel)
+      const buildingId = resolveBuildingId(parsed.buildingName)
+      if (!accountManagerId) {
+        bumpImport('failed')
+        appendImportIssues([
+          {
+            status: 'failed',
+            reason: parsed.accountManagerLabel
+              ? t('customer.importAccountManagerNotFound', { name: parsed.accountManagerLabel })
+              : t('customer.importAccountManagerMissing'),
+            keys: {
+              客戶編號: parsed.customerCode || '',
+              客戶名稱: parsed.name || '',
+              客戶經理: parsed.accountManagerLabel || '',
+            },
+          },
+        ])
+        continue
+      }
+      if (!buildingId) {
+        bumpImport('failed')
+        appendImportIssues([
+          {
+            status: 'failed',
+            reason: parsed.buildingName
+              ? t('customer.importBuildingNotFound', { name: parsed.buildingName })
+              : t('customer.importBuildingMissing'),
+            keys: {
+              客戶編號: parsed.customerCode || '',
+              客戶名稱: parsed.name || '',
+              所屬大廈: parsed.buildingName || '',
+            },
+          },
+        ])
+        continue
+      }
       payloads.push({
         customerCode: parsed.customerCode || undefined,
         name: parsed.name,
         status: parsed.status,
-        accountManagerId: resolveAccountManagerId(parsed.accountManagerLabel),
+        accountManagerId,
         companyNameZh: parsed.companyNameZh,
         companyNameEn: parsed.companyNameEn,
         businessRegNo: parsed.businessRegNo,
@@ -1132,7 +1172,7 @@ async function onImportFile(ev: Event) {
         businessRegCopy: parsed.businessRegCopy,
         remark: parsed.remark,
         source: parsed.source,
-        buildingId: resolveBuildingId(parsed.buildingName),
+        buildingId,
         ...(parsed.occupant ? { occupant: parsed.occupant } : {}),
       })
     }
@@ -1149,12 +1189,13 @@ async function onImportFile(ev: Event) {
         if (data.skipped) bumpImport('skipped', data.skipped)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               客戶編號: it.customerCode || '',
               客戶名稱: it.name || '',
@@ -1168,8 +1209,8 @@ async function onImportFile(ev: Event) {
     void loadNameContactFilterOptions()
     resetPage()
     finishImport()
-  } catch {
-    failImport(t('customer.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('customer.importFailed')))
   }
 }
 </script>

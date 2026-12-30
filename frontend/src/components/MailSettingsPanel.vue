@@ -49,6 +49,7 @@ const mailTemplateActionColW = computed(() =>
     perms.update && t('common.delete'),
   ]),
 )
+const showActionCol = computed(() => perms.update)
 
 const activeTab = ref<MailTab>('smtp')
 const keyword = ref('')
@@ -589,6 +590,7 @@ onMounted(async () => {
                 </el-table-column>
 
                 <el-table-column
+                  v-if="showActionCol"
                   :label="t('common.actions')"
                   :width="mailTemplateActionColW"
                   fixed="right"

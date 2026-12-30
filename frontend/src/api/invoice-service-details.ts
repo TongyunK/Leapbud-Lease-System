@@ -99,7 +99,7 @@ export function batchDeleteInvoiceServiceDetailsApi(ids: string[]) {
 
 export function importInvoiceServiceDetailsApi(items: InvoiceServiceDetailImportPayload[]) {
   return request
-    .post<ImportBatchResult>('/invoice-service-details/import', { items })
+    .post<ImportBatchResult>('/invoice-service-details/import', { items }, { silentError: true })
     .then((res) => {
       invalidateInvoicePdfCache()
       return res

@@ -223,6 +223,7 @@ watch(
   () => userStore.isLoggedIn,
   (ok) => {
     if (ok) {
+      void userStore.loadPermissions()
       void navStore.loadNav()
       void buildingScope.load()
       syncMenuRoleAccess()
@@ -234,6 +235,12 @@ watch(
   },
 )
 
+function refreshSessionPermissions() {
+  if (!userStore.isLoggedIn) return
+  if (document.visibilityState && document.visibilityState !== 'visible') return
+  void userStore.loadPermissions()
+}
+
 watch(
   () => userStore.isSuperAdmin,
   () => {
@@ -243,10 +250,13 @@ watch(
 
 onMounted(() => {
   if (userStore.isLoggedIn) {
+    void userStore.loadPermissions()
     void navStore.loadNav()
     void buildingScope.load()
     syncMenuRoleAccess()
   }
+  document.addEventListener('visibilitychange', refreshSessionPermissions)
+  window.addEventListener('focus', refreshSessionPermissions)
   registerMainBoundsPublisher(publishMainBounds)
   void nextTick(() => {
     publishMainBounds()
@@ -267,6 +277,8 @@ onBeforeUnmount(() => {
   mainBoundsRo = null
   window.removeEventListener('resize', publishMainBounds)
   window.removeEventListener('scroll', publishMainBounds, true)
+  document.removeEventListener('visibilitychange', refreshSessionPermissions)
+  window.removeEventListener('focus', refreshSessionPermissions)
 })
 
 watch([collapsed, mobileOpen, isMobile, isCompact, sidebarCollapsed], () => {

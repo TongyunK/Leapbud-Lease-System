@@ -57,6 +57,15 @@ function s(v?: string | null) {
   return (v ?? '').trim();
 }
 
+function customerImportFailReason(e: unknown): string {
+  const msg = e instanceof Error ? e.message : '建立或更新客戶失敗';
+  if (msg.includes('accountManagerId is required')) return '缺少客戶經理';
+  if (msg.includes('buildingId is required')) return '缺少所屬大廈';
+  if (msg.startsWith('User ') && msg.endsWith(' not found')) return '找不到對應的客戶經理用戶';
+  if (msg.startsWith('Building ') && msg.endsWith(' not found')) return '找不到對應的所屬大廈';
+  return msg;
+}
+
 type OccupantContact = {
   name: string;
   whatsapp: string;
@@ -942,28 +951,39 @@ export class CustomersService {
         pushImportIssue(issues, 'skipped', '缺少客戶名稱', keys);
         continue;
       }
+      if (!s(item.accountManagerId)) {
+        failed += 1;
+        pushImportIssue(issues, 'failed', '缺少客戶經理，或未能匹配到系統用戶', keys);
+        continue;
+      }
+      if (!s(item.buildingId)) {
+        failed += 1;
+        pushImportIssue(issues, 'failed', '缺少所屬大廈，或未能匹配到系統大廈', keys);
+        continue;
+      }
       try {
+        const payload = item as CreateCustomerDto;
         if (code) {
           const hit = byCode.get(code);
           if (hit) {
-            await this.update(hit.id, item as UpdateCustomerDto, actor);
+            await this.update(hit.id, payload as UpdateCustomerDto, actor);
             updated += 1;
           } else {
-            const row = await this.create({ ...item, customerCode: code, name }, actor);
+            const row = await this.create({ ...payload, customerCode: code, name }, actor);
             byCode.set(code, { id: row.id, customerCode: code });
             reserved.add(code.toLowerCase());
             created += 1;
           }
         } else {
           code = await this.nextCustomerCode(reserved);
-          const row = await this.create({ ...item, customerCode: code, name }, actor);
+          const row = await this.create({ ...payload, customerCode: code, name }, actor);
           byCode.set(code, { id: row.id, customerCode: code });
           reserved.add(code.toLowerCase());
           created += 1;
         }
       } catch (e) {
         failed += 1;
-        const msg = e instanceof Error ? e.message : '建立或更新客戶失敗';
+        const msg = customerImportFailReason(e);
         pushImportIssue(issues, 'failed', msg, { ...keys, 客戶編號: code });
       }
     }

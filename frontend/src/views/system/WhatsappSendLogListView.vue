@@ -49,6 +49,7 @@ import { whatsappSendLogStatusTone } from '@/constants/statusBadges'
 import { formatDateTime } from '@/utils/format'
 import { packFilterValues } from '@/utils/columnFilter'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import {
   rowToWhatsappSendLogIoPayload,
@@ -692,12 +693,13 @@ async function onImportFile(ev: Event) {
         if (data.skipped) bumpImport('skipped', data.skipped)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               發送編號: it.sendCode || '',
               接收方號碼: it.toNumber || '',
@@ -709,8 +711,8 @@ async function onImportFile(ev: Event) {
 
     await loadList()
     finishImport()
-  } catch {
-    failImport(t('whatsappSendLog.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('whatsappSendLog.importFailed')))
   }
 }
 

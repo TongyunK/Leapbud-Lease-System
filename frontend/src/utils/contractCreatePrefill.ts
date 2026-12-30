@@ -1,3 +1,5 @@
+import type { RoomOccupancy } from '@/types/room'
+
 /**
  * 从客户需求等入口跳转「新增合约」时的预填草稿（sessionStorage，消费即删）。
  */
@@ -14,6 +16,8 @@ export type ContractCreatePrefill = {
   /** 房间入口预填：租赁能力与份位，供合约表单决定整租／分租 */
   leaseCapability?: string
   splitLabels?: string[]
+  /** 房间当前占用，供分租预填空份位、禁用已租份位 */
+  occupancy?: RoomOccupancy
   requirementId?: string
   requirementCode?: string
   salesManagerId?: string

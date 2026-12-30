@@ -110,7 +110,7 @@ export function batchDeleteDepositRefundsApi(ids: string[]) {
 }
 
 export function importDepositRefundsApi(items: DepositRefundImportPayload[]) {
-  return request.post<ImportBatchResult>('/deposit-refunds/import', { items })
+  return request.post<ImportBatchResult>('/deposit-refunds/import', { items }, { silentError: true })
 }
 
 export function uploadDepositRefundAttachmentsApi(depositRefundId: string, files: File[]) {

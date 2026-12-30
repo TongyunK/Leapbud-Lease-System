@@ -99,10 +99,11 @@ export class CreateCustomerDto {
   @IsString()
   status?: string;
 
-  @ApiProperty({ description: '客户经理用户 ID（必填）' })
+  @ApiPropertyOptional({ description: '客户经理用户 ID（建立时必填；导入缺失则该行失败）' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
   @IsString()
-  @MinLength(1)
-  accountManagerId!: string;
+  accountManagerId?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -139,10 +140,11 @@ export class CreateCustomerDto {
   @IsString()
   source?: string;
 
-  @ApiProperty({ description: '所属大厦 ID（必填）' })
+  @ApiPropertyOptional({ description: '所属大厦 ID（建立时必填；导入缺失则该行失败）' })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
   @IsString()
-  @MinLength(1)
-  buildingId!: string;
+  buildingId?: string | null;
 
   @ApiPropertyOptional({ description: '协议打印模板覆盖 ID；传 null/空 表示未指定' })
   @IsOptional()
@@ -251,14 +253,27 @@ export class UpdateCustomerDto {
   linkOccupantId?: string;
 }
 
+/** 导入行：允许客户经理／大厦暂空，由服务端逐行记失败原因，避免整批 400 */
+export class ImportCustomerItemDto extends CreateCustomerDto {
+  @ApiPropertyOptional({ description: '客户经理用户 ID；导入时缺失则该行失败' })
+  @IsOptional()
+  @IsString()
+  accountManagerId?: string;
+
+  @ApiPropertyOptional({ description: '所属大厦 ID；导入时缺失则该行失败' })
+  @IsOptional()
+  @IsString()
+  buildingId?: string;
+}
+
 /** 批量导入客户（单批建议 ≤200） */
 export class ImportCustomersDto {
-  @ApiProperty({ type: [CreateCustomerDto] })
+  @ApiProperty({ type: [ImportCustomerItemDto] })
   @IsArray()
   @ArrayMaxSize(200)
   @ValidateNested({ each: true })
-  @Type(() => CreateCustomerDto)
-  items!: CreateCustomerDto[];
+  @Type(() => ImportCustomerItemDto)
+  items!: ImportCustomerItemDto[];
 }
 
 /** 批量修改客户字段（仅 SuperAdmin；仅提交的字段会被更新） */

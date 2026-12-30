@@ -1,6 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
+import { useNavStore } from '@/stores/nav'
 import { isPublicRoute } from '@/utils/publicRoutes'
+import { i18n } from '@/i18n'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -341,7 +344,7 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const userStore = useUserStore()
   const routeName = typeof to.name === 'string' ? to.name : null
 
@@ -355,6 +358,36 @@ router.beforeEach((to) => {
 
   if (!isPublicRoute(routeName) && to.meta.requiresAuth && !userStore.isLoggedIn) {
     return { name: 'login' }
+  }
+
+  // 刷新或切页时重拉本人功能权限与菜单，避免改角色后必须退出再登入才生效
+  if (to.meta.requiresAuth && userStore.isLoggedIn) {
+    const navStore = useNavStore()
+    const alreadyAllowed =
+      navStore.loaded &&
+      (!routeName ||
+        routeName === 'home' ||
+        userStore.isSuperAdmin ||
+        navStore.hasRoute(routeName))
+    if (alreadyAllowed) {
+      void userStore.loadPermissions()
+      void navStore.loadNav()
+    } else {
+      await Promise.all([userStore.loadPermissions(), navStore.loadNav()])
+    }
+    if (
+      routeName &&
+      routeName !== 'home' &&
+      !userStore.isSuperAdmin &&
+      !navStore.hasRoute(routeName)
+    ) {
+      const t = i18n.global.t
+      void ElMessageBox.alert(String(t('common.menuAccessDenied')), String(t('common.tip')), {
+        type: 'warning',
+        confirmButtonText: String(t('common.confirm')),
+      })
+      return { name: 'home' }
+    }
   }
 
   return true

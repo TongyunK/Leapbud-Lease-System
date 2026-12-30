@@ -415,6 +415,7 @@ const actionColWidth = computed(() => {
   void locale.value
   return measureActionColWidth([t('scheduledJob.run'), t('common.edit')])
 })
+const showActionCol = computed(() => perms.update)
 
 /** 名称按实际文案测宽（+ 编辑图标余量） */
 const nameColWidth = computed(
@@ -1000,6 +1001,7 @@ const logsMessageColMinWidth = computed(() => {
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="actionColWidth"
             fixed="right"

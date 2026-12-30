@@ -263,11 +263,12 @@ watch([filters, dateRanges, sortKey, sortOrder, filterType], () => {
 
 const rowActionWidth = computed(() =>
   actionColW([
-    t('documentTemplate.actions.download'),
+    perms.update && t('documentTemplate.actions.download'),
     perms.update && t('common.edit'),
     perms.delete && t('common.delete'),
   ]),
 )
+const showActionCol = computed(() => perms.canEditOrDelete)
 
 const dialogWidth = computed(() => (isMobile.value ? '94%' : '560px'))
 const fieldGuideWidth = computed(() => (isMobile.value ? '96%' : '860px'))
@@ -624,7 +625,7 @@ function onClearFilters() {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${rowActionWidth}`"
+          :key="`${tableLayoutKey}-${rowActionWidth}-${showActionCol}`"
           :data="paged"
           row-key="id"
           height="100%"
@@ -821,6 +822,7 @@ function onClearFilters() {
             <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="rowActionWidth"
             fixed="right"

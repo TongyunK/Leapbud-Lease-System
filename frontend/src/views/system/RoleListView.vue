@@ -64,6 +64,7 @@ const roleActionWidth = computed(() => {
   if (perms.delete) labels.push(t('common.delete'))
   return measureActionColWidth(labels)
 })
+const showActionCol = computed(() => perms.canEditOrDelete)
 
 const loading = ref(false)
 const formVisible = ref(false)
@@ -536,13 +537,11 @@ async function savePermissions() {
   permsSaving.value = true
   try {
     await assignRolePermissionsApi(row.id, checkedPermCodes.value)
-    ElMessage.success(t('role.permissionsUpdated'))
+    await ElMessageBox.alert(t('role.permissionsUpdated'), t('common.tip'), { type: 'success' })
     permsDrawerVisible.value = false
     await loadList()
-    // 刷新本人权限；超级管理员同时刷新「仅超管拥有」列表以更新发光描边
-    if (userStore.isSuperAdmin || userStore.isAdmin || userStore.role === row.code) {
-      void userStore.loadPermissions()
-    }
+    // 保存后立刻重拉本人权限，当前会话无需退出再登入
+    await userStore.loadPermissions()
   } catch {
     /* interceptor */
   } finally {
@@ -572,7 +571,7 @@ async function savePermissions() {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${roleActionWidth}`"
+          :key="`${tableLayoutKey}-${roleActionWidth}-${showActionCol}`"
           :data="paged"
           row-key="id"
           height="100%"
@@ -811,6 +810,7 @@ async function savePermissions() {
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="roleActionWidth"
             fixed="right"

@@ -653,6 +653,19 @@ export function batchDeleteContractsApi(ids: string[]) {
     })
 }
 
+/** SuperAdmin：级联删除合约及关联发票、应收、结算、退款、流水等 */
+export function batchCascadeDeleteContractsApi(ids: string[]) {
+  return request
+    .post<{ deleted: number; failed: number; failures: Array<{ id: string; message: string }> }>(
+      '/contracts/batch-cascade-delete',
+      { ids },
+    )
+    .then((res) => {
+      invalidateAgreementPdfCache()
+      return res
+    })
+}
+
 /** 批量修改合约字段（仅 SuperAdmin；仅提交的字段会更新） */
 export type ContractBatchUpdatePayload = {
   ids: string[]
@@ -714,7 +727,7 @@ export type ContractImportItem = {
 }
 
 export function importContractsApi(items: ContractImportItem[]) {
-  return request.post<ImportBatchResult>('/contracts/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/contracts/import', { items }, { silentError: true }).then((res) => {
     invalidateAgreementPdfCache()
     return res
   })

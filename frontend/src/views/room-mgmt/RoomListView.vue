@@ -83,6 +83,7 @@ import { useImportProgress } from '@/composables/useImportProgress'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { ACTION_COL_ICON, useActionColWidth } from '@/composables/useActionColWidth'
 import {
@@ -1031,12 +1032,13 @@ async function runImportFile(ev: Event) {
         if (data.unlinked) bumpImport('unlinked', data.unlinked)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               房間編號: it.roomCode || '',
               房間名稱: it.name || '',
@@ -1052,8 +1054,8 @@ async function runImportFile(ev: Event) {
     await loadList()
     resetPage()
     finishImport()
-  } catch {
-    failImport(t('room.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('room.importFailed')))
   }
 }
 
@@ -1088,9 +1090,10 @@ function openCreate() {
   formVisible.value = true
 }
 
-/** 仅闲置中可在本页叠开新增合约，并预填该房间 */
+/** 闲置，或分租尚有空位，可在本页叠开新增合约并预填该房间；满租不可 */
 function canCreateContractFromRoom(row: RoomRecord) {
-  return fillStatusOf(row) === 'idle'
+  const status = fillStatusOf(row)
+  return status === 'idle' || status === 'partial'
 }
 
 function openCreateContract(row: RoomRecord) {
@@ -1104,6 +1107,7 @@ function openCreateContract(row: RoomRecord) {
     monthlyRent: row.monthlyRent ?? null,
     leaseCapability: row.leaseCapability || 'flexible',
     splitLabels: row.splitLabels || [],
+    occupancy: row.occupancy,
   }
   contractCreateZ.value = allocZ(OVERLAY_ABOVE_FEATURE_MENU_Z)
   contractCreateEmbedOpen.value = true

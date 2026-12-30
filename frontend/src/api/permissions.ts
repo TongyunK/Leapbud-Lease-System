@@ -15,7 +15,9 @@ export type PermissionModuleGroup = {
 }
 
 export function fetchMyPermissionsApi() {
-  return request.get<{ codes: string[]; adminExclusiveCodes?: string[] }>('/permissions/mine')
+  return request.get<{ codes: string[]; adminExclusiveCodes?: string[] }>('/permissions/mine', {
+    silentError: true,
+  })
 }
 
 export function fetchPermissionCatalogApi() {

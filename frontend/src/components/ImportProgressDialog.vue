@@ -84,6 +84,20 @@ const canDownloadIssues = computed(
   () => props.phase === 'result' && (props.issues?.length || 0) > 0,
 )
 
+const ISSUE_PREVIEW_LIMIT = 8
+
+const previewIssues = computed(() => (props.issues || []).slice(0, ISSUE_PREVIEW_LIMIT))
+
+const hiddenIssueCount = computed(() =>
+  Math.max(0, (props.issues?.length || 0) - previewIssues.value.length),
+)
+
+function issueKeysText(issue: ImportIssue) {
+  const entries = Object.entries(issue.keys || {}).filter(([, v]) => String(v || '').trim())
+  if (!entries.length) return ''
+  return entries.map(([k, v]) => `${k} ${v}`).join(' · ')
+}
+
 function handleBeforeClose(done: () => void) {
   if (props.phase === 'progress') return
   done()
@@ -127,12 +141,12 @@ function downloadIssues() {
   <el-dialog
     v-model="visible"
     :title="title"
-    width="440px"
+    width="560px"
     :show-close="phase === 'result'"
     :close-on-click-modal="phase === 'result'"
     :close-on-press-escape="phase === 'result'"
     :before-close="handleBeforeClose"
-    class="import-progress-dialog"
+    class="lb-dialog import-progress-dialog"
     @closed="emit('close')"
   >
     <div v-if="phase === 'progress'" class="import-progress">
@@ -181,6 +195,19 @@ function downloadIssues() {
         </div>
       </dl>
       <p v-if="resultMessage" class="import-result-msg">{{ resultMessage }}</p>
+      <div v-if="previewIssues.length" class="import-issue-list">
+        <p class="import-issue-list__title">{{ t('common.importUi.issueListTitle') }}</p>
+        <ul>
+          <li v-for="(issue, idx) in previewIssues" :key="`${issue.status}-${idx}`">
+            <span class="import-issue-status">{{ t(`common.importUi.stats.${issue.status}`) }}</span>
+            <span class="import-issue-reason">{{ issue.reason }}</span>
+            <span v-if="issueKeysText(issue)" class="import-issue-keys">{{ issueKeysText(issue) }}</span>
+          </li>
+        </ul>
+        <p v-if="hiddenIssueCount" class="import-issues-hint">
+          {{ t('common.importUi.issueMore', { n: hiddenIssueCount }) }}
+        </p>
+      </div>
       <p v-if="canDownloadIssues" class="import-issues-hint">
         {{ t('common.importUi.downloadIssues') }}（{{ issues.length }}）
       </p>
@@ -318,6 +345,52 @@ function downloadIssues() {
 .import-issues-hint {
   margin: 0;
   font-size: 0.82rem;
+  color: var(--lb-muted, #666);
+}
+
+.import-issue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.import-issue-list__title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.import-issue-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.import-issue-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--el-fill-color-light) 80%, transparent);
+}
+
+.import-issue-status {
+  font-size: 0.82rem;
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
+
+.import-issue-reason {
+  font-size: 0.94rem;
+  line-height: 1.45;
+}
+
+.import-issue-keys {
+  font-size: 0.84rem;
   color: var(--lb-muted, #666);
 }
 

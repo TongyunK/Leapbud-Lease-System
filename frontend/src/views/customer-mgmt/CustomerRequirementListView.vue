@@ -81,6 +81,7 @@ import {
   rowToCustomerRequirementIoPayload,
 } from '@/utils/customerRequirementExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
@@ -1225,12 +1226,13 @@ async function onImportFile(ev: Event) {
         if (data.unlinked) bumpImport('unlinked', data.unlinked)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               需求編號: it.requirementCode || '',
               客戶編號: it.customerCode || '',
@@ -1244,8 +1246,8 @@ async function onImportFile(ev: Event) {
     await loadList()
     resetPage()
     finishImport()
-  } catch {
-    failImport(t('customerRequirement.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('customerRequirement.importFailed')))
   }
 }
 </script>

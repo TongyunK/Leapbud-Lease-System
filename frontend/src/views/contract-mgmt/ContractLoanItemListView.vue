@@ -44,6 +44,7 @@ import {
 } from '@/utils/contractLoanItemExport'
 import type { ContractLoanItemImportPayload } from '@/utils/contractLoanItemExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
@@ -485,12 +486,13 @@ async function onImportFile(ev: Event) {
         if (data.unlinked) bumpImport('unlinked', data.unlinked)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               合約編號: it.contractCode || '',
                         房間編號: it.roomCode || '',
@@ -503,8 +505,8 @@ async function onImportFile(ev: Event) {
 
     await loadList()
     finishImport()
-  } catch {
-    failImport(t('contractLoanItem.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('contractLoanItem.importFailed')))
   }
 }
 </script>

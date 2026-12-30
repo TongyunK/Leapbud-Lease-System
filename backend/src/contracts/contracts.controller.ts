@@ -193,6 +193,14 @@ export class ContractsController {
     return this.contractsService.removeMany(dto.ids);
   }
 
+  /** 勾选合约后级联删除关联发票、应收、结算、退款、流水等 */
+  @RequirePermissions('contracts:cascadeDelete')
+  @Post('batch-cascade-delete')
+  @ApiOkResponse({ description: 'Cascade delete contracts and related finance data' })
+  cascadeRemoveMany(@Body() dto: BatchDeleteDto) {
+    return this.contractsService.cascadeRemoveMany(dto.ids);
+  }
+
   /** 批量修改合约字段：仅 SuperAdmin */
   @Post('batch-update')
   @UseGuards(JwtAuthGuard, RolesGuard, SuperAdminGuard)

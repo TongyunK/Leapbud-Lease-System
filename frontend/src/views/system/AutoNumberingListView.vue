@@ -33,6 +33,7 @@ const actionColWidth = computed(() => {
   void locale.value
   return measureActionColWidth([t('autoNumbering.edit'), t('autoNumbering.reset')])
 })
+const showActionCol = computed(() => perms.update)
 
 const loading = ref(false)
 const formVisible = ref(false)
@@ -141,6 +142,7 @@ onMounted(() => {
 })
 
 function openEdit(row: NumberingRule) {
+  if (!perms.update) return
   editing.value = row
   Object.assign(form, {
     format: row.format,
@@ -153,7 +155,7 @@ function openEdit(row: NumberingRule) {
 }
 
 async function saveForm() {
-  if (!editing.value) return
+  if (!editing.value || !perms.update) return
   if (!form.format.trim()) {
     ElMessage.warning(t('autoNumbering.formatRequired'))
     return
@@ -254,10 +256,16 @@ async function toggleActive(row: NumberingRule) {
               />
             </template>
             <template #default="{ row }">
-              <button type="button" class="name-edit-link" @click="openEdit(row)">
+              <button
+                v-if="perms.update"
+                type="button"
+                class="name-edit-link"
+                @click="openEdit(row)"
+              >
                 <span>{{ displayName(row) }}</span>
                 <el-icon :size="14" class="name-edit-link__icon"><EditPen /></el-icon>
               </button>
+              <span v-else>{{ displayName(row) }}</span>
             </template>
           </el-table-column>
           <el-table-column
@@ -407,6 +415,7 @@ async function toggleActive(row: NumberingRule) {
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="actionColWidth"
             fixed="right"
@@ -520,7 +529,13 @@ async function toggleActive(row: NumberingRule) {
       <template #footer>
         <div class="dialog-footer">
           <el-button @click="formVisible = false">{{ t('common.cancel') }}</el-button>
-          <el-button type="primary" class="lb-btn-primary" @click="saveForm">
+          <el-button
+            v-if="perms.update"
+            v-admin-glow="perms.codes.update"
+            type="primary"
+            class="lb-btn-primary"
+            @click="saveForm"
+          >
             {{ t('common.save') }}
           </el-button>
         </div>

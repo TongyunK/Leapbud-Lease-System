@@ -326,5 +326,5 @@ export function updateVacateSettlementApi(
 }
 
 export function importVacateSettlementsApi(items: SettlementVacateImportPayload[]) {
-  return request.post<ImportBatchResult>('/contract-settlements/import-vacate', { items })
+  return request.post<ImportBatchResult>('/contract-settlements/import-vacate', { items }, { silentError: true })
 }

@@ -119,21 +119,29 @@ export const useUserStore = defineStore('user', () => {
     localStorage.setItem(USER_KEY, JSON.stringify(next))
   }
 
+  let permissionsInflight: Promise<string[]> | null = null
+
   async function loadPermissions() {
     if (!token.value) {
       setPermissions([])
       setAdminExclusiveCodes([])
       return []
     }
-    try {
-      const { data } = await fetchMyPermissionsApi()
-      const codes = data?.codes ?? []
-      setPermissions(codes)
-      setAdminExclusiveCodes(isSuperAdmin.value ? (data?.adminExclusiveCodes ?? []) : [])
-      return codes
-    } catch {
-      return permissions.value
-    }
+    if (permissionsInflight) return permissionsInflight
+    permissionsInflight = (async () => {
+      try {
+        const { data } = await fetchMyPermissionsApi()
+        const codes = data?.codes ?? []
+        setPermissions(codes)
+        setAdminExclusiveCodes(isSuperAdmin.value ? (data?.adminExclusiveCodes ?? []) : [])
+        return codes
+      } catch {
+        return permissions.value
+      } finally {
+        permissionsInflight = null
+      }
+    })()
+    return permissionsInflight
   }
 
   async function login(payload: LoginPayload) {

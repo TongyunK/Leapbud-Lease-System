@@ -43,6 +43,7 @@ const userActionColWidth = computed(() =>
     perms.delete && t('common.delete'),
   ]),
 )
+const showActionCol = computed(() => perms.canEditOrDelete)
 
 function apiErrorMessage(e: unknown, fallback: string) {
   const err = e as { response?: { data?: { message?: string | string[] } }; message?: string }
@@ -533,7 +534,7 @@ async function onUnlockLogin(row: UserRecord) {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${userActionColWidth}`"
+          :key="`${tableLayoutKey}-${userActionColWidth}-${showActionCol}`"
           :data="paged"
           row-key="id"
           height="100%"
@@ -742,6 +743,7 @@ async function onUnlockLogin(row: UserRecord) {
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="userActionColWidth"
             fixed="right"
@@ -865,7 +867,7 @@ async function onUnlockLogin(row: UserRecord) {
             <dd>{{ row.updatedAt || '—' }}</dd>
           </div>
         </dl>
-        <div class="data-card__actions action-pills">
+        <div v-if="showActionCol" class="data-card__actions action-pills">
           <button v-if="perms.update" v-admin-glow="perms.codes.update" type="button" class="action-pill action-pill--edit" @click="openEdit(row)">
             {{ t('common.edit') }}
           </button>

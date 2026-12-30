@@ -167,7 +167,7 @@ export type ImportBatchResult = {
 }
 
 export function importCustomersApi(items: CustomerWritePayload[]) {
-  return request.post<ImportBatchResult>('/customers/import', { items }).then((res) => {
+  return request.post<ImportBatchResult>('/customers/import', { items }, { silentError: true }).then((res) => {
     invalidateAllPrintPdfCaches()
     return res
   })

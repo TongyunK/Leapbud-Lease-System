@@ -66,6 +66,7 @@ export default {
       },
     },
     loading: '載入中…',
+    menuAccessDenied: '沒有權限進入該頁面',
     perPage: '{n}/頁',
     prevPage: '上一頁',
     nextPage: '下一頁',
@@ -140,6 +141,8 @@ export default {
       issueReason: '原因',
       parseSkipped: '無法解析或缺少必填字段',
       batchRequestFailed: '批次請求失敗',
+      issueListTitle: '未成功原因',
+      issueMore: '其餘 {n} 條請下載明細查看',
       stats: {
         created: '新增',
         updated: '更新',
@@ -237,6 +240,7 @@ export default {
       send: '發送',
       changePaymentCycle: '變更繳費周期',
       copy: '複製',
+      cascadeDelete: '批量刪除合約',
     },
     /** 个别模块动作文案覆盖（权限码仍为 update/delete/batchDelete；物理删除为 purge） */
     actionsByModule: {
@@ -269,6 +273,7 @@ export default {
       contracts: {
         changePaymentCycle: '變更繳費周期',
         copy: '複製',
+        cascadeDelete: '批量刪除（含關聯）',
       },
       users: {
         unlock: '解鎖登入',
@@ -388,9 +393,9 @@ export default {
   login: {
     title: '登入',
     subtitle: '房間 · 會議室 · 辦公室租賃管理',
-    welcomeHint: '使用手機號或系統帳號進入管理後台',
-    account: '手機號 / 帳號',
-    accountPlaceholder: '請輸入手機號或系統帳號',
+    welcomeHint: '使用系統帳號進入管理後台',
+    account: '帳號',
+    accountPlaceholder: '請輸入系統登入帳號',
     password: '密碼',
     passwordPlaceholder: '請輸入密碼',
     captcha: '驗證碼',
@@ -408,7 +413,7 @@ export default {
     forgotPassword: '忘記密碼？',
     register: '註冊帳號',
     emptyRequired: '請輸入帳號 / 密碼',
-    invalidAccount: '帳號格式不正確（手機號或字母開頭的系統帳號）',
+    invalidAccount: '帳號格式不正確（字母開頭的系統帳號）',
     loginFailed: '帳號或密碼錯誤',
     loginFailedWithCount: '帳號或密碼錯誤（已連續錯誤 {n}/{max} 次）',
     locked: '帳號已鎖定，請於 {n} 分鐘後再試',
@@ -795,7 +800,7 @@ export default {
       openContractHint: '點擊查看合約詳情',
       shortHint: '當日有效短租發票占用',
     },
-    createContractOnlyIdle: '僅「閒置中」的房間可新增合約',
+    createContractOnlyIdle: '僅「閒置中」或「分租中」尚有空位的房間可新增合約',
     leaseCapabilityHint:
       '只能整租無份位；「可整可分」「只能分租」均需設定份數（A/B/C…）。只能分租不可整租占用。',
     batchEdit: {
@@ -1684,6 +1689,10 @@ export default {
     importEmpty: '檔案中沒有可導入的資料列',
     importFailed: '讀取導入檔案失敗',
     importDone: '導入完成：新增 {created}，更新 {updated}，跳過 {skipped}，失敗 {failed}',
+    importAccountManagerMissing: '缺少客戶經理',
+    importAccountManagerNotFound: '找不到客戶經理「{name}」',
+    importBuildingMissing: '缺少所屬大廈',
+    importBuildingNotFound: '找不到所屬大廈「{name}」',
     codeRequired: '請輸入客戶編號',
     codeAutoHint: '預覽載入中…',
     codePreviewHint: '預覽編號（保存時正式生成）',
@@ -1992,6 +2001,11 @@ export default {
     relatedDepositRefundsWithContract: '關聯按金退還 · {contract}',
     create: '新增合約',
     copy: '複製合約',
+    cascadeDelete: '批量刪除合約',
+    cascadeDeleteHint: '勾選要刪除的合約後，一併刪除關聯發票、應收帳、收據、結算單、退款單、資金流水等資料',
+    cascadeDeleteNeedSelect: '請先勾選要刪除的合約',
+    cascadeDeleteConfirm:
+      '確定刪除已選的 {n} 份合約？將一併刪除關聯的發票、應收帳、收據、結算單、退款單、資金流水等資料，此操作不可復原。',
     copyTitle: '複製合約（新增）',
     copyHint:
       '請勾選一筆合約後點複製；請選擇新的房間與客戶。租金、合約期、借出物品、簽約附件與定金憑證等已從來源合約帶入。',

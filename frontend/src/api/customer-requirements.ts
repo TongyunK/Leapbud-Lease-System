@@ -181,5 +181,5 @@ export type CustomerRequirementImportItem = {
 }
 
 export function importCustomerRequirementsApi(items: CustomerRequirementImportItem[]) {
-  return request.post<ImportBatchResult>('/customer-requirements/import', { items })
+  return request.post<ImportBatchResult>('/customer-requirements/import', { items }, { silentError: true })
 }

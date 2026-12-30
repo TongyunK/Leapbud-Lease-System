@@ -13,12 +13,14 @@ import { runBatchRemove } from '../common/batch-delete';
 import { rethrowDeleteConstraint } from '../common/delete-blocked';
 import { permissionModuleForMenuRoute } from '../permissions/permission.catalog';
 import { PermissionsService } from '../permissions/permissions.service';
+import { MenuAccessService } from '../permissions/menu-access.service';
 
 @Injectable()
 export class RolesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly permissionsService: PermissionsService,
+    private readonly menuAccess: MenuAccessService,
   ) {}
 
   async findAll(params: { keyword?: string; activeOnly?: boolean }) {
@@ -179,6 +181,7 @@ export class RolesService {
     if (revokedModules.length) {
       this.permissionsService.invalidateCache(existing.code);
     }
+    this.menuAccess.invalidateCache(existing.code);
 
     const result = await this.getMenuIds(id);
     return { ...result, revokedModules };
@@ -276,6 +279,7 @@ export class RolesService {
       });
       for (const r of roles) this.permissionsService.invalidateCache(r.code);
     }
+    this.menuAccess.invalidateCache();
 
     return this.getMenuMatrix();
   }

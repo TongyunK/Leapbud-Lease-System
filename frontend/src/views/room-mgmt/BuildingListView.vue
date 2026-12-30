@@ -42,6 +42,7 @@ import { useUserStore } from '@/stores/user'
 import { useResourcePermissions } from '@/composables/useResourcePermissions'
 import { useImportProgress } from '@/composables/useImportProgress'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { EMPTY_FILTER_VALUE, packFilterValues } from '@/utils/columnFilter'
 import { ACTION_COL_ICON, useActionColWidth } from '@/composables/useActionColWidth'
@@ -575,12 +576,13 @@ async function runImportFile(ev: Event) {
         if (data.skipped) bumpImport('skipped', data.skipped)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: { 大廈名稱: it.name || '' },
           })),
         )
@@ -592,8 +594,8 @@ async function runImportFile(ev: Event) {
     refreshHeaderBuildingOptions()
     resetPage()
     finishImport()
-  } catch {
-    failImport(t('building.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('building.importFailed')))
   }
 }
 

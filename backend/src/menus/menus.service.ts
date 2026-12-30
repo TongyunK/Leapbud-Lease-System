@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { MenuAccessService } from '../permissions/menu-access.service';
 import { CreateMenuDto, ReorderMenusDto, UpdateMenuDto } from './dto/menu.dto';
 import { buildMenuTree, menuAuditInclude, toMenuDto, type MenuDto } from './menu.mapper';
 
@@ -29,7 +30,10 @@ function pruneEmptyDirectories(nodes: MenuDto[]): MenuDto[] {
 
 @Injectable()
 export class MenusService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly menuAccess: MenuAccessService,
+  ) {}
 
   async findAll(params: { activeOnly?: boolean; flat?: boolean }) {
     const where: Prisma.MenuWhereInput = {};
@@ -158,6 +162,7 @@ export class MenusService {
       },
       include: menuAuditInclude,
     });
+    this.menuAccess.invalidateCache();
     return toMenuDto(row);
   }
 
@@ -185,6 +190,7 @@ export class MenusService {
     const existing = await this.prisma.menu.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException(`Menu ${id} not found`);
     await this.prisma.menu.delete({ where: { id } });
+    this.menuAccess.invalidateCache();
     return { success: true };
   }
 

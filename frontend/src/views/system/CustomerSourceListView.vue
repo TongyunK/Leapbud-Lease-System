@@ -33,6 +33,7 @@ const { actionColW } = useActionColWidth()
 const listActionColWidth = computed(() =>
   actionColW([perms.update && t('common.edit'), perms.delete && t('common.delete')]),
 )
+const showActionCol = computed(() => perms.canEditOrDelete)
 const { colW, datetimeColWidth, auditUserColWidth, tableLayoutKey } = useTableColWidth()
 
 const loading = ref(false)
@@ -275,7 +276,7 @@ async function toggleActive(row: CustomerSourceOption) {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${listActionColWidth}`"
+          :key="`${tableLayoutKey}-${listActionColWidth}-${showActionCol}`"
           :data="paged"
           row-key="id"
           height="100%"
@@ -432,6 +433,7 @@ async function toggleActive(row: CustomerSourceOption) {
             </template>
           </el-table-column>
           <el-table-column
+            v-if="showActionCol"
             :label="t('common.actions')"
             :width="listActionColWidth"
             fixed="right"

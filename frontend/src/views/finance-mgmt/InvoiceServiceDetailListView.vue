@@ -52,6 +52,7 @@ import {
 } from '@/utils/invoiceServiceDetailExport'
 import type { InvoiceServiceDetailImportPayload } from '@/utils/invoiceServiceDetailExport'
 import { chunkArray, IMPORT_BATCH_SIZE } from '@/utils/chunk'
+import { importCatchReason } from '@/utils/importError'
 import { exportFileSuffix, exportScopeFromCommand } from '@/utils/exportScope'
 import { useTableSelection, runServerBatchDelete, mapBatchDeleteFailures } from '@/composables/useTableSelection'
 import { useBatchProgress } from '@/composables/useBatchProgress'
@@ -602,12 +603,13 @@ async function onImportFile(ev: Event) {
         if (data.unlinked) bumpImport('unlinked', data.unlinked)
         if (data.failed) bumpImport('failed', data.failed)
         appendImportIssues(data.issues)
-      } catch {
+      } catch (e) {
         bumpImport('failed', batch.length)
+        const reason = importCatchReason(e, t('common.importUi.batchRequestFailed'))
         appendImportIssues(
           batch.map((it) => ({
             status: 'failed' as const,
-            reason: t('common.importUi.batchRequestFailed'),
+            reason,
             keys: {
               發票編號: it.invoiceCode || '',
               服務描述: it.description || '',
@@ -621,8 +623,8 @@ async function onImportFile(ev: Event) {
     // 导入可能改多张发票细节，整表清预览缓存
     invalidateInvoicePdfCache()
     finishImport()
-  } catch {
-    failImport(t('invoiceServiceDetail.importFailed'))
+  } catch (e) {
+    failImport(importCatchReason(e, t('invoiceServiceDetail.importFailed')))
   }
 }
 </script>
