@@ -231,11 +231,9 @@ export class DepositDeductionsService {
     }
 
     const buildingIds = await this.access.viewIds()
-    if (buildingIds != null) {
-      settlementWhere.room = {
-        ...(settlementWhere.room as Prisma.RoomWhereInput | undefined),
-        buildingId: { in: buildingIds },
-      }
+    settlementWhere.room = {
+      ...(settlementWhere.room as Prisma.RoomWhereInput | undefined),
+      buildingId: { in: buildingIds },
     }
 
     if (Object.keys(settlementWhere).length) {

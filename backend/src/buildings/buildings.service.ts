@@ -187,7 +187,7 @@ export class BuildingsService {
     const page = parsePage(params.page);
     const pageSize = parsePageSize(params.pageSize);
     const where = this.buildListWhere(params);
-    await this.access.constrain(where, 'building');
+    await this.access.constrainAssignedBuildings(where);
     const { skip, take } = paginateArgs(page, pageSize);
 
     const [total, rows] = await this.prisma.$transaction([
@@ -569,7 +569,7 @@ export class BuildingsService {
     if (actor) data.updatedById = actor;
 
     const where: Prisma.BuildingWhereInput = { id: { in: ids } };
-    await this.access.constrain(where, 'building');
+    await this.access.constrainAssignedBuildings(where);
 
     const result = await this.prisma.building.updateMany({ where, data });
     return { updated: result.count, requested: ids.length };

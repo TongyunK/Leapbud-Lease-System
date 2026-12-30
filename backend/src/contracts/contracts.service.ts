@@ -287,9 +287,9 @@ export class ContractsService {
       WHERE r."building_id" IS NOT NULL
       GROUP BY r."building_id"
     `;
-    const allowed = await this.access.allowedIds();
+    const visible = await this.access.viewIds();
     return rows
-      .filter((r) => allowed == null || allowed.includes(r.building_id))
+      .filter((r) => visible.includes(r.building_id))
       .map((r) => ({
         buildingId: r.building_id,
         count: Number(r.count),

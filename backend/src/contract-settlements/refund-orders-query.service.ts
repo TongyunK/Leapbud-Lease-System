@@ -11,6 +11,7 @@ import { createReadStream } from 'fs'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { PrismaService } from '../prisma/prisma.service'
+import { BuildingAccessService } from '../building-access/building-access.service'
 import {
   dateRangeFilter,
   paginateArgs,
@@ -188,6 +189,7 @@ export class RefundOrdersQueryService {
     private readonly settlements: ContractSettlementsService,
     @Inject(forwardRef(() => BookingDepositService))
     private readonly bookingDeposit: BookingDepositService,
+    private readonly access: BuildingAccessService,
   ) {}
 
   private toAttachmentDto(row: {
@@ -502,6 +504,7 @@ export class RefundOrdersQueryService {
       })
     }
     const where: Prisma.RefundOrderWhereInput = and.length ? { AND: and } : {}
+    await this.access.constrainRefundOrders(where)
     const orderBy = this.buildListOrderBy(params.sortBy, params.sortDir)
 
     const [total, rows] = await this.prisma.$transaction([
@@ -530,6 +533,7 @@ export class RefundOrdersQueryService {
       include,
     })
     if (!row) throw new NotFoundException(`Refund order ${id} not found`)
+    await this.access.assertRefundOrderAccess(row)
     const paidMap = await this.loadPaidStateMap([id])
     return this.toDto(row, paidMap.get(id))
   }
@@ -541,6 +545,7 @@ export class RefundOrdersQueryService {
       include: { attachments: true },
     })
     if (!existing) throw new NotFoundException(`Refund order ${id} not found`)
+    await this.access.assertRefundOrderAccess(existing)
     const actorId = actor || null
     const settlementId = existing.settlementId
     const attachmentKeys = (existing.attachments || []).map((a) => a.storageKey)
@@ -643,6 +648,7 @@ export class RefundOrdersQueryService {
           pushImportIssue(issues, 'failed', `找不到结算单「${settlementCode}」`, keys)
           continue
         }
+        await this.access.assertRoomId(settlement.roomId)
         const due = round2(Number(settlement.refundDueTotal?.toString?.() ?? settlement.refundDueTotal ?? 0))
         const got = round2(Number(settlement.refundedTotal?.toString?.() ?? settlement.refundedTotal ?? 0))
         const remaining = Math.max(0, round2(due - got))
@@ -723,6 +729,7 @@ export class RefundOrdersQueryService {
       include: { items: true },
     })
     if (!existing) throw new NotFoundException(`Refund order ${id} not found`)
+    await this.access.assertRefundOrderAccess(existing)
     if (existing.status === RefundOrderStatus.paid) {
       return this.findOne(id)
     }
@@ -920,6 +927,7 @@ export class RefundOrdersQueryService {
   ) {
     const row = await this.prisma.refundOrder.findUnique({ where: { id: refundOrderId } })
     if (!row) throw new NotFoundException('Refund order not found')
+    await this.access.assertRefundOrderAccess(row)
     if (!files?.length) throw new BadRequestException('请至少上传一个文件')
 
     const maxSort = await this.prisma.refundOrderAttachment.aggregate({
@@ -952,6 +960,9 @@ export class RefundOrdersQueryService {
   }
 
   async removeAttachment(refundOrderId: string, attachmentId: string) {
+    const order = await this.prisma.refundOrder.findUnique({ where: { id: refundOrderId } })
+    if (!order) throw new NotFoundException('Refund order not found')
+    await this.access.assertRefundOrderAccess(order)
     const att = await this.prisma.refundOrderAttachment.findFirst({
       where: { id: attachmentId, refundOrderId },
     })
@@ -965,6 +976,9 @@ export class RefundOrdersQueryService {
     refundOrderId: string,
     attachmentId: string,
   ): Promise<StreamableFile> {
+    const order = await this.prisma.refundOrder.findUnique({ where: { id: refundOrderId } })
+    if (!order) throw new NotFoundException('Refund order not found')
+    await this.access.assertRefundOrderAccess(order)
     const att = await this.prisma.refundOrderAttachment.findFirst({
       where: { id: attachmentId, refundOrderId },
     })

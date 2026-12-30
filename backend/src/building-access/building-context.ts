@@ -6,6 +6,8 @@ export type BuildingRequestContext = {
   /** 顶栏当前大厦；空表示「我可访问的全部」 */
   buildingId?: string;
   allowedIds?: string[] | null;
+  /** 当前启用中的大厦 ID（请求内缓存） */
+  activeIds?: string[];
 };
 
 export const buildingContext = new AsyncLocalStorage<BuildingRequestContext>();

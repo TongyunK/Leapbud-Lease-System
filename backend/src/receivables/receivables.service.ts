@@ -197,7 +197,7 @@ export class ReceivablesService {
     invalid: number
   }> {
     const base: Prisma.ReceivableWhereInput = {}
-    await this.access.constrain(base, 'viaCustomer')
+    await this.access.constrainReceivables(base)
     const validity =
       params?.validity === 'invalid' || params?.validity === 'all' || params?.validity === 'active'
         ? params.validity
@@ -277,7 +277,7 @@ export class ReceivablesService {
       }
       pushAndClause(where, { id: { in: ids } })
     }
-    await this.access.constrain(where, 'viaCustomer')
+    await this.access.constrainReceivables(where)
     const netReceivedWant = [
       ...new Set(
         (params.netReceivedAmounts || [])
@@ -1021,7 +1021,7 @@ export class ReceivablesService {
     if (actorId) data.updatedById = actorId
 
     const where: Prisma.ReceivableWhereInput = { id: { in: ids } }
-    await this.access.constrain(where, 'viaCustomer')
+    await this.access.constrainReceivables(where)
 
     const frozenKeys = businessKeys.filter((k) => k !== 'remark' && k !== 'updatedById')
     if (frozenKeys.length) {

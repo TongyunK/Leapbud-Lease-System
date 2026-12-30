@@ -31,6 +31,7 @@ import {
   parseWhatsappParamRecipe,
 } from './whatsapp-param-recipe'
 import { YCloudWhatsappClient } from './ycloud-whatsapp.client'
+import { BuildingAccessService } from '../building-access/building-access.service'
 import {
   ImportWhatsappSendLogItemDto,
   ImportWhatsappSendLogsDto,
@@ -77,6 +78,7 @@ export class WhatsappSendService {
     private readonly prisma: PrismaService,
     private readonly ycloud: YCloudWhatsappClient,
     private readonly numbering: NumberingRulesService,
+    private readonly access: BuildingAccessService,
   ) {}
 
   fieldCatalog(domain?: WhatsappFieldDomain) {
@@ -415,6 +417,7 @@ export class WhatsappSendService {
 
     if (and.length === 1) Object.assign(where, and[0])
     else if (and.length > 1) where.AND = and
+    await this.access.constrainWhatsappLogs(where)
 
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.whatsappSendLog.count({ where }),

@@ -7,6 +7,7 @@ import {
   ReceiptKind,
 } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
+import { BuildingAccessService } from '../building-access/building-access.service'
 import {
   dateRangeFilter,
   paginateArgs,
@@ -69,6 +70,7 @@ export class CashFlowsQueryService {
     private readonly refundOrders: RefundOrdersService,
     @Inject(forwardRef(() => ContractSettlementsService))
     private readonly settlements: ContractSettlementsService,
+    private readonly access: BuildingAccessService,
   ) {}
 
   private toDto(row: any) {
@@ -651,6 +653,7 @@ export class CashFlowsQueryService {
       })
     }
     const where: Prisma.CashFlowWhereInput = and.length ? { AND: and } : {}
+    await this.access.constrainCashFlows(where)
     const orderBy = this.buildListOrderBy(params.sortBy, params.sortDir)
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.cashFlow.count({ where }),
@@ -681,8 +684,11 @@ export class CashFlowsQueryService {
 
   /** 页头快捷筛选计数：全部 / 入账 / 出账 */
   async countByDirection(): Promise<{ all: number; in: number; out: number }> {
+    const where: Prisma.CashFlowWhereInput = {}
+    await this.access.constrainCashFlows(where)
     const rows = await this.prisma.cashFlow.groupBy({
       by: ['direction'],
+      where,
       _count: { _all: true },
     })
     const counts = { all: 0, in: 0, out: 0 }
@@ -701,6 +707,7 @@ export class CashFlowsQueryService {
       include,
     })
     if (!row) throw new NotFoundException(`Cash flow ${id} not found`)
+    await this.access.assertCashFlowAccess(row)
     return this.toDto(row)
   }
 
@@ -708,6 +715,7 @@ export class CashFlowsQueryService {
   async remove(id: string, actor = '') {
     const row = await this.prisma.cashFlow.findUnique({ where: { id } })
     if (!row) throw new NotFoundException(`Cash flow ${id} not found`)
+    await this.access.assertCashFlowAccess(row)
     const refundOrderId = row.refundOrderId
     try {
       await this.prisma.cashFlow.delete({ where: { id } })
@@ -830,6 +838,7 @@ export class CashFlowsQueryService {
             pushImportIssue(issues, 'failed', `找不到收据「${sourceRef}」`, keys)
             continue
           }
+          await this.access.assertReceiptAccess(receipt.id)
           const before = await this.prisma.cashFlow.findFirst({
             where: {
               sourceType: CashFlowSourceType.receipt,
@@ -875,6 +884,11 @@ export class CashFlowsQueryService {
           pushImportIssue(issues, 'failed', `找不到退款单「${sourceRef}」`, keys)
           continue
         }
+        await this.access.assertCashFlowAccess({
+          contractId: refund.contractId,
+          refundOrderId: refund.id,
+          customerId: refund.customerId,
+        })
         const row = await this.cashFlows.recordRefundOut({
           refundOrderId: refund.id,
           amount,

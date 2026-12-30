@@ -15,6 +15,7 @@ import {
 } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { NumberingRulesService } from '../numbering-rules/numbering-rules.service'
+import { BuildingAccessService } from '../building-access/building-access.service'
 import {
   dateRangeFilter,
   paginateArgs,
@@ -130,6 +131,7 @@ export class ContractSettlementsService {
     private readonly writeoffs: ReceivableWriteoffsService,
     private readonly refundOrders: RefundOrdersService,
     private readonly changeLogs: ContractChangeLogService,
+    private readonly access: BuildingAccessService,
   ) {}
 
   async findAll(params: {
@@ -174,6 +176,7 @@ export class ContractSettlementsService {
     const pageSize = parsePageSize(params.pageSize)
     const { skip, take } = paginateArgs(page, pageSize)
     const where = await this.buildListWhere(params)
+    await this.access.constrain(where, 'viaRoom')
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.contractSettlement.count({ where }),
       this.prisma.contractSettlement.findMany({
@@ -561,6 +564,7 @@ export class ContractSettlementsService {
       include: settlementInclude,
     })
     if (!row) throw new NotFoundException(`Settlement ${id} not found`)
+    await this.access.assertRoomId(row.roomId)
     const [dto] = await this.mapSettlementsWithContractOpen([row])
     return dto
   }
@@ -575,10 +579,12 @@ export class ContractSettlementsService {
       select: {
         id: true,
         settlementCode: true,
+        roomId: true,
         refundOrders: { select: { id: true } },
       },
     })
     if (!existing) throw new NotFoundException(`Settlement ${id} not found`)
+    await this.access.assertRoomId(existing.roomId)
 
     const refundIds = existing.refundOrders.map((r) => r.id)
 
@@ -608,6 +614,7 @@ export class ContractSettlementsService {
   async findByContract(contractId: string) {
     const id = (contractId || '').trim()
     if (!id) throw new BadRequestException('contractId is required')
+    await this.access.assertContractId(id)
     const rows = await this.prisma.contractSettlement.findMany({
       where: { contractId: id },
       include: settlementInclude,
@@ -1122,6 +1129,7 @@ export class ContractSettlementsService {
 
   async createVacate(dto: CreateVacateSettlementDto, actor = '') {
     const contract = await this.resolveContractForVacate(dto.contractId, dto.contractCode)
+    await this.access.assertContractId(contract.id)
     const { customerId, roomId } = await this.resolveCustomerRoom(
       contract,
       dto.customerId,
@@ -1165,9 +1173,10 @@ export class ContractSettlementsService {
   async updateVacate(id: string, dto: UpdateVacateSettlementDto, actor = '') {
     const existing = await this.prisma.contractSettlement.findUnique({
       where: { id },
-      select: { id: true, type: true },
+      select: { id: true, type: true, roomId: true },
     })
     if (!existing) throw new NotFoundException(`Settlement ${id} not found`)
+    await this.access.assertRoomId(existing.roomId)
     if (existing.type !== ContractSettlementType.VACATE) {
       throw new BadRequestException('Only VACATE settlements can be updated via this API')
     }
@@ -1368,6 +1377,7 @@ export class ContractSettlementsService {
       }
 
       try {
+        await this.access.assertContractId(contract.id)
         const { customerId, roomId } = await this.resolveCustomerRoom(
           contract,
           item.customerId,

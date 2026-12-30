@@ -36,6 +36,7 @@ import {
 import {
   ConductVacateSettlementDto,
 } from './dto/vacate-conduct.dto'
+import { BuildingAccessService } from '../building-access/building-access.service'
 import { ContractSettlementsService } from './contract-settlements.service'
 import {
   settlementInclude,
@@ -101,12 +102,14 @@ export class VacateConductService {
     private readonly customerRequirements: CustomerRequirementsService,
     private readonly settlements: ContractSettlementsService,
     private readonly invoiceAuto: InvoiceAutoService,
+    private readonly access: BuildingAccessService,
   ) {}
 
   /** 退租办理预览：借出物品、按金/定金、未结应收 */
   async previewConduct(contractId: string) {
     const id = s(contractId)
     if (!id) throw new BadRequestException('contractId is required')
+    await this.access.assertContractId(id)
     const contract = await this.prisma.contract.findUnique({
       where: { id },
       select: {

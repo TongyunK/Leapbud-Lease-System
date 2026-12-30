@@ -290,9 +290,11 @@ export class CustomersService {
     if (!items.length) return items;
     const customerIds = items.map((i) => i.id);
     const occupying = [...OCCUPYING_CONTRACT_STATUSES];
+    const buildingIds = await this.access.viewIds();
     const rows = await this.prisma.contract.findMany({
       where: {
         customerId: { in: customerIds },
+        room: { buildingId: { in: buildingIds } },
         ...(opts.includePast
           ? { status: { not: '草稿' } }
           : { status: { in: occupying } }),

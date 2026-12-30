@@ -167,7 +167,7 @@ export class ReceiptsService {
     booking_deposit: number
   }> {
     const base: Prisma.ReceiptWhereInput = {}
-    await this.access.constrain(base, 'viaCustomer')
+    await this.access.constrainReceipts(base)
 
     const kindRows = await this.prisma.receipt.groupBy({
       by: ['kind'],
@@ -230,7 +230,7 @@ export class ReceiptsService {
         where.AND = [extra]
       }
     }
-    await this.access.constrain(where, 'viaCustomer')
+    await this.access.constrainReceipts(where)
     const { skip, take } = paginateArgs(page, pageSize)
 
     const [total, rowIds] = await this.prisma.$transaction([
@@ -1394,7 +1394,7 @@ export class ReceiptsService {
     if (actorId) data.updatedById = actorId
 
     const where: Prisma.ReceiptWhereInput = { id: { in: ids } }
-    await this.access.constrain(where, 'viaCustomer')
+    await this.access.constrainReceipts(where)
 
     const result = await this.prisma.receipt.updateMany({ where, data })
     return { updated: result.count, requested: ids.length }
