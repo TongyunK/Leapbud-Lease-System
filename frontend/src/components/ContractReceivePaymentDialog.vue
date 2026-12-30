@@ -62,7 +62,7 @@ const isMobile = useIsMobile()
 const isShortViewport = useMediaQuery('(max-height: 900px)')
 const receiptPerms = useResourcePermissions('receipts')
 const { allocZ, raiseFloor } = useOverlayStackZ()
-const { colW, codeColW, textColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, textColW, dateColW, tableLayoutKey } = useTableColWidth()
 
 /** 本层列表弹窗 z；嵌套收款／浮层须盖过它（有显式 z 用显式，否则至少盖过「更多」抬高层） */
 const parentDialogZ = computed(() => {
@@ -714,15 +714,17 @@ function onViewCustomer() {
         </el-table-column>
         <el-table-column
           :label="t('receivable.fields.invoiceDate')"
-          :min-width="colW(t('receivable.fields.invoiceDate'), { contentMin: 110 })"
-          show-overflow-tooltip
+          :min-width="dateColW(t('receivable.fields.invoiceDate'))"
+          class-name="col-date"
+          label-class-name="col-date"
         >
           <template #default="{ row }">{{ row.invoiceDate || '—' }}</template>
         </el-table-column>
         <el-table-column
           :label="t('receivable.fields.paymentDueDate')"
-          :min-width="colW(t('receivable.fields.paymentDueDate'), { contentMin: 110 })"
-          show-overflow-tooltip
+          :min-width="dateColW(t('receivable.fields.paymentDueDate'))"
+          class-name="col-date"
+          label-class-name="col-date"
         >
           <template #default="{ row }">{{ row.paymentDueDate || '—' }}</template>
         </el-table-column>

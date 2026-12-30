@@ -88,6 +88,7 @@ const {
   statusColW,
   datetimeColWidth,
   auditUserColWidth,
+  dateColW,
   tableLayoutKey,
 } = useTableColWidth()
 
@@ -1127,7 +1128,9 @@ async function onImportFile(ev: Event) {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('depositRefund.fields.terminationDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('depositRefund.fields.terminationDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader
@@ -1145,7 +1148,9 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ row.terminationDate || '—' }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('depositRefund.fields.refundDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('depositRefund.fields.refundDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

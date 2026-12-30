@@ -52,11 +52,24 @@ function resolveHeaderFont(): string {
   return `700 ${size} ${resolveFontFamily()}`
 }
 
+/** `--lb-table-body` 写在 .admin-page / .related-list-drawer 上，不在 html */
+function resolveTableBodySize(): string {
+  if (typeof document === 'undefined') return '0.93rem'
+  const host =
+    document.querySelector('.related-list-drawer') ||
+    document.querySelector('.admin-page') ||
+    document.documentElement
+  return getComputedStyle(host).getPropertyValue('--lb-table-body').trim() || '0.93rem'
+}
+
 /** 表体编号/链接字重（.fk-link 为 600），字号用 --lb-table-body */
 function resolveCodeBodyFont(): string {
-  const size =
-    getComputedStyle(document.documentElement).getPropertyValue('--lb-table-body').trim() || '0.93rem'
-  return `600 ${size} ${resolveFontFamily()}`
+  return `600 ${resolveTableBodySize()} ${resolveFontFamily()}`
+}
+
+/** 表体普通文字字号，用于日期等完整显示、不换行 */
+function resolveBodyFont(): string {
+  return `400 ${resolveTableBodySize()} ${resolveFontFamily()}`
 }
 
 function resolveBadgeFont(): string {
@@ -135,6 +148,33 @@ export function useTableColWidth() {
     return measureTableColWidth(label, {
       interactive: opts.interactive,
       contentMin: opts.contentMin ?? TEXT_COL_CONTENT_MIN[kind],
+    })
+  }
+
+  /**
+   * 日期列（YYYY-MM-DD）：按表头与日期样本文本测宽，刚好完整显示且不换行。
+   * 无 samples 时按 `2026-12-30` 估宽。
+   */
+  function dateColW(
+    label: string,
+    opts: {
+      interactive?: boolean
+      samples?: Array<string | null | undefined>
+    } = {},
+  ): number {
+    void locale.value
+    const samples = (opts.samples ?? [])
+      .map((s) => String(s ?? '').trim())
+      .filter(Boolean)
+    const texts = samples.length ? [...samples, '2026-12-30'] : ['2026-12-30']
+    const contentMin = Math.max(
+      ...texts.map((s) =>
+        Math.ceil(estimateTextWidth(s, resolveBodyFont()) + HEADER_CELL_PAD + WIDTH_SLACK),
+      ),
+    )
+    return measureTableColWidth(label, {
+      interactive: opts.interactive,
+      contentMin,
     })
   }
 
@@ -239,6 +279,7 @@ export function useTableColWidth() {
     colW,
     textColW,
     codeColW,
+    dateColW,
     statusColW,
     plainLabelsColW,
     datetimeColWidth,

@@ -46,7 +46,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
-const { colW, codeColW, textColW, statusColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, textColW, statusColW, dateColW, tableLayoutKey } = useTableColWidth()
 const contracts = ref<ContractRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -240,13 +240,17 @@ function statusLabel(status: string) {
           </el-table-column>
           <el-table-column
             :label="t('contract.fields.startDate')"
-            :min-width="colW(t('contract.fields.startDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('contract.fields.startDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.startDate || '—' }}</template>
           </el-table-column>
           <el-table-column
             :label="t('contract.fields.endDate')"
-            :min-width="colW(t('contract.fields.endDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('contract.fields.endDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.endDate || '—' }}</template>
           </el-table-column>

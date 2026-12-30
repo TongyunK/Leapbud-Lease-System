@@ -49,7 +49,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
-const { colW, codeColW, textColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, textColW, dateColW, tableLayoutKey } = useTableColWidth()
 const settlements = ref<ContractSettlementRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -253,7 +253,9 @@ function onRowClick(row: ContractSettlementRecord, column?: { type?: string }, e
           </el-table-column>
           <el-table-column
             :label="t('contractSettlement.fields.terminationDate')"
-            :min-width="colW(t('contractSettlement.fields.terminationDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('contractSettlement.fields.terminationDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.terminationDate || '—' }}</template>
           </el-table-column>

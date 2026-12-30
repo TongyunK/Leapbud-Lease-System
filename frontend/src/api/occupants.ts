@@ -68,8 +68,11 @@ export type OccupantWritePayload = Partial<
   >
 > & { name: string }
 
-export function createOccupantApi(payload: OccupantWritePayload) {
-  return request.post<OccupantRecord>('/occupants', payload)
+export function createOccupantApi(
+  payload: OccupantWritePayload,
+  opts?: { silentError?: boolean },
+) {
+  return request.post<OccupantRecord>('/occupants', payload, { silentError: opts?.silentError })
 }
 
 export function updateOccupantApi(id: string, payload: Partial<OccupantWritePayload>) {

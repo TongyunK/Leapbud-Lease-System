@@ -72,7 +72,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const isMobile = useIsMobile()
 const perms = useResourcePermissions('receivables')
-const { colW, codeColW, statusColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, statusColW, dateColW, tableLayoutKey } = useTableColWidth()
 
 const validityLabels = computed(() => [
   t('receivable.quickFilterActive'),
@@ -426,7 +426,9 @@ async function onToolbarDelete() {
           </el-table-column>
           <el-table-column
             :label="t('receivable.fields.paymentDueDate')"
-            :min-width="colW(t('receivable.fields.paymentDueDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('receivable.fields.paymentDueDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.paymentDueDate || '—' }}</template>
           </el-table-column>

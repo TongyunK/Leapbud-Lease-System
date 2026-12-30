@@ -5,6 +5,7 @@ import type { ReceivableRecord } from '@/types/receivable'
 import type { ReceivableWriteoffRecord } from '@/types/contract-settlement'
 import { fetchWriteoffsByReceivable } from '@/api/contract-settlements'
 import { useIsMobile } from '@/composables/useMediaQuery'
+import { useTableColWidth } from '@/composables/useTableColWidth'
 import AuditDetailSection from '@/components/AuditDetailSection.vue'
 import CountListPill from '@/components/CountListPill.vue'
 import DrawerDetailHeader from '@/components/DrawerDetailHeader.vue'
@@ -47,6 +48,7 @@ const emit = defineEmits<{
 
 const { t, te } = useI18n()
 const isMobile = useIsMobile()
+const { dateColW, tableLayoutKey } = useTableColWidth()
 const writeoffs = ref<ReceivableWriteoffRecord[]>([])
 const writeoffsLoading = ref(false)
 
@@ -434,6 +436,7 @@ watch(
       <section class="detail-section">
         <h3>{{ t('receivable.sections.writeoffs') }}</h3>
         <el-table
+          :key="tableLayoutKey"
           v-loading="writeoffsLoading"
           :data="writeoffs"
           border
@@ -462,7 +465,9 @@ watch(
           <el-table-column
             prop="writeoffDate"
             :label="t('receivable.fields.writeoffDate')"
-            width="120"
+            :min-width="dateColW(t('receivable.fields.writeoffDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           />
         </el-table>
       </section>

@@ -106,15 +106,24 @@ export function previewCustomerCodeApi() {
   return request.get<{ code: string }>('/customers/code-preview')
 }
 
-export function createCustomerApi(payload: CustomerWritePayload) {
-  return request.post<CustomerRecord>('/customers', payload)
+export function createCustomerApi(
+  payload: CustomerWritePayload,
+  opts?: { silentError?: boolean },
+) {
+  return request.post<CustomerRecord>('/customers', payload, { silentError: opts?.silentError })
 }
 
-export function updateCustomerApi(id: string, payload: Partial<CustomerWritePayload>) {
-  return request.patch<CustomerRecord>(`/customers/${id}`, payload).then((res) => {
-    invalidateAllPrintPdfCaches()
-    return res
-  })
+export function updateCustomerApi(
+  id: string,
+  payload: Partial<CustomerWritePayload>,
+  opts?: { silentError?: boolean },
+) {
+  return request
+    .patch<CustomerRecord>(`/customers/${id}`, payload, { silentError: opts?.silentError })
+    .then((res) => {
+      invalidateAllPrintPdfCaches()
+      return res
+    })
 }
 
 export function deleteCustomerApi(id: string) {
@@ -144,9 +153,14 @@ export type CustomerBatchUpdatePayload = {
   agreementTemplateId?: string | null
 }
 
-export function batchUpdateCustomersApi(payload: CustomerBatchUpdatePayload) {
+export function batchUpdateCustomersApi(
+  payload: CustomerBatchUpdatePayload,
+  opts?: { silentError?: boolean },
+) {
   return request
-    .post<{ updated: number; requested: number }>('/customers/batch-update', payload)
+    .post<{ updated: number; requested: number }>('/customers/batch-update', payload, {
+      silentError: opts?.silentError,
+    })
     .then((res) => {
       invalidateAllPrintPdfCaches()
       return res

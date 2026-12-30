@@ -44,7 +44,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
-const { colW, textColW, codeColW, statusColW, datetimeColWidth, tableLayoutKey } = useTableColWidth()
+const { colW, textColW, codeColW, statusColW, datetimeColWidth, dateColW, tableLayoutKey } = useTableColWidth()
 const requirements = ref<CustomerRequirementRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -250,7 +250,9 @@ function onRowClick(row: CustomerRequirementRecord, column?: { type?: string }, 
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('customerRequirement.fields.requirementDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('customerRequirement.fields.requirementDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

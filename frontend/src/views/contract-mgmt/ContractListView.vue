@@ -223,7 +223,7 @@ const customerPerms = useResourcePermissions('customers')
 const receiptPerms = useResourcePermissions('receipts')
 const settlementPerms = useResourcePermissions('contractSettlements')
 const refundOrderPerms = useResourcePermissions('refundOrders')
-const { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, tableLayoutKey } =
+const { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, dateColW, tableLayoutKey } =
   useTableColWidth()
 
 const receivePayVisible = ref(false)
@@ -5259,7 +5259,9 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             <template #default="{ row }">{{ row.salesManager || '—' }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('contract.fields.startDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('contract.fields.startDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader
@@ -5284,7 +5286,9 @@ function onOpenDepositRefundFromList(record: DepositRefundRecord) {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('contract.fields.endDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('contract.fields.endDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

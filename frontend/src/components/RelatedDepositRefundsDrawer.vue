@@ -46,7 +46,7 @@ const emit = defineEmits<{ openDepositRefund: [record: DepositRefundRecord] }>()
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
-const { colW, codeColW, statusColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, statusColW, dateColW, tableLayoutKey } = useTableColWidth()
 const refunds = ref<DepositRefundRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -226,13 +226,17 @@ function statusLabel(status: string) {
           </el-table-column>
           <el-table-column
             :label="t('depositRefund.fields.terminationDate')"
-            :min-width="colW(t('depositRefund.fields.terminationDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('depositRefund.fields.terminationDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.terminationDate || '—' }}</template>
           </el-table-column>
           <el-table-column
             :label="t('depositRefund.fields.refundDate')"
-            :min-width="colW(t('depositRefund.fields.refundDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('depositRefund.fields.refundDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.refundDate || '—' }}</template>
           </el-table-column>

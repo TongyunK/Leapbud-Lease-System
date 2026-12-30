@@ -68,7 +68,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const isMobile = useIsMobile()
 const perms = useResourcePermissions('receipts')
-const { colW, codeColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, dateColW, tableLayoutKey } = useTableColWidth()
 
 function joinedCodeSamples(values: Array<string | null | undefined>) {
   return values.flatMap((v) =>
@@ -414,7 +414,9 @@ async function onToolbarDelete() {
           </el-table-column>
           <el-table-column
             :label="t('receipt.fields.paymentDate')"
-            :min-width="colW(t('receipt.fields.paymentDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('receipt.fields.paymentDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.paymentDate || '—' }}</template>
           </el-table-column>

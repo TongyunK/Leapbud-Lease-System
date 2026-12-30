@@ -52,7 +52,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
-const { colW, codeColW, statusColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, statusColW, dateColW, tableLayoutKey } = useTableColWidth()
 const rows = ref<CashFlowRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -415,7 +415,9 @@ function onRowClick(row: CashFlowRecord, column?: { type?: string }, event?: Eve
           </el-table-column>
           <el-table-column
             :label="t('cashFlow.fields.flowDate')"
-            :min-width="colW(t('cashFlow.fields.flowDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('cashFlow.fields.flowDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.flowDate || '—' }}</template>
           </el-table-column>

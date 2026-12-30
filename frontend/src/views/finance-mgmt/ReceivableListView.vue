@@ -96,6 +96,7 @@ const {
   statusColW,
   datetimeColWidth,
   auditUserColWidth,
+  dateColW,
   tableLayoutKey,
 } = useTableColWidth()
 const receiptLinkTableEn = computed(() => String(locale.value).toLowerCase().startsWith('en'))
@@ -1929,7 +1930,9 @@ async function onImportFile(ev: Event) {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('receivable.fields.invoiceDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('receivable.fields.invoiceDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader
@@ -1948,8 +1951,10 @@ async function onImportFile(ev: Event) {
           </el-table-column>
           <el-table-column
             :min-width="
-              colW(t('receivable.fields.paymentDueDate'), { interactive: true, contentMin: 110 })
+              dateColW(t('receivable.fields.paymentDueDate'), { interactive: true })
             "
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

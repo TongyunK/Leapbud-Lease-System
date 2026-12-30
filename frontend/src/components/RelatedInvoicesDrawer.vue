@@ -66,7 +66,7 @@ const isMobile = useIsMobile()
 const perms = useResourcePermissions('invoices')
 const canCreate = computed(() => perms.create && Boolean(props.contract?.id))
 const createVisible = ref(false)
-const { colW, codeColW, statusColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, statusColW, dateColW, tableLayoutKey } = useTableColWidth()
 const {
   tableRef,
   selectedRows,
@@ -413,13 +413,17 @@ async function onToolbarDelete() {
           </el-table-column>
           <el-table-column
             :label="t('invoice.fields.invoiceDate')"
-            :min-width="colW(t('invoice.fields.invoiceDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('invoice.fields.invoiceDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.invoiceDate || '—' }}</template>
           </el-table-column>
           <el-table-column
             :label="t('invoice.fields.paymentDueDate')"
-            :min-width="colW(t('invoice.fields.paymentDueDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('invoice.fields.paymentDueDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.paymentDueDate || '—' }}</template>
           </el-table-column>

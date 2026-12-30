@@ -70,6 +70,7 @@ import {
   normalizeWhatsappPhone,
 } from '@/utils/whatsappPhone'
 import { packFilterValues } from '@/utils/columnFilter'
+import { extractApiErrorMessage } from '@/utils/apiErrorMessage'
 import {
   customerIoTemplateExampleRow,
   customerToIoRow,
@@ -373,7 +374,9 @@ async function onBatchEditSubmit() {
     const chunkSize = 100
     for (let i = 0; i < ids.length; i += chunkSize) {
       const chunk = ids.slice(i, i + chunkSize)
-      const { data } = await batchUpdateCustomersApi(buildBatchUpdatePayload(chunk))
+      const { data } = await batchUpdateCustomersApi(buildBatchUpdatePayload(chunk), {
+        silentError: true,
+      })
       updated += data.updated || 0
     }
     batchEditVisible.value = false
@@ -392,8 +395,9 @@ async function onBatchEditSubmit() {
       )
     }
   } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : String(e)
-    await ElMessageBox.alert(message, t('common.error'), { type: 'error' })
+    await ElMessageBox.alert(extractApiErrorMessage(e, t('common.error')), t('common.error'), {
+      type: 'error',
+    })
   } finally {
     batchEditing.value = false
   }
@@ -766,73 +770,93 @@ function payloadFromForm(opts?: { includeOccupant?: boolean }) {
   }
 }
 
+async function alertFormTip(message: string) {
+  await ElMessageBox.alert(message, t('common.tip'), {
+    type: 'warning',
+    confirmButtonText: t('common.confirm'),
+  })
+}
+
 async function saveForm() {
   if (!form.name.trim()) {
-    ElMessage.warning(t('customer.nameRequired'))
+    await alertFormTip(t('customer.nameRequired'))
     return
   }
   if (!form.accountManagerId.trim()) {
-    ElMessage.warning(t('customer.managerRequired'))
+    await alertFormTip(t('customer.managerRequired'))
     return
   }
   if (!form.buildingId.trim()) {
-    ElMessage.warning(t('customer.buildingRequired'))
+    await alertFormTip(t('customer.buildingRequired'))
     return
   }
   if (!editing.value && useExistingOccupant.value && !linkOccupantId.value) {
-    ElMessage.warning(t('customer.occupantSelectRequired'))
+    await alertFormTip(t('customer.occupantSelectRequired'))
     return
   }
   if (editing.value && !isCreatingOccupant.value && !primaryOccupantSelect.value) {
-    ElMessage.warning(t('customer.occupantSelectRequired'))
+    await alertFormTip(t('customer.occupantSelectRequired'))
     return
   }
   if (!occupantForm.name.trim()) {
-    ElMessage.warning(t('customer.occupantNameRequired'))
+    await alertFormTip(t('customer.occupantNameRequired'))
     return
   }
   if (!occupantForm.whatsapp.trim()) {
-    ElMessage.warning(t('customer.occupantWhatsappRequired'))
+    await alertFormTip(t('customer.occupantWhatsappRequired'))
     return
   }
   if (!occupantForm.mobilePhone.trim()) {
-    ElMessage.warning(t('customer.occupantMobilePhoneRequired'))
+    await alertFormTip(t('customer.occupantMobilePhoneRequired'))
     return
   }
   if (!occupantForm.notifyChannels.length) {
-    await ElMessageBox.alert(t('occupant.notifyChannelsRequired'), t('common.tip'), {
-      type: 'warning',
-      confirmButtonText: t('common.confirm'),
-    })
+    await alertFormTip(t('occupant.notifyChannelsRequired'))
     return
   }
   try {
     if (editing.value && isCreatingOccupant.value) {
       const occPayload = buildOccupantPayload()
-      const { data: createdOcc } = await createOccupantApi({
-        ...occPayload,
-        customerId: editing.value.id,
-        customerCode: form.customerCode.trim(),
-      })
+      const { data: createdOcc } = await createOccupantApi(
+        {
+          ...occPayload,
+          customerId: editing.value.id,
+          customerCode: form.customerCode.trim(),
+        },
+        { silentError: true },
+      )
       primaryOccupantId.value = createdOcc.id
       await updateCustomerApi(
         editing.value.id,
         payloadFromForm({ includeOccupant: false }),
+        { silentError: true },
       )
-      ElMessage.success(t('customer.updated'))
+      await ElMessageBox.alert(t('customer.updated'), t('common.success'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     } else if (editing.value) {
-      await updateCustomerApi(editing.value.id, payloadFromForm())
-      ElMessage.success(t('customer.updated'))
+      await updateCustomerApi(editing.value.id, payloadFromForm(), { silentError: true })
+      await ElMessageBox.alert(t('customer.updated'), t('common.success'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     } else {
-      await createCustomerApi(payloadFromForm())
-      ElMessage.success(t('customer.created'))
+      await createCustomerApi(payloadFromForm(), { silentError: true })
+      await ElMessageBox.alert(t('customer.created'), t('common.success'), {
+        type: 'success',
+        confirmButtonText: t('common.confirm'),
+      })
     }
     formVisible.value = false
     await loadList()
     void loadNameContactFilterOptions()
     resetPage()
-  } catch {
-    /* interceptor */
+  } catch (e: unknown) {
+    await ElMessageBox.alert(extractApiErrorMessage(e, t('common.error')), t('common.error'), {
+      type: 'error',
+      confirmButtonText: t('common.confirm'),
+    })
   }
 }
 

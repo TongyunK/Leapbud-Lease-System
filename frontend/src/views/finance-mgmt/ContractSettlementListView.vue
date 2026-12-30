@@ -113,6 +113,7 @@ const {
   statusColW,
   datetimeColWidth,
   auditUserColWidth,
+  dateColW,
   tableLayoutKey,
 } = useTableColWidth()
 
@@ -2032,13 +2033,10 @@ onMounted(() => {
           </el-table-column>
           <el-table-column
             :min-width="
-              colW(t('contractSettlement.fields.terminationDate'), {
-                interactive: true,
-                contentMin: 108,
-              })
+              dateColW(t('contractSettlement.fields.terminationDate'), { interactive: true })
             "
-            class-name="col-datetime"
-            label-class-name="col-datetime"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

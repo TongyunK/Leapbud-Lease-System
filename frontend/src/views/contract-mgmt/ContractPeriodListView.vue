@@ -68,7 +68,7 @@ const listActionColWidth = computed(() =>
     perms.delete && t('common.delete'),
   ]),
 )
-const { colW, textColW, codeColW, datetimeColWidth, tableLayoutKey } = useTableColWidth()
+const { colW, textColW, codeColW, datetimeColWidth, dateColW, tableLayoutKey } = useTableColWidth()
 
 const keyword = ref('')
 const loading = ref(false)
@@ -857,7 +857,9 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ periodDurationLabel(row) }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('contractPeriod.fields.startDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('contractPeriod.fields.startDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader
@@ -875,7 +877,9 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ row.startDate || '—' }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('contractPeriod.fields.endDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('contractPeriod.fields.endDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

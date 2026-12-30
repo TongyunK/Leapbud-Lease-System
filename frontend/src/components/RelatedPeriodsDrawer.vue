@@ -33,7 +33,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const isMobile = useIsMobile()
-const { colW, codeColW, textColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, textColW, dateColW, tableLayoutKey } = useTableColWidth()
 const periods = ref<ContractPeriodListRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -152,13 +152,17 @@ function onRowClick(row: ContractPeriodListRecord, column?: { type?: string }, e
           </el-table-column>
           <el-table-column
             :label="t('contractPeriod.fields.startDate')"
-            :min-width="colW(t('contractPeriod.fields.startDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('contractPeriod.fields.startDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.startDate || '—' }}</template>
           </el-table-column>
           <el-table-column
             :label="t('contractPeriod.fields.endDate')"
-            :min-width="colW(t('contractPeriod.fields.endDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('contractPeriod.fields.endDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.endDate || '—' }}</template>
           </el-table-column>

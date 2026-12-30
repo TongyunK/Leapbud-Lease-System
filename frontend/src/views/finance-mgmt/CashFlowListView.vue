@@ -66,6 +66,7 @@ const {
   statusColW,
   datetimeColWidth,
   auditUserColWidth,
+  dateColW,
   tableLayoutKey,
 } = useTableColWidth()
 
@@ -804,7 +805,9 @@ onMounted(() => {
             </template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('cashFlow.fields.flowDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('cashFlow.fields.flowDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

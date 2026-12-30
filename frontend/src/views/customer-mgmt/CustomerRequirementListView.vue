@@ -112,7 +112,7 @@ const requirementActionColWidth = computed(() => {
   if (perms.purge) labels.push(t('common.delete'))
   return measureActionColWidth(labels)
 })
-const { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, tableLayoutKey } = useTableColWidth()
+const { colW, textColW, codeColW, statusColW, datetimeColWidth, auditUserColWidth, dateColW, tableLayoutKey } = useTableColWidth()
 
 const formVisible = ref(false)
 const editing = ref<CustomerRequirementRecord | null>(null)
@@ -1421,7 +1421,9 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ row.salesManager || '—' }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('customerRequirement.fields.requirementDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('customerRequirement.fields.requirementDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader

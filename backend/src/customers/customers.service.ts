@@ -109,6 +109,23 @@ export class CustomersService {
     private readonly systemSettings: SystemSettingsService,
   ) {}
 
+  /** 关联计数与当前顶栏大厦视图对齐，避免列表数字点开后抽屉为空 */
+  private async scopedCustomerInclude() {
+    const [viewIds, activeIds] = await Promise.all([
+      this.access.viewIds(),
+      this.access.accessibleActiveIds(),
+    ]);
+    return customerInclude(viewIds, activeIds);
+  }
+
+  private async scopedCustomerListInclude() {
+    const [viewIds, activeIds] = await Promise.all([
+      this.access.viewIds(),
+      this.access.accessibleActiveIds(),
+    ]);
+    return customerListInclude(viewIds, activeIds);
+  }
+
   private async normalizeOccupantNotifyChannels(
     requested: OccupantNotifyChannel[],
   ): Promise<OccupantNotifyChannel[]> {
@@ -135,6 +152,57 @@ export class CustomersService {
     const building = await this.prisma.building.findUnique({ where: { id } });
     if (!building) throw new NotFoundException(`Building ${id} not found`);
     return id;
+  }
+
+  /**
+   * 更改所属大厦时：客户若已在其他大厦有合约，则禁止改到目标大厦。
+   * 旧数据不在这里纠正，只拦截本次修改。
+   */
+  private async assertNoContractsInOtherBuildings(
+    customers: Array<{ id: string; customerCode: string; buildingId: string | null }>,
+    nextBuildingId: string,
+  ) {
+    const changing = customers.filter(
+      (row) => (row.buildingId?.trim() || '') !== nextBuildingId,
+    );
+    if (!changing.length) return;
+
+    const conflicts = await this.prisma.contract.findMany({
+      where: {
+        customerId: { in: changing.map((row) => row.id) },
+        room: { buildingId: { not: nextBuildingId } },
+      },
+      select: {
+        contractCode: true,
+        customerId: true,
+        customer: { select: { customerCode: true } },
+        room: { select: { building: { select: { name: true } } } },
+      },
+      orderBy: [{ customer: { customerCode: 'asc' } }, { contractCode: 'asc' }],
+    });
+    if (!conflicts.length) return;
+
+    const byCustomer = new Map<string, { code: string; buildings: Set<string>; contracts: string[] }>();
+    for (const row of conflicts) {
+      const code = row.customer.customerCode || row.customerId;
+      const hit = byCustomer.get(row.customerId) ?? {
+        code,
+        buildings: new Set<string>(),
+        contracts: [],
+      };
+      const buildingName = row.room?.building?.name?.trim();
+      if (buildingName) hit.buildings.add(buildingName);
+      if (row.contractCode) hit.contracts.push(row.contractCode);
+      byCustomer.set(row.customerId, hit);
+    }
+
+    const parts = [...byCustomer.values()].map((item) => {
+      const buildings = [...item.buildings].join('、') || '其他大廈';
+      const contracts = item.contracts.slice(0, 3).join('、');
+      const more = item.contracts.length > 3 ? ' 等' : '';
+      return `客戶「${item.code}」已在「${buildings}」有合約（${contracts}${more}）`;
+    });
+    throw new BadRequestException(`${parts.join('；')}，不可更改所屬大廈`);
   }
 
   private async assertAgreementTemplate(templateId: string | null | undefined) {
@@ -235,11 +303,12 @@ export class CustomersService {
     const where = this.buildListWhere(params);
     await this.access.constrain(where, 'customer');
 
+    const listInclude = await this.scopedCustomerListInclude();
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.customer.count({ where }),
       this.prisma.customer.findMany({
         where,
-        include: customerListInclude,
+        include: listInclude,
         orderBy: this.buildListOrderBy(params.sortBy, params.sortDir),
         ...paginateArgs(page, pageSize),
       }),
@@ -470,7 +539,7 @@ export class CustomersService {
   async findOne(id: string) {
     const row = await this.prisma.customer.findUnique({
       where: { id },
-      include: customerInclude,
+      include: await this.scopedCustomerInclude(),
     });
     if (!row) throw new NotFoundException(`Customer ${id} not found`);
     await this.access.assertCustomerId(row.id);
@@ -530,6 +599,7 @@ export class CustomersService {
     const actorId = actor || null;
 
     try {
+      const include = await this.scopedCustomerInclude();
       const row = await this.prisma.$transaction(async (tx) => {
         if (linkOccupantId) {
           const existing = await tx.occupant.findUnique({ where: { id: linkOccupantId } });
@@ -625,7 +695,7 @@ export class CustomersService {
 
         return tx.customer.findUniqueOrThrow({
           where: { id: created.id },
-          include: customerInclude,
+          include,
         });
       });
       return toCustomerDto(row);
@@ -645,6 +715,18 @@ export class CustomersService {
     if (dto.buildingId !== undefined) {
       if (!s(dto.buildingId)) throw new BadRequestException('buildingId is required');
       buildingId = await this.assertBuilding(dto.buildingId);
+      if (buildingId) {
+        await this.assertNoContractsInOtherBuildings(
+          [
+            {
+              id: existing.id,
+              customerCode: existing.customerCode,
+              buildingId: existing.buildingId,
+            },
+          ],
+          buildingId,
+        );
+      }
     }
 
     let agreementTemplateId: string | null | undefined = undefined;
@@ -667,6 +749,7 @@ export class CustomersService {
       dto.primaryOccupantId === null ? null : s(dto.primaryOccupantId) || undefined;
 
     try {
+      const include = await this.scopedCustomerInclude();
       const row = await this.prisma.$transaction(async (tx) => {
         let nextPrimaryId = existing.primaryOccupantId;
 
@@ -787,7 +870,7 @@ export class CustomersService {
             primaryOccupantId: nextPrimaryId,
             ...(actorId ? { updatedById: actorId } : {}),
           },
-          include: customerInclude,
+          include,
         });
       });
       return toCustomerDto(row);
@@ -937,6 +1020,14 @@ export class CustomersService {
 
     const where: Prisma.CustomerWhereInput = { id: { in: ids } };
     await this.access.constrain(where, 'customer');
+
+    if (typeof data.buildingId === 'string' && data.buildingId.trim()) {
+      const rows = await this.prisma.customer.findMany({
+        where,
+        select: { id: true, customerCode: true, buildingId: true },
+      });
+      await this.assertNoContractsInOtherBuildings(rows, data.buildingId.trim());
+    }
 
     const result = await this.prisma.customer.updateMany({ where, data });
     return { updated: result.count, requested: ids.length };

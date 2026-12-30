@@ -1,4 +1,4 @@
-import type { Building, Customer, DocumentTemplate, Occupant } from '@prisma/client';
+import type { Building, Customer, DocumentTemplate, Occupant, Prisma } from '@prisma/client';
 import { ContractSettlementType } from '@prisma/client';
 import { auditActorLabel, auditUserInclude, auditUserSelect, type AuditUserRef } from '../common/audit';
 import { parseOccupantNotifyChannels } from '../common/notify-channels';
@@ -74,35 +74,75 @@ const primaryOccupantListSelect = {
   email: true,
 } as const;
 
-/** 客户关联子表计数（列表/详情共用） */
-const customerCountSelect = {
-  occupants: true,
-  requirements: true,
-  contracts: true,
-  invoices: true,
-  receivables: true,
-  receipts: true,
-  contractSettlements: { where: { type: ContractSettlementType.VACATE } },
-  depositRefunds: true,
-} as const;
+/**
+ * 客户关联子表计数：与当前大厦视图下的关联列表一致。
+ * 合约／发票／退租／退按金按房间大厦（viewIds）；应收／收据按列表 constrain 的启用大厦。
+ */
+export function customerCountSelect(
+  viewIds: string[],
+  activeIds: string[],
+): Prisma.CustomerCountOutputTypeSelect {
+  const roomInView = { buildingId: { in: viewIds } };
+  const roomActive = { buildingId: { in: activeIds } };
+  return {
+    occupants: true,
+    requirements: true,
+    contracts: { where: { room: roomInView } },
+    invoices: { where: { room: roomInView } },
+    receivables: { where: { invoice: { room: roomActive } } },
+    receipts: {
+      where: {
+        OR: [
+          { invoice: { room: roomActive } },
+          { invoiceId: null, contract: { room: roomActive } },
+          { receivable: { invoice: { room: roomActive } } },
+          {
+            allocations: {
+              some: {
+                OR: [
+                  { invoice: { room: roomActive } },
+                  { receivable: { invoice: { room: roomActive } } },
+                ],
+              },
+            },
+          },
+          {
+            invoiceId: null,
+            contractId: null,
+            receivableId: null,
+            allocations: { none: {} },
+          },
+        ],
+      },
+    },
+    contractSettlements: {
+      where: { type: ContractSettlementType.VACATE, room: roomInView },
+    },
+    depositRefunds: { where: { room: roomInView } },
+  };
+}
 
-const customerInclude = {
-  _count: { select: customerCountSelect },
-  building: { select: { id: true, name: true } },
-  agreementTemplate: { select: { id: true, name: true } },
-  accountManagerUser: { select: auditUserSelect },
-  primaryOccupant: { select: primaryOccupantSelect },
-  ...auditUserInclude,
-} as const;
+export function customerInclude(viewIds: string[], activeIds: string[]) {
+  return {
+    _count: { select: customerCountSelect(viewIds, activeIds) },
+    building: { select: { id: true, name: true } },
+    agreementTemplate: { select: { id: true, name: true } },
+    accountManagerUser: { select: auditUserSelect },
+    primaryOccupant: { select: primaryOccupantSelect },
+    ...auditUserInclude,
+  };
+}
 
-const customerListInclude = {
-  _count: { select: customerCountSelect },
-  building: { select: { id: true, name: true } },
-  agreementTemplate: { select: { id: true, name: true } },
-  accountManagerUser: { select: auditUserSelect },
-  primaryOccupant: { select: primaryOccupantListSelect },
-  ...auditUserInclude,
-} as const;
+export function customerListInclude(viewIds: string[], activeIds: string[]) {
+  return {
+    _count: { select: customerCountSelect(viewIds, activeIds) },
+    building: { select: { id: true, name: true } },
+    agreementTemplate: { select: { id: true, name: true } },
+    accountManagerUser: { select: auditUserSelect },
+    primaryOccupant: { select: primaryOccupantListSelect },
+    ...auditUserInclude,
+  };
+}
 
 const occupantInclude = {
   customer: { select: { id: true, customerCode: true, name: true } },
@@ -123,8 +163,6 @@ const occupantLiteSelect = {
 } as const;
 
 export {
-  customerInclude,
-  customerListInclude,
   occupantInclude,
   occupantLiteSelect,
   primaryOccupantSelect,

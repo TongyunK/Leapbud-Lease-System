@@ -40,7 +40,7 @@ const emit = defineEmits<{
 
 const { t, te } = useI18n()
 const isMobile = useIsMobile()
-const { colW, codeColW, tableLayoutKey } = useTableColWidth()
+const { colW, codeColW, dateColW, tableLayoutKey } = useTableColWidth()
 const rows = ref<ReceivableWriteoffRecord[]>([])
 const loading = ref(false)
 const keyword = ref('')
@@ -223,7 +223,9 @@ watch(
           </el-table-column>
           <el-table-column
             :label="t('contractSettlement.fields.writeoffDate')"
-            :min-width="colW(t('contractSettlement.fields.writeoffDate'), { contentMin: 110 })"
+            :min-width="dateColW(t('contractSettlement.fields.writeoffDate'))"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #default="{ row }">{{ row.writeoffDate || '—' }}</template>
           </el-table-column>

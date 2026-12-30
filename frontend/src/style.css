@@ -1398,6 +1398,14 @@ button {
   text-overflow: clip;
 }
 
+/* 日期列：完整显示 YYYY-MM-DD，不换行（含关联抽屉） */
+.el-table .col-date .cell,
+.related-list__table .col-date .cell {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+}
+
 /* 业务编号列：完整显示，不省略号截断 */
 .table-card .el-table .col-code .cell,
 .related-list__table .col-code .cell {

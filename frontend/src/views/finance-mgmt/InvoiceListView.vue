@@ -159,6 +159,7 @@ const {
   plainLabelsColW,
   datetimeColWidth,
   auditUserColWidth,
+  dateColW,
   tableLayoutKey,
 } = useTableColWidth()
 
@@ -3569,7 +3570,9 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ moneyOrDash(row.amount) }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('invoice.fields.invoiceDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('invoice.fields.invoiceDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader
@@ -3587,7 +3590,9 @@ async function onImportFile(ev: Event) {
             <template #default="{ row }">{{ row.invoiceDate || '—' }}</template>
           </el-table-column>
           <el-table-column
-            :min-width="colW(t('invoice.fields.paymentDueDate'), { interactive: true, contentMin: 110 })"
+            :min-width="dateColW(t('invoice.fields.paymentDueDate'), { interactive: true })"
+            class-name="col-date"
+            label-class-name="col-date"
           >
             <template #header>
               <TableColumnHeader
