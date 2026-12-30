@@ -3187,7 +3187,7 @@ export default {
     shortRoomFilterAria: '短租房間篩選',
     shortRoomFilterBuildingAll: '全部大廈',
     shortRoomFilterSizeAll: '全部面積',
-    shortRoomEmpty: '此條件下暫無可用房間',
+    shortRoomEmpty: '此條件下暫無可短租房間',
     shortCustomerEmpty: '暫無符合條件的客戶',
     quickCreateCustomer: '＋ 新增客戶',
     quickCreateRoom: '＋ 新增房間',

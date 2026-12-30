@@ -3253,7 +3253,7 @@ export default {
     shortRoomFilterAria: 'Short-term room filters',
     shortRoomFilterBuildingAll: 'All buildings',
     shortRoomFilterSizeAll: 'All sizes',
-    shortRoomEmpty: 'No available rooms for this filter',
+    shortRoomEmpty: 'No short-term rooms for this filter',
     shortCustomerEmpty: 'No matching customers',
     quickCreateCustomer: '+ Add customer',
     quickCreateRoom: '+ Add room',

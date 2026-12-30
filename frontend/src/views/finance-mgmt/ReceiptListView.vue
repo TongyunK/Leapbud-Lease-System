@@ -652,6 +652,16 @@ async function openCashFlowSide(row: CashFlowRecord) {
   cashFlowDrawer.value = true
 }
 
+/** 多发票／多应收会拼成「A, B, C」；列宽只按单个编号测，避免被拼接串撑开 */
+function joinedCodeSamples(values: Array<string | null | undefined>) {
+  return values.flatMap((v) =>
+    String(v || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+}
+
 const codeLayoutKey = computed(() =>
   [
     codeColW(t('receipt.fields.receiptCode'), {
@@ -664,11 +674,11 @@ const codeLayoutKey = computed(() =>
     }),
     codeColW(t('receipt.fields.invoiceCode'), {
       interactive: true,
-      samples: list.value.map((r) => r.invoiceCode),
+      samples: joinedCodeSamples(list.value.map((r) => r.invoiceCode)),
     }),
     codeColW(t('receipt.fields.receivableCode'), {
       interactive: true,
-      samples: list.value.map((r) => r.receivableCode),
+      samples: joinedCodeSamples(list.value.map((r) => r.receivableCode)),
     }),
   ].join('-'),
 )
@@ -2513,11 +2523,12 @@ async function onImportFile(ev: Event) {
             :width="
               codeColW(t('receipt.fields.invoiceCode'), {
                 interactive: true,
-                samples: list.map((r) => r.invoiceCode),
+                samples: joinedCodeSamples(list.map((r) => r.invoiceCode)),
               })
             "
-            class-name="col-code"
-            label-class-name="col-code"
+            class-name="col-joined-code"
+            label-class-name="col-joined-code"
+            show-overflow-tooltip
           >
             <template #header>
               <TableColumnHeader
@@ -2541,18 +2552,21 @@ async function onImportFile(ev: Event) {
               >
                 {{ row.invoiceCode || '—' }}
               </button>
-              <span v-else>{{ row.invoiceCode || '—' }}</span>
+              <span v-else class="joined-code-text" :title="row.invoiceCode || undefined">{{
+                row.invoiceCode || '—'
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column
             :width="
               codeColW(t('receipt.fields.receivableCode'), {
                 interactive: true,
-                samples: list.map((r) => r.receivableCode),
+                samples: joinedCodeSamples(list.map((r) => r.receivableCode)),
               })
             "
-            class-name="col-code"
-            label-class-name="col-code"
+            class-name="col-joined-code"
+            label-class-name="col-joined-code"
+            show-overflow-tooltip
           >
             <template #header>
               <TableColumnHeader
@@ -2576,7 +2590,9 @@ async function onImportFile(ev: Event) {
               >
                 {{ row.receivableCode || '—' }}
               </button>
-              <span v-else>{{ row.receivableCode || '—' }}</span>
+              <span v-else class="joined-code-text" :title="row.receivableCode || undefined">{{
+                row.receivableCode || '—'
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column
@@ -3370,6 +3386,21 @@ async function onImportFile(ev: Event) {
 </template>
 
 <style scoped>
+.table-card :deep(.el-table .col-joined-code .cell) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joined-code-text {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 .receipt-amount-cell {
   display: inline-flex;
   flex-direction: column;

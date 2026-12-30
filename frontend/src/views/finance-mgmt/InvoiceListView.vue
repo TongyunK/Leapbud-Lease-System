@@ -1409,6 +1409,11 @@ let shortRoomScrollHandler: ((e: Event) => void) | null = null
 /** 内层大厦/面积筛选交互中：父下拉若被 click-outside 关掉则立刻重开 */
 let shortRoomSuppressClose = false
 let shortRoomSuppressCloseTimer: ReturnType<typeof setTimeout> | null = null
+let shortRoomFilterPointer = false
+let shortRoomFilterPointerBound = false
+let shortRoomReopening = false
+let shortRoomReloadQueued = false
+let shortRoomLoadSeq = 0
 
 /** 顶栏未锁单一大厦时，房间下拉内再提供大厦筛选 */
 const shortRoomShowBuildingFilter = computed(
@@ -2307,16 +2312,22 @@ async function ensureShortRoomFilterOptions() {
 
 async function loadShortRoomsPage(reset: boolean) {
   if (reset) {
-    if (shortRoomLoading.value) return
+    if (shortRoomLoading.value) {
+      shortRoomReloadQueued = true
+      return
+    }
     shortRoomLoading.value = true
+    shortRoomLoadSeq += 1
   } else {
     if (shortRoomLoading.value || shortRoomLoadingMore.value || !shortRoomHasMore.value) return
     shortRoomLoadingMore.value = true
   }
+  const seq = shortRoomLoadSeq
   const page = reset ? 1 : shortRoomPage.value
   const prevTop = shortRoomScrollEl?.scrollTop ?? 0
   try {
     const { data } = await fetchRooms(buildShortRoomSelectQuery(page))
+    if (seq !== shortRoomLoadSeq) return
     const items = data.items || []
     if (reset) {
       shortRooms.value = keepSelectedInOptions(items, form.roomId, shortRooms.value)
@@ -2327,13 +2338,20 @@ async function loadShortRoomsPage(reset: boolean) {
     shortRoomPage.value = page + 1
     shortRoomHasMore.value = items.length >= SHORT_ROOM_PAGE_SIZE
   } catch {
+    if (seq !== shortRoomLoadSeq) return
     if (reset) {
       shortRooms.value = keepSelectedInOptions([], form.roomId, shortRooms.value)
       shortRoomHasMore.value = false
     }
   } finally {
-    if (reset) shortRoomLoading.value = false
-    else shortRoomLoadingMore.value = false
+    if (seq === shortRoomLoadSeq) {
+      if (reset) shortRoomLoading.value = false
+      else shortRoomLoadingMore.value = false
+    }
+    if (reset && seq === shortRoomLoadSeq && shortRoomReloadQueued) {
+      shortRoomReloadQueued = false
+      void loadShortRoomsPage(true)
+    }
   }
 }
 
@@ -2365,7 +2383,32 @@ function armShortRoomSuppressClose() {
   shortRoomSuppressCloseTimer = setTimeout(() => {
     shortRoomSuppressClose = false
     shortRoomSuppressCloseTimer = null
-  }, 500)
+  }, 800)
+}
+
+function isShortRoomFilterTarget(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    !!target.closest('.invoice-short-room-filters, .invoice-short-room-filter-popper')
+  )
+}
+
+function onShortRoomFilterPointerDown(event: PointerEvent) {
+  shortRoomFilterPointer = isShortRoomFilterTarget(event.target)
+  if (shortRoomFilterPointer) armShortRoomSuppressClose()
+}
+
+function bindShortRoomFilterPointer() {
+  if (shortRoomFilterPointerBound) return
+  document.addEventListener('pointerdown', onShortRoomFilterPointerDown, true)
+  shortRoomFilterPointerBound = true
+}
+
+function unbindShortRoomFilterPointer() {
+  if (!shortRoomFilterPointerBound) return
+  document.removeEventListener('pointerdown', onShortRoomFilterPointerDown, true)
+  shortRoomFilterPointerBound = false
+  shortRoomFilterPointer = false
 }
 
 function onShortRoomFilterVisible(_open: boolean) {
@@ -2387,17 +2430,21 @@ function reopenShortRoomSelect() {
   const sel = shortRoomSelectRef.value
   if (!sel) return
   // filterable 下若 expanded 仍为 true 但面板已藏，直接 toggle 会被吞掉；先 blur 清状态再打开
+  shortRoomReopening = true
   sel.blur()
   void nextTick(() => {
     sel.focus()
     sel.toggleMenu()
+    shortRoomReopening = false
   })
 }
 
 async function onShortRoomSelectVisible(open: boolean) {
   if (!open) {
     unbindShortRoomScroll()
-    if (shortRoomSuppressClose) {
+    const keepOpen = shortRoomReopening || shortRoomSuppressClose || shortRoomFilterPointer
+    shortRoomFilterPointer = false
+    if (keepOpen) {
       shortRoomSuppressClose = false
       if (shortRoomSuppressCloseTimer) {
         clearTimeout(shortRoomSuppressCloseTimer)
@@ -2407,8 +2454,10 @@ async function onShortRoomSelectVisible(open: boolean) {
       reopenShortRoomSelect()
       return
     }
+    unbindShortRoomFilterPointer()
     return
   }
+  bindShortRoomFilterPointer()
   await ensureShortRoomFilterOptions()
   shortRoomKeyword.value = ''
   shortRoomHasMore.value = true
@@ -2487,6 +2536,7 @@ watch(
 
 onBeforeUnmount(() => {
   unbindShortRoomScroll()
+  unbindShortRoomFilterPointer()
   unbindShortCustomerScroll()
   unbindContractSelectScroll()
   if (shortRoomSuppressCloseTimer) {
@@ -3421,7 +3471,7 @@ async function onImportFile(ev: Event) {
           <el-table-column
             v-if="!buildingScope.selectedId"
             prop="buildingName"
-            :min-width="colW(t('invoice.fields.buildingName'), { interactive: true, contentMin: 140 })"
+            :min-width="colW(t('invoice.fields.buildingName'), { interactive: true, contentMin: 180 })"
             show-overflow-tooltip
           >
             <template #header>
@@ -4113,10 +4163,12 @@ async function onImportFile(ev: Event) {
                       clearable
                       value-on-clear=""
                       filterable
+                      :teleported="false"
                       class="invoice-short-room-filter-select"
                       popper-class="invoice-short-room-filter-popper"
                       :popper-style="shortRoomFilterPopperStyle"
                       :placeholder="t('invoice.shortRoomFilterBuildingAll')"
+                      @mousedown.stop="armShortRoomSuppressClose"
                       @visible-change="onShortRoomFilterVisible"
                       @change="onShortRoomBuildingFilterChange"
                     >
@@ -4135,10 +4187,12 @@ async function onImportFile(ev: Event) {
                       size="small"
                       clearable
                       value-on-clear=""
+                      :teleported="false"
                       class="invoice-short-room-filter-select"
                       popper-class="invoice-short-room-filter-popper"
                       :popper-style="shortRoomFilterPopperStyle"
                       :placeholder="t('invoice.shortRoomFilterSizeAll')"
+                      @mousedown.stop="armShortRoomSuppressClose"
                       @visible-change="onShortRoomFilterVisible"
                       @change="onShortRoomSizeFilterChange"
                     >

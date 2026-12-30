@@ -18,7 +18,7 @@ import {
 import type { UserRecord, UserStatus } from '@/types/user'
 import type { BuildingRecord } from '@/types/building'
 import type { RoleRecord } from '@/types/role'
-import { useIsMobile } from '@/composables/useMediaQuery'
+import { useIsMobile, useMediaQuery } from '@/composables/useMediaQuery'
 import { useClientPagination } from '@/composables/useClientPagination'
 import { useTableSortFilter } from '@/composables/useTableSortFilter'
 import TablePagination from '@/components/TablePagination.vue'
@@ -35,6 +35,8 @@ import { useBatchProgress } from '@/composables/useBatchProgress'
 const { t } = useI18n()
 const isMobile = useIsMobile()
 const useCards = computed(() => isMobile.value)
+/** 与布局约定一致：可视高度 ≤900px 视为小屏（14 寸笔记本） */
+const isShortViewport = useMediaQuery('(max-height: 900px)')
 const { actionColW } = useActionColWidth()
 const userActionColWidth = computed(() =>
   actionColW([
@@ -54,6 +56,9 @@ function apiErrorMessage(e: unknown, fallback: string) {
   return fallback
 }
 const { colW, codeColW, datetimeColWidth, auditUserColWidth, tableLayoutKey } = useTableColWidth()
+const emailColWidth = computed(() =>
+  colW(t('user.fields.email'), { contentMin: isShortViewport.value ? 220 : 240 }),
+)
 
 const keyword = ref('')
 const loading = ref(false)
@@ -534,7 +539,7 @@ async function onUnlockLogin(row: UserRecord) {
       >
         <el-table
           ref="tableRef"
-          :key="`${tableLayoutKey}-${userActionColWidth}-${showActionCol}`"
+          :key="`${tableLayoutKey}-${userActionColWidth}-${showActionCol}-${emailColWidth}`"
           :data="paged"
           row-key="id"
           height="100%"
@@ -686,7 +691,7 @@ async function onUnlockLogin(row: UserRecord) {
           <el-table-column
             prop="email"
             :label="t('user.fields.email')"
-            :min-width="colW(t('user.fields.email'), { contentMin: 180 })"
+            :min-width="emailColWidth"
           />
           <el-table-column
             prop="lastLoginAt"

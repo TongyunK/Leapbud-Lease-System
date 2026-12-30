@@ -70,6 +70,15 @@ const isMobile = useIsMobile()
 const perms = useResourcePermissions('receipts')
 const { colW, codeColW, tableLayoutKey } = useTableColWidth()
 
+function joinedCodeSamples(values: Array<string | null | undefined>) {
+  return values.flatMap((v) =>
+    String(v || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+}
+
 const {
   tableRef,
   selectedRows,
@@ -452,17 +461,19 @@ async function onToolbarDelete() {
             :label="t('receipt.fields.invoiceCode')"
             :min-width="
               codeColW(t('receipt.fields.invoiceCode'), {
-                samples: paged.map((r) => r.invoiceCode),
+                samples: joinedCodeSamples(paged.map((r) => r.invoiceCode)),
               })
             "
-            class-name="col-code"
-            label-class-name="col-code"
+            class-name="col-joined-code"
+            label-class-name="col-joined-code"
+            show-overflow-tooltip
           >
             <template #default="{ row }">
               <button
                 v-if="row.invoiceId"
                 type="button"
                 class="fk-link"
+                :title="row.invoiceCode"
                 @click.stop="emit('openInvoice', row.invoiceId)"
               >
                 {{ row.invoiceCode || '—' }}
@@ -474,17 +485,19 @@ async function onToolbarDelete() {
             :label="t('receipt.fields.receivableCode')"
             :min-width="
               codeColW(t('receipt.fields.receivableCode'), {
-                samples: paged.map((r) => r.receivableCode),
+                samples: joinedCodeSamples(paged.map((r) => r.receivableCode)),
               })
             "
-            class-name="col-code"
-            label-class-name="col-code"
+            class-name="col-joined-code"
+            label-class-name="col-joined-code"
+            show-overflow-tooltip
           >
             <template #default="{ row }">
               <button
                 v-if="row.receivableId"
                 type="button"
                 class="fk-link"
+                :title="row.receivableCode"
                 @click.stop="emit('openReceivable', row.receivableId)"
               >
                 {{ row.receivableCode || '—' }}
@@ -585,6 +598,12 @@ async function onToolbarDelete() {
 .related-list__empty {
   margin: 12px 0 0;
   color: var(--lb-muted, #666);
+}
+
+.related-list__table :deep(.col-joined-code .cell) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .related-list__table {

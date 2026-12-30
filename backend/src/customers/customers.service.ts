@@ -29,7 +29,7 @@ import {
   parsePageSize,
   parseSortDir,
 } from '../common/pagination';
-import { stringFieldInOrEmpty } from '../common/column-filter';
+import { splitEmptyFilter, stringFieldInOrEmpty } from '../common/column-filter';
 import { runBatchRemove } from '../common/batch-delete';
 import {
   blockedDeleteMessage,
@@ -55,6 +55,21 @@ import { normalizeWhatsappPhone } from '../common/whatsapp-phone';
 
 function s(v?: string | null) {
   return (v ?? '').trim();
+}
+
+/** 大厦列筛「(空)」：客户未关联大厦；不能写成 building.name 为空，否则匹配不到无大厦客户 */
+function customerBuildingNameWhere(
+  raw?: string[] | null,
+): Prisma.CustomerWhereInput | null {
+  const { values, includeEmpty } = splitEmptyFilter(raw);
+  if (!values.length && !includeEmpty) return null;
+  const or: Prisma.CustomerWhereInput[] = [];
+  if (values.length === 1) or.push({ building: { name: values[0] } });
+  else if (values.length > 1) or.push({ building: { name: { in: values } } });
+  if (includeEmpty) {
+    or.push({ OR: [{ buildingId: null }, { buildingId: '' }] });
+  }
+  return or.length === 1 ? or[0]! : { OR: or };
 }
 
 function customerImportFailReason(e: unknown): string {
@@ -362,10 +377,8 @@ export class CustomersService {
     const managerClause = actorLabelsOrEmpty('accountManager', params.accountManagers);
     if (managerClause) and.push(managerClause as Prisma.CustomerWhereInput);
 
-    const buildingNameClause = stringFieldInOrEmpty('name', params.buildingNames);
-    if (buildingNameClause) {
-      and.push({ building: buildingNameClause } as Prisma.CustomerWhereInput);
-    }
+    const buildingNameWhere = customerBuildingNameWhere(params.buildingNames);
+    if (buildingNameWhere) and.push(buildingNameWhere);
 
     const nameClause = stringFieldInOrEmpty('name', params.names);
     if (nameClause) and.push(nameClause as Prisma.CustomerWhereInput);
